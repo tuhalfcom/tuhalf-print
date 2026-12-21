@@ -32,6 +32,8 @@ contextBridge.exposeInMainWorld('api', {
   settingsExport: () => ipcRenderer.invoke('settings-export'),
   phoneLink: () => ipcRenderer.invoke('phone-link'),
   codAddrOk: (gid) => ipcRenderer.invoke('cod-addr-ok', gid),
+  sorunluList: (force) => ipcRenderer.invoke('sorunlu-list', force),
+  sorunluSet: (no, not, sil) => ipcRenderer.invoke('sorunlu-set', no, not, sil),
   phoneEnable: (on) => ipcRenderer.invoke('phone-enable', on),
   settingsImport: () => ipcRenderer.invoke('settings-import'),
   openInPhotoshop: (p) => ipcRenderer.invoke('open-in-ps', p),

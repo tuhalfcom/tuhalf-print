@@ -63,12 +63,22 @@ function readMeta(p) {
   } catch { return null; }
 }
 
-// Siparisler paneli: son N gun klasoru, dizilecek + dizildi
+// Gun klasoru icinde ebada gore alt klasorler (30x42, 50x70, 70x100...). "_" ile baslayanlar sistem klasoru.
+const SIZE_DIR_RE = /^\d+(?:[.,]\d+)?x\d+(?:[.,]\d+)?$/i;
+function sizeDirName(size) { const s = String(size || '').trim().replace(/×/g, 'x'); return SIZE_DIR_RE.test(s) ? s : ''; }
+function workDirs(dayPath) {
+  const out = [dayPath];
+  try { for (const d of fs.readdirSync(dayPath, { withFileTypes: true })) if (d.isDirectory() && SIZE_DIR_RE.test(d.name)) out.push(path.join(dayPath, d.name)); } catch { /* */ }
+  return out;
+}
+
+// Siparisler paneli: son N gun klasoru, dizilecek + dizildi (ebat alt klasorleri dahil)
 function listOrders(root, days = 7) {
   const folders = listDayFolders(root).slice(-days).reverse();
   return folders.map((f) => {
-    const pending = listImages(f.path).map((x) => ({ ...x, status: 'pending' }));
-    const done = listImages(path.join(f.path, '_Dizildi')).map((x) => ({ ...x, status: 'arranged' }));
+    const dirs = workDirs(f.path);
+    const pending = dirs.flatMap((d) => listImages(d)).map((x) => ({ ...x, status: 'pending' }));
+    const done = dirs.flatMap((d) => listImages(path.join(d, '_Dizildi'))).map((x) => ({ ...x, status: 'arranged' }));
     const files = pending.concat(done).sort((a, b) => ((b.info?.order || 0) - (a.info?.order || 0)) || a.name.localeCompare(b.name));
     return { name: f.name, path: f.path, files };
   });
@@ -81,7 +91,7 @@ function pendingItems(root, lockList, arranged) {
   const items = [], bad = [];
   let newest = null;
   for (const f of listDayFolders(root)) {
-    for (const img of listImages(f.path)) {
+    for (const img of workDirs(f.path).flatMap((d) => listImages(d))) {
       if (!img.info) { bad.push(img.name); continue; }
       newest = f.path;
       const i = img.info;
@@ -91,7 +101,7 @@ function pendingItems(root, lockList, arranged) {
           id: `${img.name}#${c}`,
           name: img.name.replace(/\.[^.]+$/, '') + (i.qty > 1 ? ` (${c}/${i.qty})` : ''),
           file: img.path, fileName: img.name, folder: f.path,
-          order: i.order, urun: i.urun, copy: c,
+          order: i.order, urun: i.urun, copy: c, size: i.size, color: i.color,
           w: i.wCm * 10, h: i.hCm * 10,
           lockPortrait: lock.has(i.size.toLowerCase()),
         });
@@ -107,7 +117,7 @@ function listSheets(root) {
   for (const f of listDayFolders(root).reverse()) {
     const dir = path.join(f.path, '_Sayfalar');
     if (!fs.existsSync(dir)) continue;
-    for (const n of fs.readdirSync(dir).filter((x) => /^Sayfa-\d+\.psd$/i.test(x)).sort().reverse()) {
+    for (const n of fs.readdirSync(dir).filter((x) => /^Sayfa-\d+(-[\w.]+)?\.psd$/i.test(x)).sort().reverse()) {
       const p = path.join(dir, n);
       const meta = readMeta(p.replace(/\.psd$/i, '.json'));
       out.push({ name: n.replace(/\.psd$/i, ''), path: p, folder: f.name, meta, mtime: fs.statSync(p).mtimeMs });
@@ -133,7 +143,7 @@ function sheetIndex(root, printed) {
 
 function nextSheetNo(outDir) {
   if (!fs.existsSync(outDir)) return 1;
-  const nums = fs.readdirSync(outDir).map((n) => (n.match(/^Sayfa-(\d+)\.(psd|json)$/i) || [])[1]).filter(Boolean).map(Number);
+  const nums = fs.readdirSync(outDir).map((n) => (n.match(/^Sayfa-(\d+)(?:-[\w.]+)?\.(psd|json)$/i) || [])[1]).filter(Boolean).map(Number);
   return nums.length ? Math.max(...nums) + 1 : 1;
 }
 
@@ -146,4 +156,4 @@ function moveToArranged(file) {
   fs.renameSync(file, target);
 }
 
-module.exports = { dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+module.exports = { sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

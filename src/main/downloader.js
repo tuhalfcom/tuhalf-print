@@ -4,7 +4,7 @@ const path = require('path');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { sizeAndColor, buildName } = require('./naming');
-const { orderDayFolderName } = require('./folders');
+const { orderDayFolderName, sizeDirName, workDirs } = require('./folders');
 
 const QUERY = `query($cursor: String, $search: String) {
   orders(first: 50, after: $cursor, query: $search, sortKey: CREATED_AT) {
@@ -113,7 +113,7 @@ function existsAny(root, baseName) {
   let days = [];
   try { days = fs.readdirSync(root).filter((d) => /SIPARISLER$/i.test(d)).map((d) => path.join(root, d)); } catch { return false; }
   for (const d of days) {
-    for (const dir of [d, path.join(d, '_Dizildi')]) {
+    for (const dir of workDirs(d).flatMap((w) => [w, path.join(w, '_Dizildi')])) {
       try { if (fs.readdirSync(dir).some((f) => f.slice(0, f.length - path.extname(f).length) === baseName)) return true; } catch { /* */ }
     }
   }
@@ -186,7 +186,10 @@ async function runDownload(cfg, done, log) {
         const baseName = buildName(orderNo, it, i, items.length);
         // Yeniden indirmede ayni dosya zaten bu klasorde (veya _Dizildi'de) varsa kopya olusturma
         if (redo && existsAny(cfg.downloadDir, baseName)) { result.skipped = (result.skipped || 0) + 1; continue; }
-        const file = await downloadFile(it.url, outDir, baseName);
+        const sub = sizeDirName(it.size);
+        const dst = sub ? path.join(outDir, sub) : outDir;
+        if (sub) fs.mkdirSync(dst, { recursive: true });
+        const file = await downloadFile(it.url, dst, baseName);
         result.files.push(file);
         usedFolders.add(folderName); result.folder = outDir;
         log('ok', `İndirildi: ${file}`);
@@ -210,27 +213,32 @@ async function syncEdited(cfg, o, orderNo, result, log) {
   const outDir = path.join(cfg.downloadDir, orderDayFolderName(o.createdAt));
   // Siparisin klasoru/dosyalari yerelde yoksa (temizlenmis) dokunma
   const has = (d) => { try { return fs.readdirSync(d).some((f) => f.startsWith(orderNo + '-')); } catch { return false; } };
-  if (!has(outDir) && !has(path.join(outDir, '_Dizildi'))) return;
+  const dirs = fs.existsSync(outDir) ? workDirs(outDir) : [];
+  if (!dirs.some((d) => has(d) || has(path.join(d, '_Dizildi')))) return;
   if (names.every((n) => existsAny(cfg.downloadDir, n))) return;
   const want = new Set(names);
   // Siradaki (henuz dizilmemis) eski dosyalari kenara al
   let moved = 0, printedOld = false;
-  try {
-    for (const f of fs.readdirSync(outDir)) {
-      const stem = f.slice(0, f.length - path.extname(f).length);
-      if (!f.startsWith(orderNo + '-') || want.has(stem)) continue;
-      if (!fs.statSync(path.join(outDir, f)).isFile()) continue;
-      const dst = path.join(outDir, '_Duzenlendi'); fs.mkdirSync(dst, { recursive: true });
-      fs.renameSync(path.join(outDir, f), path.join(dst, f)); moved++;
-    }
-    printedOld = fs.readdirSync(path.join(outDir, '_Dizildi')).some((f) => f.startsWith(orderNo + '-') && !want.has(f.slice(0, f.length - path.extname(f).length)));
-  } catch { /* */ }
+  for (const wd of dirs) {
+    try {
+      for (const f of fs.readdirSync(wd)) {
+        const stem = f.slice(0, f.length - path.extname(f).length);
+        if (!f.startsWith(orderNo + '-') || want.has(stem)) continue;
+        if (!fs.statSync(path.join(wd, f)).isFile()) continue;
+        const dst = path.join(outDir, '_Duzenlendi'); fs.mkdirSync(dst, { recursive: true });
+        fs.renameSync(path.join(wd, f), path.join(dst, f)); moved++;
+      }
+    } catch { /* */ }
+    try { if (fs.readdirSync(path.join(wd, '_Dizildi')).some((f) => f.startsWith(orderNo + '-') && !want.has(f.slice(0, f.length - path.extname(f).length)))) printedOld = true; } catch { /* */ }
+  }
   let i = 0;
   for (const it of items) {
     const bn = names[i++];
     if (existsAny(cfg.downloadDir, bn)) continue;
     try {
-      const file = await downloadFile(it.url, outDir, bn);
+      const sub = sizeDirName(it.size), dst = sub ? path.join(outDir, sub) : outDir;
+      fs.mkdirSync(dst, { recursive: true });
+      const file = await downloadFile(it.url, dst, bn);
       result.files.push(file); result.folder = outDir;
     } catch (e) { result.errors.push(`#${orderNo}: ${e.message}`); return; }
   }

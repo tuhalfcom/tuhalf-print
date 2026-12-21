@@ -8,7 +8,7 @@
     app.displayDialogs = DialogModes.NO;
     try {
         for (var i = 0; i < job.files.length; i++) {
-            var p = job.files[i];
+            var it = job.files[i], p = typeof it === 'string' ? it : it.path, dlg = typeof it === 'string' ? false : !!it.dialog;
             writeText(job.progressPath, i + '|' + job.files.length + '|' + File(p).name);
             try {
                 // Sayfa zaten aciksa (operator duzenlemis olabilir) onu kaydedip bas, degilse dosyadan ac
@@ -18,7 +18,9 @@
                 }
                 if (d) { app.activeDocument = d; if (!d.saved) d.save(); }
                 else d = open(File(p));
-                d.printOneCopy();
+                // Yazici degistiyse Photoshop'un yazdirma penceresi acilir; operator dogru yaziciyi secer
+                if (dlg) { app.displayDialogs = DialogModes.ALL; try { executeAction(charIDToTypeID('Prnt'), undefined, DialogModes.ALL); } finally { app.displayDialogs = DialogModes.NO; } }
+                else d.printOneCopy();
                 d.close(SaveOptions.DONOTSAVECHANGES);
                 res.push('{"path":' + q(p) + ',"ok":true}');
             } catch (e) {

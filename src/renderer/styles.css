@@ -753,3 +753,56 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .ord-search { flex: 0 1 260px !important; width: 260px !important; min-width: 180px; }
 .f-note .cnt:not(:empty) { margin-left: 6px; padding: 0 6px; border-radius: 9px; background: rgba(77, 171, 247, .2); color: #74c0fc; font-size: 11.5px; font-weight: 700; line-height: 18px; display: inline-block; }
 .f-note.active .cnt:not(:empty) { background: #1c7ed6; color: #fff; }
+
+/* ===== 1.10: tek kargo listesi, sorunlu siparisler, iki yazici ===== */
+.k-summary { display: flex; align-items: stretch; gap: 10px; margin: 0 0 14px; flex-wrap: wrap; }
+.ks-item { display: flex; flex-direction: column; gap: 1px; min-width: 170px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); text-align: left; color: var(--text); font: inherit; cursor: pointer; position: relative; }
+.ks-item small { color: var(--muted); font-size: 11.5px; }
+.ks-item b { font-size: 22px; font-weight: 600; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.ks-item .ks-sub { color: var(--muted); font-size: 11.5px; }
+.ks-item.cod { box-shadow: inset 3px 0 0 #f0a33a; }
+.ks-item.gel { box-shadow: inset 3px 0 0 #6aa0ff; }
+.ks-item.err { box-shadow: inset 3px 0 0 var(--bad); } .ks-item.err b { color: var(--bad); }
+.ks-item.on { border-color: var(--text); }
+.ks-item.bal { cursor: default; }
+.ks-item.bal.low b { color: var(--bad); }
+.ks-item .bal-link { margin-top: 2px; font-size: 12px; cursor: pointer; color: var(--accent-2); }
+.ks-item .bal-link.warn { color: var(--bad); font-weight: 600; }
+.kargo-table tr.k-cod td:first-child { box-shadow: inset 3px 0 0 rgba(240,163,58,.8); }
+.kargo-table tr.k-geliver td:first-child { box-shadow: inset 3px 0 0 rgba(106,160,255,.8); }
+.kargo-table .act-h, .kargo-table .act-c { text-align: right; }
+.kargo-table .act-c .act { justify-content: flex-end; }
+.btn.kbtn { font-weight: 600; white-space: nowrap; }
+.btn.kbtn.cod { border-color: rgba(240,163,58,.6); color: #f6c07a; background: rgba(240,163,58,.08); }
+.btn.kbtn.gel { border-color: rgba(106,160,255,.6); color: #a9c6ff; background: rgba(106,160,255,.08); }
+.btn.kbtn.danger, .btn.danger { border-color: rgba(242,89,108,.6) !important; color: #ffb3bd !important; background: rgba(242,89,108,.08) !important; }
+.pr-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 6px 0 -4px; }
+.pr-head b { font-size: 14px; }
+.pr-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; background: #6aa0ff; }
+.pr-dot.pr-b { background: #b48cff; }
+.sheet-card.is-printed { border-color: rgba(62,207,142,.5); }
+.sheet-orders { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
+.so-head { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
+.so-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12.5px; min-height: 30px; }
+.so-row + .so-row { border-top: 1px dashed var(--line); }
+.so-row.sor .so-no { color: var(--bad); }
+.so-no { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.tag.note-t { background: rgba(77,171,247,.15); color: #74c0fc; }
+.tag.err { background: rgba(242,89,108,.14); color: #ffb3bd; border-color: rgba(242,89,108,.4); }
+.waiting.sor { border-color: rgba(242,89,108,.45); background: rgba(242,89,108,.06); }
+.od-warn.sor { display: flex; flex-direction: column; gap: 2px; }
+.od-warn.sor b { color: #ff8a98; }
+.od-warn.sor small { color: var(--muted); font-size: 11px; }
+.od-warn.small { font-size: 12px; padding: 7px 10px; margin-top: 6px; }
+.od-sorform { display: flex; gap: 8px; margin-top: 8px; }
+.od-sorform input { flex: 1; }
+.sor-add { display: flex; gap: 8px; margin: 0 0 14px; }
+.sor-add #sorNo { width: 180px; }
+.sor-add #sorNot { flex: 1; }
+.seg .f-sor.active { background: rgba(242,89,108,.2); color: #ffb3bd; }
+.printer-box { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 4px; margin-bottom: 10px; }
+.printer-box > b { display: block; font-size: 12.5px; margin-bottom: 6px; }
+.sor-add input, .od-sorform input { height: 36px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; outline: none; }
+.sor-add input:focus, .od-sorform input:focus { border-color: var(--accent); }
+.sor-add .btn { height: 36px; }
+.ks-item.bal.low .bal-link { color: var(--bad) !important; }

@@ -300,7 +300,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   await t('Resetten sonra eski siparisler otomatik inmez', () => assert.strictEqual(r0.files.length, 0));
   const r3 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});
   await t('Yeniden indir: dosya zaten varsa kopya olusturmaz', () => { assert.strictEqual(r3.files.length, 0); assert.strictEqual(r3.skipped, 2); });
-  for (const f of fs.readdirSync(r.folder)) if (f.startsWith('2267')) fs.rmSync(path.join(r.folder, f));
+  for (const wd of F.workDirs(r.folder)) for (const f of fs.readdirSync(wd)) if (f.startsWith('2267')) fs.rmSync(path.join(wd, f));
   const r4 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});
   await t('Yeniden indir: #2267 ve sonrasi tekrar iner, oncekiler inmez (yeni bilgisayar)', () =>
     assert.deepStrictEqual(r4.files.sort(), ['2267-15x21-Cercevesiz-Urun-2.png', '2267-21x30-Beyaz-Urun-1-2Adet.png']));
@@ -331,6 +331,21 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(K.geliverPhone('5456006014'), '+905456006014');
     assert.strictEqual(K.geliverPhone('', '905456006014'), '+905456006014');
     assert.strictEqual(K.geliverPhone('0312 111 22 33'), '');
+  });
+  await t('ebat alt klasorleri: dosyalar gun klasoru altinda ebada gore', () => {
+    const day = path.join(root, '22-12-26-SIPARISLER');
+    for (const [d, n] of [['30x42', '2350-30x42-Siyah.png'], ['70x100', '2352-70x100-Siyah.png'], ['', '2349-30x42-Siyah.png']]) {
+      fs.mkdirSync(path.join(day, d), { recursive: true }); fs.writeFileSync(path.join(day, d, n), 'x');
+    }
+    fs.mkdirSync(path.join(day, '_Sayfalar'), { recursive: true });
+    assert.strictEqual(F.sizeDirName('30x42'), '30x42'); assert.strictEqual(F.sizeDirName(''), '');
+    const it = F.pendingItems(root, [], {}).items.filter((i) => /^23(49|50|52)$/.test(String(i.order)));
+    assert.deepStrictEqual(it.map((i) => i.order).sort(), [2349, 2350, 2352]);
+    assert.strictEqual(it.find((i) => i.order === 2352).size, '70x100');
+    F.moveToArranged(path.join(day, '70x100', '2352-70x100-Siyah.png'));
+    assert.ok(fs.existsSync(path.join(day, '70x100', '_Dizildi', '2352-70x100-Siyah.png')));
+    const files = F.listOrders(root, 30).flatMap((g) => g.files).filter((f) => /^23(49|50|52)-/.test(f.name));
+    assert.strictEqual(files.length, 3); assert.strictEqual(files.find((f) => f.name.startsWith('2352')).status, 'arranged');
   });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });

@@ -40,7 +40,9 @@ function defaults() {
     firstOrderNo: 0, lookbackDays: 10, renderWaitMin: 5, missingWarnMin: 120,
     dayEnd: '18:00', intervalMin: 5, openAtLogin: true,
     colorWords: ['Siyah', 'Beyaz', 'Ahsap', 'Naturel', 'Ceviz', 'Gold', 'Altin', 'Gumus', 'Silver', 'Mese'],
-    print: { rollWidthMm: 609.6, maxLengthMm: 720.01, marginMm: 3, gapMm: 1, dpi: 300, portraitLocked: [] },
+    print: { rollWidthMm: 609.6, maxLengthMm: 720.01, marginMm: 3, gapMm: 1, dpi: 300, portraitLocked: [], minFill: 75 },
+    // Iki yazici: buyuk ebatlar (50x70, 70x100) 44 inc rulolu buyuk yaziciya, kalan her sey kucuk yaziciya
+    printers: { a: { name: 'Canon 2600S' }, b: { name: 'Canon 4600S', enabled: true, sizes: '50x70, 70x100', rollWidthMm: 1117.6, maxLengthMm: 1050 } },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14 },
     photoshopPath: '', schema: 4,
@@ -103,7 +105,48 @@ function publicStatus() { return { ...status, platform: process.platform, versio
 function notify(title, body) { try { if (Notification.isSupported()) new Notification({ title, body, icon: ICON }).show(); } catch { /* */ } }
 
 // ---------------- Odeme durumu (havale bekleyen / iptal siparisler basilmaz) ----------------
-function holdOf(no) { return no ? holdReason((state.data.pay || {})[no]) : null; }
+function holdOf(no) { if (!no) return null; const sr = sorunluOf(no); if (sr) return 'Sorunlu' + (sr.not ? ': ' + sr.not : ''); return holdReason((state.data.pay || {})[no]); }
+
+// ---------- Sorunlu siparisler (musteri degisiklik istedi / yazim hatasi) ----------
+// Liste etiket sunucusunda tutulur: telefondan ve programdan eklenir, tum bilgisayarlar ayni listeyi gorur.
+// Sorunlu siparisin tasarimlari baski sirasindan cikar, kargo fisi uyarmadan yazdirilmaz.
+function sorunluOf(no) { return (state.data.sorunlu || {})[Number(no)] || null; }
+function kargoBase() { const k = config.data.kargo || {}; return k.codUrl && k.codKey ? { base: String(k.codUrl).trim().replace(/\/+$/, ''), key: k.codKey } : null; }
+let sorunluAt = 0;
+async function syncSorunlu(force) {
+  const b = kargoBase(); if (!b) return state.data.sorunlu || {};
+  if (!force && Date.now() - sorunluAt < 20000) return state.data.sorunlu || {};
+  sorunluAt = Date.now();
+  try {
+    const r = await fetch(`${b.base}/api/sorunlu`, { headers: { Authorization: 'Bearer ' + b.key, Accept: 'application/json' } });
+    if (!r.ok) return state.data.sorunlu || {};
+    applySorunlu((await r.json()).liste || {});
+  } catch { /* cevrimdisi: son bilinen liste kullanilir */ }
+  return state.data.sorunlu || {};
+}
+function applySorunlu(liste) {
+  const old = state.data.sorunlu || {};
+  const a = JSON.stringify(Object.keys(old).sort().map((k) => [k, old[k].not])), b2 = JSON.stringify(Object.keys(liste).sort().map((k) => [k, liste[k].not]));
+  if (a === b2) return;
+  for (const k of Object.keys(liste)) if (!old[k]) { log('warn', `#${k} sorunlu olarak işaretlendi${liste[k].by ? ' (' + liste[k].by + ')' : ''}${liste[k].not ? ': ' + liste[k].not : ''} — baskı ve kargo durduruldu.`); notify(`#${k} sorunlu sipariş`, liste[k].not || 'Baskı ve kargo durduruldu'); }
+  for (const k of Object.keys(old)) if (!liste[k]) log('ok', `#${k} sorunu çözüldü, baskı sırasına geri döndü.`);
+  state.data.sorunlu = liste; state.save();
+  plan.memo = null; kargoCache = null;
+  send('refresh'); send('kargo-updated');
+}
+setInterval(() => { syncSorunlu(false).catch(() => {}); }, 45000);
+ipcMain.handle('sorunlu-list', async (_e, force) => syncSorunlu(!!force));
+ipcMain.handle('sorunlu-set', async (_e, no, not, sil) => {
+  const b = kargoBase();
+  if (!b) return { error: 'Önce Tercihler › Kargo’da etiket sunucusu girilmeli (sorunlu listesi orada tutulur).' };
+  try {
+    const r = await fetch(`${b.base}/api/sorunlu`, { method: 'POST', headers: { Authorization: 'Bearer ' + b.key, 'Content-Type': 'application/json' }, body: JSON.stringify({ no, not: not || '', sil: !!sil, by: stationName() }) });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) return { error: j.hata || (r.status === 404 ? 'Etiket sunucusu güncel değil' : `Sunucu yanıtı: HTTP ${r.status}`) };
+    applySorunlu(j.liste || {});
+    return { ok: true, liste: j.liste };
+  } catch (e) { return { error: e.message }; }
+});
 // Yeni gelen musteri notlarini bir kez bildir (personel atlamasin)
 function noteAlerts(list) {
   const seen = state.data.notesSeen || (state.data.notesSeen = {});
@@ -166,6 +209,7 @@ async function checkNow(opts = {}) {
   const runId = (status.runId || 0) + 1;
   status.running = true; status.runId = runId; status.runStart = Date.now(); status.lastError = null; pushStatus();
   syncShared();
+  await syncSorunlu(false).catch(() => {});
   const done = new Set(state.data.downloaded || []);
   try {
     const redo = Number(opts.redownloadFrom) || 0;
@@ -261,24 +305,60 @@ function packCfg() {
   const p = config.data.print;
   return { width: +p.rollWidthMm, maxLength: +p.maxLengthMm, margin: +p.marginMm, gap: Math.max(1, +p.gapMm || 0), card: cardCfg() };
 }
-function plan(force) {
+// ---------- Yazicilar ----------
+// Kucuk yazici (a): print.* olculeri, ebat listesi bos = diger tum ebatlar. Buyuk yazici (b): kendi olculeri ve ebatlari.
+const normSize = (s) => { const m = String(s || '').match(/(\d+(?:[.,]\d+)?)\s*[x×]\s*(\d+(?:[.,]\d+)?)/i); if (!m) return ''; const a = parseFloat(m[1].replace(',', '.')), b = parseFloat(m[2].replace(',', '.')); return `${Math.min(a, b)}x${Math.max(a, b)}`; };
+function printerList() {
+  const P = config.data.printers || {}, pr = config.data.print;
+  const out = [{ id: 'a', name: (P.a && P.a.name) || 'Canon 2600S', width: +pr.rollWidthMm, maxLength: +pr.maxLengthMm, sizes: [] }];
+  if (P.b && P.b.enabled !== false && +P.b.rollWidthMm > 0) out.push({ id: 'b', name: P.b.name || 'Canon 4600S', width: +P.b.rollWidthMm, maxLength: +P.b.maxLengthMm || 1050, sizes: String(P.b.sizes || '').split(/[,;]+/).map(normSize).filter(Boolean) });
+  return out;
+}
+function printerFor(size) { const n = normSize(size), list = printerList(); return list.find((p) => p.sizes.includes(n)) || list[0]; }
+const printerTag = (p) => ((p && p.name) || '').replace(/^canon\s*/i, '').replace(/[^\w.]+/g, '') || (p && p.id) || 'A';
+
+// Doluluk: yazici son tasarimdan sonra keser, sayfanin kullanilan boyuna gore hesaplanir
+function sheetFill(s) {
+  const items = s.items || [];
+  if (!items.length) return 0;
+  const used = Math.min(s.lengthMm || Infinity, Math.max(...items.map((i) => i.yMm + i.hMm)) + (Number(config.data.print.marginMm) || 0));
+  const a = (s.widthMm || 0) * used;
+  return a ? Math.min(100, Math.round(100 * items.reduce((x, i) => x + i.wMm * i.hMm, 0) / a)) : 0;
+}
+
+// Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
+function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
   const held = [], items = [];
-  for (const it of all.items) { const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h }); else items.push(it); }
-  const pc = packCfg();
-  const memoKey = JSON.stringify([items.map((i) => i.id + ':' + i.w + 'x' + i.h + (i.lockPortrait ? 'L' : '')), pc, !!force]);
-  const res = plan.memo && plan.memo.key === memoKey ? plan.memo.res : packAll(items, pc, { force: !!force });
-  plan.memo = { key: memoKey, res };
-  const sheets = res.sheets.map((s) => ({
-    widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
-    items: s.items.map((p) => ({ name: p.item.name, file: p.item.file, fileName: p.item.fileName || '', order: p.item.order || '',
-      card: !!p.item.isCard, xMm: p.x, yMm: p.y, wMm: p.w, hMm: p.h, rotated: p.rotated,
-      sizeLabel: p.item.isCard ? 'Kart' : `${p.item.w / 10}x${p.item.h / 10}` })),
-  }));
+  for (const it of all.items) { const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
+  const printers = printerList();
+  const base = packCfg();
+  const memoKey = JSON.stringify([items.map((i) => i.id + ':' + i.w + 'x' + i.h + (i.lockPortrait ? 'L' : '')), base, printers]);
+  let groups;
+  if (plan.memo && plan.memo.key === memoKey) groups = plan.memo.groups;
+  else {
+    groups = printers.map((p) => {
+      const its = items.filter((it) => printerFor(it.size).id === p.id);
+      return { p, res: its.length ? packAll(its, { ...base, width: p.width, maxLength: p.maxLength }, { force: true }) : { sheets: [], skipped: [], waiting: [] } };
+    });
+    plan.memo = { key: memoKey, groups };
+  }
+  const sheets = [], skipped = [];
+  for (const { p, res } of groups) {
+    skipped.push(...res.skipped.map((i) => `${i.name} (${p.name} rulosuna sığmıyor)`));
+    for (const s of res.sheets) sheets.push({
+      printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
+      items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
+        card: !!x.item.isCard, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
+        sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
+    });
+  }
+  for (const s of sheets) s.fill = sheetFill(s);
   return {
-    sheets, skipped: res.skipped.map((i) => i.name), waiting: res.waiting.map((i) => i.name), waitingFiles: res.waiting.map((i) => i.fileName), bad, newestFolder,
-    held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: !!force,
+    sheets, skipped, waiting: [], waitingFiles: [], bad, newestFolder,
+    printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
+    held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
 
@@ -296,7 +376,7 @@ async function buildSheetsInner(force) {
   fs.mkdirSync(outDir, { recursive: true });
   let no = F.nextSheetNo(outDir);
   const jobSheets = pl.sheets.map((s) => {
-    const title = `Sayfa-${F.pad(no++)}`;
+    const title = `Sayfa-${F.pad(no++)}-${printerTag({ name: s.printerName, id: s.printer })}`;
     return { ...s, title, out: path.join(outDir, title + '.psd') };
   });
   status.job = { kind: 'build', done: 0, total: jobSheets.reduce((a, s) => a + s.items.length, 0), label: 'Photoshop başlatılıyor…' };
@@ -318,7 +398,7 @@ async function buildSheetsInner(force) {
     const files = new Map();
     for (const s of jobSheets) {
       const r = res.sheets.find((x) => x.title === s.title);
-      fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, widthMm: s.widthMm, lengthMm: s.lengthMm,
+      fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, printer: s.printer, printerName: s.printerName, fill: s.fill, widthMm: s.widthMm, lengthMm: s.lengthMm,
         created: Date.now(), items: s.items.map(({ file, ...rest }) => rest), errors: r ? r.errors : ['sonuc yok'] }, null, 2));
       if (okTitles.has(s.title)) for (const it of s.items) {
         if (it.card) continue;
@@ -334,12 +414,13 @@ async function buildSheetsInner(force) {
     syncShared();
     for (const s of res.sheets) if (!s.ok) log('error', `${s.title}: ${s.errors.join('; ')}`);
     log('ok', `${okTitles.size} sayfa PSD olarak hazır, Photoshop'ta açık. Kontrol edip Print'e basın.`);
-    if (pl.waiting.length) log('info', `Bekleyen ${pl.waiting.length} tasarım sonraki siparişlerle dizilecek: ${pl.waiting.join(', ')}`);
     notify('Tuhalf Print', `${okTitles.size} baskı sayfası hazır`);
     return res;
   } finally { status.job = null; pushStatus(); send('refresh'); }
 }
 
+function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd$/i, '.json'), 'utf8')); } catch { return null; } }
+function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
 async function printSheets(paths) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
   // Sayfa hazirlandiktan sonra iptal edilen / odemesi geri cekilen siparis varsa o sayfa basilmaz
@@ -351,16 +432,39 @@ async function printSheets(paths) {
     return !bad.length;
   });
   if (!paths.length) return { files: [] };
+  // Az dolu sayfa uyarisi + hangi yaziciya basilacagi
+  const metas = new Map(paths.map((p) => [p, sheetMeta(p)]));
+  const minFill = Number(config.data.print.minFill) || 0;
+  const low = paths.filter((p) => { const m = metas.get(p); return m && minFill && fillOfMeta(m) < minFill; });
+  if (low.length) {
+    const c = await ask({ type: 'warning', title: 'Sayfa tam dolu değil', noLink: true, defaultId: 0, cancelId: 0, buttons: ['İptal', 'Yine de bas'],
+      message: low.length === 1 ? `${path.basename(low[0], '.psd')} %${fillOfMeta(metas.get(low[0]))} dolu. Yine de basılsın mı?` : `${low.length} sayfa %${minFill}'den az dolu. Yine de basılsın mı?`,
+      detail: low.map((p) => `${path.basename(p, '.psd')}: %${fillOfMeta(metas.get(p))} dolu`).join('\n') + '\n\nYeni siparişler gelince bu tasarımların yanına başka tasarımlar dizilebilir.' });
+    if (c.response !== 1) return { canceled: true, files: [] };
+  }
+  // Yaziciya gore sirala; yazici degisince Photoshop'un yazdirma penceresi acilir (dogru yaziciyi secmek icin)
+  const prOf = (p) => (metas.get(p) && metas.get(p).printer) || 'a';
+  const names = Object.fromEntries(printerList().map((x) => [x.id, x.name]));
+  paths = paths.slice().sort((a, b) => prOf(a).localeCompare(prOf(b)));
+  let cur = state.data.lastPrinter || 'a';
+  const jobs = paths.map((p) => { const pr = prOf(p), dialog = pr !== cur; cur = pr; return { path: p, dialog, printer: pr }; });
+  const switches = [...new Set(jobs.filter((j) => j.dialog).map((j) => names[j.printer] || j.printer))];
+  if (switches.length) {
+    const c = await ask({ type: 'info', title: 'Yazıcı seçimi', noLink: true, defaultId: 1, cancelId: 0, buttons: ['İptal', 'Tamam'],
+      message: `Photoshop'un yazdırma penceresi açılacak: yazıcı olarak ${switches.join(' ve sonra ')} seçip “Yazdır”a basın.`,
+      detail: 'Photoshop seçtiğiniz yazıcıyı hatırlar; aynı yazıcıya giden sonraki sayfalar sormadan basılır.' });
+    if (c.response !== 1) return { canceled: true, files: [] };
+  }
   status.job = { kind: 'print', done: 0, total: paths.length, label: 'Photoshop başlatılıyor…' }; pushStatus();
   try {
-    const res = await PS.runJob(config.data.photoshopPath, JSX('print.jsx'), { files: paths }, (d, t, l) => {
+    const res = await PS.runJob(config.data.photoshopPath, JSX('print.jsx'), { files: jobs }, (d, t, l) => {
       status.job = { ...status.job, done: d, total: t, label: 'Yazdırılıyor: ' + l }; pushStatus();
     });
     syncShared();
     const printed = { ...(state.data.printed || {}) };
     const off = { ...(state.data.printedOff || {}) };
     for (const f of res.files) {
-      if (f.ok) { printed[f.path] = Date.now(); delete off[f.path]; log('ok', 'Yazdırıldı: ' + path.basename(f.path)); }
+      if (f.ok) { printed[f.path] = Date.now(); delete off[f.path]; state.data.lastPrinter = prOf(f.path); log('ok', `Yazdırıldı: ${path.basename(f.path)} (${names[prOf(f.path)] || ''})`); }
       else log('error', `${path.basename(f.path)} yazdırılamadı: ${f.error}`);
     }
     state.data.printed = printed; state.data.printedOff = off; state.save();
@@ -548,8 +652,8 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   } else error = 'Shopify bilgileri girilmemiş; sadece indirilen dosyalar gösteriliyor.';
   const rows = new Map();
   if (remote) { updatePay(remote); noteAlerts(remote); }
-  for (const o of remote || []) rows.set(o.no, { ...o, hold: holdReason(o), local: local.get(o.no) || null });
-  for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
+  for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
+  for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
   const list = Array.from(rows.values()).sort((a, b) => b.no - a.no);
   return { rows: list, error, pii, fetchedAt: detailCache ? detailCache.at : null };
 });
@@ -938,6 +1042,20 @@ ipcMain.handle('labels-open', async (_e, kind, ids = []) => {
   try {
     if (kind === 'test') { openLabelWindow({ kind, title: 'Deneme fişi', items: [{ key: null, title: 'Deneme fişi', html: testLabelHtml() }], errors: [], note: 'Kargo firmasına hiçbir şey gönderilmedi.' }); return { ok: true }; }
     const data = await loadKargo(false);
+    // Sorunlu siparislerin fisi uyarmadan yazdirilmaz
+    await syncSorunlu(false).catch(() => {});
+    const pool = kind === 'geliver' ? data.geliver : data.cod;
+    const bad = pool.filter((r) => ids.includes(r.id) && sorunluOf(r.no));
+    if (bad.length) {
+      const c = await ask({
+        type: 'warning', title: 'Sorunlu sipariş', noLink: true, defaultId: 0, cancelId: 0,
+        buttons: bad.length < ids.length ? ['İptal', 'Sorunluları çıkar, diğerlerini yazdır', 'Yine de hepsini yazdır'] : ['İptal', 'Yine de yazdır'],
+        message: `${bad.map((r) => '#' + r.no).join(', ')} sorunlu olarak işaretli. Müşteri değişiklik istemiş olabilir; fişi şimdi basmayın.`,
+        detail: bad.map((r) => `#${r.no}: ${sorunluOf(r.no).not || 'not yok'}${sorunluOf(r.no).by ? ' (' + sorunluOf(r.no).by + ')' : ''}`).join('\n'),
+      });
+      if (c.response === 0) return { canceled: true };
+      if (bad.length < ids.length && c.response === 1) ids = ids.filter((id) => !bad.some((r) => r.id === id));
+    }
     if (kind === 'geliver') {
       const rows = data.geliver.filter((r) => ids.includes(r.id));
       const items = [], errors = [];
@@ -1142,8 +1260,15 @@ ipcMain.handle('reset-files', async () => {
   return { ok: true, folders: days.length - failed.length, files, failed };
 });
 
-ipcMain.handle('open-in-ps', (_e, p) => {
+ipcMain.handle('open-in-ps', async (_e, p) => {
   if (!p || !fs.existsSync(p)) return { error: 'Dosya bulunamadı.' };
+  const m = /\.psd$/i.test(p) ? sheetMeta(p) : null;
+  const minFill = Number(config.data.print.minFill) || 0;
+  if (m && minFill && fillOfMeta(m) < minFill) {
+    const c = await ask({ type: 'warning', title: 'Sayfa tam dolu değil', noLink: true, defaultId: 0, cancelId: 0, buttons: ['İptal', 'Yine de aç'],
+      message: `${path.basename(p, '.psd')} %${fillOfMeta(m)} dolu. Photoshop'ta açıp basmak istiyor musunuz?`, detail: m.printerName ? `Bu sayfa ${m.printerName} yazıcısında basılmalı.` : '' });
+    if (c.response !== 1) return { canceled: true };
+  }
   const exe = PS.findPhotoshop(config.data.photoshopPath);
   if (!exe) { shell.openPath(p); return { error: 'Photoshop bulunamadı, dosya varsayılan programla açıldı.' }; }
   const { spawn } = require('child_process');
