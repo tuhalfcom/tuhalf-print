@@ -220,7 +220,7 @@ async function undoSheet(root, sheet, arranged, skip, remove) {
   }
   const missing = [...need.keys()].filter((n) => !where.has(n));
   if (missing.length || !sheet.meta) return { ok: false, missing };
-  if (sheet.meta.direct) fs.writeFileSync(sheet.path.replace(/\.psd$/i, '.json'), JSON.stringify({ ...sheet.meta, undone: true }));
+  if (sheet.meta.direct) { const js = sheet.path.replace(/\.psd$/i, '.json'); fs.writeFileSync(js, JSON.stringify({ ...sheet.meta, undone: true })); META_CACHE.delete(js); }
   else await remove(sheet.path);
   for (const [name, n] of need) {
     const w = where.get(name), info = parseName(name);
