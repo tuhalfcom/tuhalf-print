@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor, powerSaveBlocker } = require('electron');
 // Ag istekleri asla sonsuza kadar beklemesin (bilgisayar uykudan donunce ya da internet kopunca
 // asili kalan bir istek otomatik kontrolu durduruyordu). Kendi suresi verilmeyen istekler 60 sn'de kesilir.
 {
@@ -21,6 +21,7 @@ const K = require('./kargo');
 const Shared = require('./shared');
 const Kod = require('./kod');
 const Paket = require('./paket');
+const Yazdir = require('./yazdir');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ICON = path.join(ROOT, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -51,6 +52,8 @@ function defaults() {
     // Iki yazici: buyuk ebatlar (50x70, 70x100) 44 inc rulolu buyuk yaziciya, kalan her sey kucuk yaziciya
     // mode: both = ebadina gore dagit, a / b = hepsini tek yaziciya diz (or. digerinin rulosu bitti)
     printers: { mode: 'both', a: { name: 'Canon 2600S' }, b: { name: 'Canon 4600S', enabled: true, sizes: '50x70, 70x100', rollWidthMm: 1117.6, maxLengthMm: 1050 } },
+    // Pazartesi sabahi hafta sonu siparislerinin dolu sayfalarini kendiliginden bas (varsayilan kapali)
+    autoPrint: { enabled: false, time: '06:30', printer: 'b', max: 5, deviceA: '', deviceB: '' },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14 },
     photoshopPath: '', schema: 4,
@@ -431,6 +434,13 @@ function sheetFill(s) {
   return a ? Math.min(100, Math.round(100 * items.reduce((x, i) => x + i.wMm * i.hMm, 0) / a)) : 0;
 }
 
+const toSheet = (p, s) => ({
+  printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
+  items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
+    urun: x.item.urun || 0, copy: x.item.copy || 1, size: x.item.size || '', color: x.item.color || '',
+    card: !!x.item.isCard, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
+    sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
+});
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
@@ -452,13 +462,7 @@ function plan() {
   const sheets = [], skipped = [];
   for (const { p, res } of groups) {
     skipped.push(...res.skipped.map((i) => `${i.name} — ${p.name} rulosuna sığmıyor${printerMode() !== 'both' ? ', diğer yazıcı seçilene kadar bekler' : ''}`));
-    for (const s of res.sheets) sheets.push({
-      printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
-      items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
-        urun: x.item.urun || 0, copy: x.item.copy || 1, size: x.item.size || '', color: x.item.color || '',
-        card: !!x.item.isCard, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
-        sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
-    });
+    for (const s of res.sheets) sheets.push(toSheet(p, s));
   }
   for (const s of sheets) s.fill = sheetFill(s);
   return {
@@ -532,18 +536,8 @@ async function buildSheets(force) {
   if (!lk.ok) throw new Error(`Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor. Bitince tekrar deneyin (aynı tasarım iki kez dizilmesin diye).`);
   try { syncShared(); return await buildSheetsInner(force); } finally { Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
 }
-async function buildSheetsInner(force) {
-  const pl = plan(force);
-  if (!pl.sheets.length) return { sheets: [], waiting: pl.waiting.length };
-  const outDir = path.join(pl.newestFolder, '_Sayfalar');
-  fs.mkdirSync(outDir, { recursive: true });
-  let no = F.nextSheetNo(outDir);
-  const jobSheets = pl.sheets.map((s) => {
-    const title = `Sayfa-${F.pad(no++)}-${printerTag({ name: s.printerName, id: s.printer })}`;
-    return { ...s, title, out: path.join(outDir, title + '.psd') };
-  });
-  status.job = { kind: 'build', done: 0, total: jobSheets.reduce((a, s) => a + s.items.length, 0), label: 'Photoshop başlatılıyor…' };
-  pushStatus();
+// Baski alti kodu serit gorselleri (kapaliysa bos)
+function prepareStrips(jobSheets) {
   // Baski alti kodu: her tasarim icin serit gorseli hazirlanir; Photoshop tasarimin alt kenarina yerlestirir
   const strip = stripCfg();
   const stripDir = strip ? fs.mkdtempSync(path.join(os.tmpdir(), 'tuhalf-kod-')) : null;
@@ -567,6 +561,21 @@ async function buildSheetsInner(force) {
       } catch (e) { log('warn', `${i.name}: baskı altı kodu hazırlanamadı (${e.message})`); }
     }
   }
+  return { stripDir, stripCount };
+}
+async function buildSheetsInner(force) {
+  const pl = plan(force);
+  if (!pl.sheets.length) return { sheets: [], waiting: pl.waiting.length };
+  const outDir = path.join(pl.newestFolder, '_Sayfalar');
+  fs.mkdirSync(outDir, { recursive: true });
+  let no = F.nextSheetNo(outDir);
+  const jobSheets = pl.sheets.map((s) => {
+    const title = `Sayfa-${F.pad(no++)}-${printerTag({ name: s.printerName, id: s.printer })}`;
+    return { ...s, title, out: path.join(outDir, title + '.psd') };
+  });
+  status.job = { kind: 'build', done: 0, total: jobSheets.reduce((a, s) => a + s.items.length, 0), label: 'Photoshop başlatılıyor…' };
+  pushStatus();
+  const { stripDir, stripCount } = prepareStrips(jobSheets);
   try {
     const job = {
       dpi: config.data.print.dpi, keepOpen: true,
@@ -629,6 +638,7 @@ async function printSheets(paths) {
     if (bad.length) log('warn', `${path.basename(p)} basılmadı: ${bad.join(', ')}. Sayfayı Photoshop'ta düzeltip elle basabilirsiniz.`);
     return !bad.length;
   });
+  paths = paths.filter((p) => fs.existsSync(p));   // dogrudan basilan sayfanin PSD'si yoktur
   if (!paths.length) return { files: [] };
   // Az dolu sayfa uyarisi + hangi yaziciya basilacagi
   const metas = new Map(paths.map((p) => [p, sheetMeta(p)]));
@@ -670,6 +680,148 @@ async function printSheets(paths) {
     return res;
   } finally { status.job = null; pushStatus(); send('refresh'); }
 }
+
+// ---------------- Pazartesi otomatik baski (Photoshop'suz, dogrudan yaziciya) ----------------
+// Hafta sonu gelen siparislerin dolu sayfalarini personel gelmeden basar. Suphe varsa basmaz, personele birakir.
+let autoRunning = false;
+const autoCfg = () => config.data.autoPrint || {};
+const waitIdle = async (ms) => { const end = Date.now() + ms; while ((status.running || status.job || purging) && Date.now() < end) await new Promise((r) => setTimeout(r, 2000)); return !(status.running || status.job || purging); };
+function autoResult(r) {
+  state.data.autoPrint = { ...r, at: Date.now() }; state.save();
+  log(r.error ? 'error' : 'ok', `Otomatik baskı: ${r.text}`); notify('Otomatik baskı', r.text);
+  send('auto-print'); send('refresh');
+  if (phoneOn()) phonePush().catch(() => {});
+  return r;
+}
+// Basilacak sayfalari secer. range yoksa (deneme) son 5 gunun siradaki siparisleri.
+async function autoPlan(printerId, range) {
+  if (config.data.roles && config.data.roles.download === false) throw new Error('Otomatik baskı, siparişleri indiren bilgisayarda çalışmalı.');
+  if (!(await waitIdle(10 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
+  const c = await checkNow();
+  if (!c || c.error || c.busy) throw new Error('Siparişler kontrol edilemedi: ' + ((c && c.error) || 'başka kontrol sürüyor'));
+  const det = await fetchOrderDetails(config.data, 7);
+  if (!det.pii) throw new Error('Müşteri notları okunamadığı için baskı başlatılmadı.');
+  updatePay(det.orders);
+  if (!(await waitIdle(5 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
+  const links = state.data.links || [], known = new Set(links.map((l) => l.order));
+  const el = Yazdir.eligible(det.orders, { ...(range || { from: Date.now() - 5 * 864e5 }), hold: (o) => holdReason(o) || holdOf(o.no) || packedOf(o.no) || (state.data.labelsPrinted || {})['cod:' + o.no] });
+  const p = printerList().find((x) => x.id === printerId);
+  if (!p || !activePrinters().some((x) => x.id === printerId)) throw new Error('Seçili yazıcı “Tasarımları diz” ekranında kapalı.');
+  // Teeinblue'da duzeltilen tasarimlar yenilenir; yenilenemeyen siparis basilmaz
+  const mine = links.filter((l) => el.ok.has(l.order));
+  await freshen(mine);
+  for (const l of await findStale(downloadDir(), mine)) el.ok.delete(l.order);
+  const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
+  const items = all.items.filter((i) => el.ok.has(i.order) && known.has(i.order) && printerFor(i.size).id === printerId && Yazdir.IMG_OK.test(i.fileName));
+  const base = packCfg();
+  if (base.card && !Yazdir.IMG_OK.test(base.card.file)) base.card = null;   // PSD kart dogrudan basilamaz
+  const res = items.length ? packAll(items, { ...base, width: p.width, maxLength: p.maxLength }, { force: true }) : { sheets: [] };
+  const sheets = res.sheets.map((x) => toSheet(p, x));
+  for (const x of sheets) x.fill = sheetFill(x);
+  return { p, sheets, out: el.out, folder: all.newestFolder };
+}
+const autoDevice = (id, o) => (o && o.device) || autoCfg()[id === 'b' ? 'deviceB' : 'deviceA'] || '';
+const directJob = (s, device, extra) => {
+  const margin = Number(config.data.print.marginMm) || 0;
+  // Sayfa boyu = son tasarimin alti + kenar boslugu: rulo orada kesilir
+  const len = Math.min(s.lengthMm, Math.max(...s.items.map((i) => i.yMm + i.hMm)) + margin);
+  return { printer: device, title: s.title, dpi: Number(config.data.print.dpi) || 300, widthMm: s.widthMm, lengthMm: len,
+    items: s.items.map((i) => ({ src: i.file, xMm: i.xMm, yMm: i.yMm, wMm: i.rotated ? i.hMm : i.wMm, hMm: i.rotated ? i.wMm : i.hMm, rotated: !!i.rotated, strip: i.strip || null })), ...extra };
+};
+// Sayfalari sirayla basar; her sayfa biter bitmez kaydedilir. Ilk hatada durur.
+async function printDirect(sheets, folder, device, stop) {
+  const root = downloadDir();
+  if (purging || status.job) throw new Error('Başka bir işlem sürüyor.');
+  const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
+  if (!lk.ok) throw new Error(`Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor.`);
+  status.job = { kind: 'print', done: 0, total: sheets.length, label: 'Doğrudan baskı hazırlanıyor…' }; pushStatus();
+  let sent = 0, error = '', stripDir = null;
+  try {
+    syncShared();
+    const outDir = path.join(folder, '_Sayfalar'); fs.mkdirSync(outDir, { recursive: true });
+    let no = F.nextSheetNo(outDir);
+    for (const s of sheets) { s.title = `Sayfa-${F.pad(no++)}-${printerTag({ name: s.printerName, id: s.printer })}`; s.out = path.join(outDir, s.title + '.psd'); }
+    ({ stripDir } = prepareStrips(sheets));
+    for (const s of sheets) {
+      if (stop && stop()) { error = 'Durduruldu.'; break; }
+      Shared.lock(root, 'sayfa-hazirlama', stationName());   // uzun isler icin kilidi yenile
+      status.job = { ...status.job, done: sent, label: `Yazdırılıyor: ${s.title}` }; pushStatus();
+      const r = await Yazdir.run(directJob(s, device));
+      if (!r.ok) { error = `${s.title}: ${r.error}`; break; }
+      sent++;
+      const now = Date.now();
+      fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, direct: true, printer: s.printer, printerName: s.printerName, fill: s.fill, widthMm: s.widthMm, lengthMm: s.lengthMm,
+        created: now, items: s.items.map(({ file, strip: _st, ...rest }) => rest), errors: [] }, null, 2));
+      const arranged = { ...(state.data.arranged || {}) }, files = new Map();
+      for (const it of s.items) if (!it.card) { arranged[it.fileName] = (arranged[it.fileName] || 0) + 1; files.set(it.fileName, it.file); }
+      for (const [name, file] of files) { const info = parseName(name); if (!info || arranged[name] >= info.qty) { try { F.moveToArranged(file); delete arranged[name]; } catch (e) { log('warn', `${name} taşınamadı: ${e.message}`); } } }
+      state.data.arranged = arranged; state.data.arrangedAt = now;
+      state.data.printed = { ...(state.data.printed || {}), [s.out]: now }; state.save(); syncShared();
+      log('ok', `Doğrudan yazdırıldı: ${s.title} (${[...new Set(s.items.filter((i) => !i.card).map((i) => '#' + i.order))].join(', ')})`);
+    }
+  } finally {
+    status.job = null; pushStatus(); Shared.unlock(root, 'sayfa-hazirlama', stationName());
+    if (stripDir) fs.rm(stripDir, { recursive: true, force: true }, () => {});
+    send('refresh');
+  }
+  return { sent, error };
+}
+const skipText = (o) => [o.not && `${o.not} notlu`, o.tutulan && `${o.tutulan} bekletilen`].filter(Boolean).join(', ');
+async function autoRun() {
+  if (autoRunning) return;
+  autoRunning = true;
+  const c = autoCfg(), id = c.printer === 'a' ? 'a' : 'b';
+  state.data.autoPrintRunAt = Date.now(); state.save();   // ayni gun ikinci kez baslamasin
+  try {
+    const device = autoDevice(id);
+    if (!device) throw new Error('Windows yazıcısı seçilmemiş.');
+    log('info', 'Pazartesi otomatik baskısı başlıyor…');
+    const pl = await autoPlan(id, Yazdir.weekend(new Date()));
+    const min = Number(config.data.print.minFill) || 75, full = pl.sheets.filter((s) => s.fill >= min);
+    const list = full.slice(0, Math.max(1, Math.min(30, Number(c.max) || 5))), sk = skipText(pl.out);
+    if (!list.length) return autoResult({ sent: 0, text: `Basılacak dolu sayfa yok.${sk ? ` Personele kalan sipariş: ${sk}.` : ''}` });
+    const r = await printDirect(list, pl.folder, device, () => !autoCfg().enabled);
+    const left = pl.sheets.length - r.sent;
+    return autoResult({ sent: r.sent, error: r.error, text: `${r.sent} sayfa ${pl.p.name} yazıcısına basıldı${left ? `, ${left} sayfa personele kaldı` : ''}.${sk ? ` Basılmayan sipariş: ${sk}.` : ''}${r.error ? ' Durdu: ' + r.error : ''}` });
+  } catch (e) { return autoResult({ sent: 0, error: e.message, text: 'Baskı yapılmadı: ' + e.message }); }
+  finally { autoRunning = false; }
+}
+let awakeId = null;
+function autoTick() {
+  if (!config || !config.data) return;
+  const c = autoCfg(), now = new Date(), awake = !!c.enabled && Yazdir.keepAwake(now);
+  if (awake && awakeId == null) awakeId = powerSaveBlocker.start('prevent-app-suspension');
+  if (!awake && awakeId != null) { powerSaveBlocker.stop(awakeId); awakeId = null; }
+  if (c.enabled && !autoRunning && Yazdir.due(now, c.time, state.data.autoPrintRunAt)) autoRun();
+}
+setInterval(autoTick, 30000);
+ipcMain.handle('auto-print-status', () => ({ last: state.data.autoPrint || null, running: autoRunning }));
+// Kagit harcamadan: yazici var mi, sayfa olcusunu kabul ediyor mu
+ipcMain.handle('auto-print-check', async (_e, o) => {
+  const p = printerList().find((x) => x.id === o.printer), device = autoDevice(o.printer, o);
+  if (!p) return { error: 'Büyük yazıcı kapalı.' };
+  if (!device) return { error: 'Önce Windows yazıcısını seçin.' };
+  const r = await Yazdir.run({ printer: device, title: 'Kontrol', dpi: 300, widthMm: p.width, lengthMm: 706, items: [], check: true });
+  return r.ok ? { ok: true, text: `${p.name} hazır: ${String(r.paperW).replace('.', ',')} mm rulo ölçüsü kabul edildi, yan boşluk ${String(r.marginX).replace('.', ',')} mm.${r.marginX > (Number(config.data.print.marginMm) || 0) + 0.2 ? ' DİKKAT: yazıcının yan boşluğu programdakinden büyük, tasarımın kenarı kesilebilir.' : ''}` } : { error: r.error };
+});
+ipcMain.handle('auto-print-test', async (_e, o) => {
+  if (autoRunning) return { error: 'Otomatik baskı zaten sürüyor.' };
+  autoRunning = true;
+  try {
+    const device = autoDevice(o.printer, o);
+    if (!device) return { error: 'Önce Windows yazıcısını seçin.' };
+    const pl = await autoPlan(o.printer);
+    const list = pl.sheets.slice().sort((a, b) => b.fill - a.fill).slice(0, 2);
+    if (!list.length) return { error: `${pl.p.name} için dizilecek tasarım yok.` };
+    const c = await ask({ type: 'question', title: 'Deneme baskısı', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', `${list.length} sayfayı bas`],
+      message: `${list.length} gerçek sayfa Photoshop açılmadan ${pl.p.name} yazıcısına basılacak.`,
+      detail: list.map((s, i) => `${i + 1}. sayfa (%${s.fill} dolu): ${[...new Set(s.items.filter((x) => !x.card).map((x) => '#' + x.order))].join(', ')}`).join('\n') + "\n\nBu siparişler basıldı sayılır. Bridge'den elle bastığınız sipariş varsa vazgeçin." });
+    if (c.response !== 1) return { canceled: true };
+    const r = await printDirect(list, pl.folder, device);
+    return autoResult({ sent: r.sent, error: r.error, text: `Deneme: ${r.sent} sayfa ${pl.p.name} yazıcısına basıldı.${r.error ? ' Durdu: ' + r.error : ''}` });
+  } catch (e) { return { error: e.message }; }
+  finally { autoRunning = false; }
+});
 
 // ---------------- Kucuk resimler ----------------
 // Onizleme/kucuk resimler: buyuk PNG'ler ana surecte senkron cozulmesin diye

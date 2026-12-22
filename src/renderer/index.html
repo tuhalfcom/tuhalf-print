@@ -235,6 +235,7 @@
         <a data-goto="set-dirs">Klasörler</a>
         <a data-goto="set-pc">Bilgisayarlar</a>
         <a data-goto="set-print">Baskı</a>
+        <a data-goto="set-auto">Pazartesi baskısı</a>
         <a data-goto="set-kod">Baskı altı kodu</a>
         <a data-goto="set-pack">Paketleme</a>
         <a data-goto="set-kargo">Kargo fişleri</a>
@@ -329,6 +330,22 @@
       <label>Hiç döndürülmeyecek ebatlar<input name="print.portraitLocked" placeholder="Boş: tüm ebatlar gerekirse 90° döner" /></label>
       <label>Photoshop<div class="pick"><input name="photoshopPath" placeholder="Otomatik bulunur" /><button type="button" class="btn ghost small" data-pick="file" data-target="photoshopPath">Seç</button></div><small id="psFound"></small></label>
       <label class="check"><input type="checkbox" name="openAtLogin" /> Bilgisayar açılınca otomatik başlat</label>
+      <h4 id="set-auto">Pazartesi otomatik baskı</h4>
+      <p class="muted small">Pazartesi sabahı, cumartesi 12:00 ile pazar gece yarısı arasında gelen siparişlerin dolu sayfaları Photoshop açılmadan yazıcıya gönderilir. Sorunlu, iptal, ödemesi bekleyen ve müşteri notu olan siparişler basılmaz.</p>
+      <label class="check"><input type="checkbox" name="autoPrint.enabled" /> Pazartesi sabahı otomatik bas</label>
+      <div class="row2">
+        <label>Saat<input name="autoPrint.time" type="time" /></label>
+        <label>En fazla sayfa<input name="autoPrint.max" type="number" min="1" max="30" step="1" /></label>
+        <label>Hangi yazıcı<select name="autoPrint.printer" id="autoPrinter"><option value="b">Büyük yazıcı (Canon 4600S)</option><option value="a">Küçük yazıcı (Canon 2600S)</option></select></label>
+        <label id="autoDevB">Windows'taki adı<select name="autoPrint.deviceB" class="auto-dev"></select></label>
+        <label id="autoDevA">Windows'taki adı<select name="autoPrint.deviceA" class="auto-dev"></select></label>
+      </div>
+      <div class="auto-act"><button type="button" class="btn small" id="btnAutoCheck">Yazıcıyı kontrol et</button><button type="button" class="btn small" id="btnAutoTest">Şimdi dene (en fazla 2 sayfa)</button></div>
+      <p class="muted small" id="autoLast"></p>
+      <div class="reset-box">
+        <b>Hafta sonu çıkarken</b>
+        <p class="muted small">Bilgisayar ve program açık kalsın, oturum kapatılmasın; ekran kilitlenebilir. Yazıcıda yeterli rulo olsun, sepet boş olsun, menüden “Auto power off” kapalı olsun. Windows'ta yazıcının Yazdırma Tercihleri'nde kağıt türü ile üstte ve altta boşluk bırakmama seçeneği varsayılan olarak ayarlansın.</p>
+      </div>
       <h4 id="set-kod">Baskı altı kodu</h4>
       <p class="muted small">Her tasarımın alt kenarına ince bir şerit basılır: barkod, sipariş numarası, siparişin kaçıncı ürünü olduğu (1/2), çerçeve rengi ve ölçü. Şerit çerçevenin iç payının altında kalır. Kesilen her baskı kime ait olduğunu üstünde taşır; Paketleme ekranı bu kodu okur.</p>
       <label class="check"><input type="checkbox" name="print.strip.enabled" /> Tasarımların alt kenarına kod bas</label>

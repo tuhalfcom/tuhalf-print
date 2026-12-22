@@ -2,3 +2,4 @@ node_modules/
 dist/
 GIZLI-*
 *ayarlar*.json
+out/

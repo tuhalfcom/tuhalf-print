@@ -138,10 +138,15 @@ function listSheets(root) {
   for (const f of listDayFolders(root).reverse()) {
     const dir = path.join(f.path, '_Sayfalar');
     if (!fs.existsSync(dir)) continue;
-    for (const n of fs.readdirSync(dir).filter((x) => /^Sayfa-\d+(-[\w.]+)?\.psd$/i.test(x)).sort().reverse()) {
+    const names = fs.readdirSync(dir), have = new Set(names.map((x) => x.toLowerCase()));
+    for (const x of names.filter((x) => /^Sayfa-\d+(-[\w.]+)?\.(psd|json)$/i.test(x)).sort().reverse()) {
+      const json = /\.json$/i.test(x), n = x.replace(/\.json$/i, '.psd');
+      if (json && have.has(n.toLowerCase())) continue;
       const p = path.join(dir, n);
       const meta = readMeta(p.replace(/\.psd$/i, '.json'));
-      out.push({ name: n.replace(/\.psd$/i, ''), path: p, folder: f.name, meta, mtime: fs.statSync(p).mtimeMs });
+      // PSD'siz kayit: yalnizca dogrudan yaziciya basilmis sayfa (bozulan sayfanin .json'u sayilmaz)
+      if (json && !(meta && meta.direct && !meta.undone)) continue;
+      out.push({ name: n.replace(/\.psd$/i, ''), path: p, folder: f.name, meta, mtime: fs.statSync(json ? path.join(dir, x) : p).mtimeMs });
     }
   }
   return out;
@@ -215,7 +220,8 @@ async function undoSheet(root, sheet, arranged, skip, remove) {
   }
   const missing = [...need.keys()].filter((n) => !where.has(n));
   if (missing.length || !sheet.meta) return { ok: false, missing };
-  await remove(sheet.path);
+  if (sheet.meta.direct) fs.writeFileSync(sheet.path.replace(/\.psd$/i, '.json'), JSON.stringify({ ...sheet.meta, undone: true }));
+  else await remove(sheet.path);
   for (const [name, n] of need) {
     const w = where.get(name), info = parseName(name);
     const left = (w.done ? (info && info.qty) || 1 : arranged[name] || 0) - n;

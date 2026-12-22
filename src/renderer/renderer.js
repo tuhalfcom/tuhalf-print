@@ -223,9 +223,9 @@ async function loadPlan() {
 async function loadSheets() {
   SHEETS = await window.api.sheets();
   if (!KG) { try { const r = await window.api.kargo(false); if (r && !r.error) KG = r; } catch { /* */ } }
-  const unprinted = SHEETS.filter((s) => !s.printedAt);
-  $('#btnPrintAll').disabled = !unprinted.length || !!STATUS.job;
-  $('#btnPrintAll').lastChild.textContent = unprinted.length ? `Basılmamışları bas (${unprinted.length})` : 'Basılmamışları bas';
+  const unprinted = SHEETS.filter((s) => !s.printedAt), toPrint = unprinted.filter((s) => !(s.meta && s.meta.direct));
+  $('#btnPrintAll').disabled = !toPrint.length || !!STATUS.job;
+  $('#btnPrintAll').lastChild.textContent = toPrint.length ? `Basılmamışları bas (${toPrint.length})` : 'Basılmamışları bas';
   $('#sheetsCount').textContent = unprinted.length;
   $('#sheetsCount').classList.toggle('hidden', !unprinted.length);
   const list = SHEETS.filter((s) => (SHEET_TAB === 'done' ? !!s.printedAt : !s.printedAt));
@@ -289,9 +289,10 @@ function sheetCard(s) {
       ${s.stale && s.stale.length ? `<div class="od-warn sor small"><b>Tasarımı güncellenen sipariş var: ${s.stale.map((n) => '#' + n).join(', ')}</b><span>Bu sayfada eski hali duruyor, basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">Yeni tasarımla yeniden diz</button></div>` : ''}
       ${sheetOrders(m)}
       <div class="sheet-actions">
+        ${m && m.direct ? (s.printedAt ? '<span class="muted small">Photoshop olmadan basıldı</span>' : `<button class="btn small" data-relay="${esc(s.path)}">Yeniden diz</button>`) : `
         <button class="btn print small${s.printedAt ? ' done' : ''}" data-print="${esc(s.path)}"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>${s.printedAt ? 'Tekrar bas' : 'Print'}</button>
         <button class="btn small ps" data-ps="${esc(s.path)}" title="PSD dosyasını Photoshop'ta aç">Photoshop'ta aç</button>
-        <button class="btn ghost small" data-show="${esc(s.path)}" title="Klasörde göster">Klasörde göster</button>
+        <button class="btn ghost small" data-show="${esc(s.path)}" title="Klasörde göster">Klasörde göster</button>`}
         <button class="btn ghost small${s.printedAt ? ' done' : ''}" data-mark="${esc(s.path)}" data-on="${s.printedAt ? '' : '1'}" title="${s.printedAt ? 'Basılmadı olarak işaretle' : 'Photoshop\'tan elle bastıysanız işaretleyin'}">${s.printedAt ? '✓ Basıldı' : 'Basıldı işaretle'}</button>
       </div>
     </div>`;
@@ -357,6 +358,31 @@ async function renderStations() {
   } catch { /* */ }
 }
 document.addEventListener('click', (e) => { if (e.target.id === 'btnPcRefresh') renderStations(); });
+// ---------- Pazartesi otomatik baski ayari ----------
+async function renderAuto() {
+  const c = (CFG && CFG.autoPrint) || {}, list = await window.api.printers();
+  for (const sel of document.querySelectorAll('.auto-dev')) {
+    const cur = c[sel.name.split('.')[1]] || '';
+    sel.innerHTML = '<option value="">Seçin</option>' + list.map((p) => `<option value="${esc(p.name)}">${esc(p.label)}</option>`).join('') + (cur && !list.some((p) => p.name === cur) ? `<option value="${esc(cur)}">${esc(cur)} (bulunamadı)</option>` : '');
+    sel.value = cur;
+  }
+  autoShow(); autoLast();
+}
+const autoShow = () => { const b = $('#autoPrinter').value !== 'a'; $('#autoDevB').classList.toggle('hidden', !b); $('#autoDevA').classList.toggle('hidden', b); };
+async function autoLast(text) {
+  const r = await window.api.autoPrintStatus();
+  $('#autoLast').textContent = text || (r.last ? `Son sonuç (${fmtD(r.last.at)}): ${r.last.text}` : 'Henüz denenmedi. Açmadan önce ofisteyken bir kez deneyin.');
+}
+$('#autoPrinter').onchange = autoShow;
+window.api.on('auto-print', () => autoLast());
+const autoOpts = () => { const printer = $('#autoPrinter').value; return { printer, device: document.querySelector(`[name="autoPrint.device${printer === 'a' ? 'A' : 'B'}"]`).value }; };
+for (const [id, fn, wait] of [['#btnAutoCheck', 'autoPrintCheck', 'Yazıcıya bakılıyor…'], ['#btnAutoTest', 'autoPrintTest', 'Siparişler kontrol ediliyor, sayfalar hazırlanıyor…']]) $(id).onclick = async () => {
+  $('#btnAutoCheck').disabled = $('#btnAutoTest').disabled = true; $('#autoLast').textContent = wait;
+  let r; try { r = await window.api[fn](autoOpts()); } catch (e) { r = { error: e.message }; }
+  $('#btnAutoCheck').disabled = $('#btnAutoTest').disabled = false;
+  if (r.canceled) autoLast(); else autoLast(r.error && !r.text ? r.error : r.text);
+  if (r.error) toast(r.error, true);
+};
 async function renderCard() {
   const c = (CFG && CFG.card) || {};
   const th = await window.api.cardThumb();
@@ -1061,7 +1087,7 @@ async function doImport() {
   const r = await window.api.settingsImport();
   if (!r || r.canceled) return;
   if (r.error) return toast(r.error, true);
-  CFG = r.config; fillSettings(CFG); loadPrinters(); toast('Ayarlar içe aktarıldı');
+  CFG = r.config; fillSettings(CFG); loadPrinters(); renderAuto(); toast('Ayarlar içe aktarıldı');
   KG = null; await loadKargo(true); renderHome();
 }
 
@@ -1094,7 +1120,7 @@ $('#btnSettings').onclick = () => openDrawer(true);
 $('#btnCloseSettings').onclick = $('#drawerBg').onclick = () => openDrawer(false);
 $('#btnSave').onclick = async () => {
   const r = await window.api.saveConfig(readSettings());
-  CFG = r.config; fillSettings(CFG); setPsFound(r.photoshop); renderCard(); openDrawer(false); toast('Ayarlar kaydedildi');
+  CFG = r.config; fillSettings(CFG); setPsFound(r.photoshop); renderCard(); renderAuto(); openDrawer(false); toast('Ayarlar kaydedildi');
   if (CFG.kargo && (CFG.kargo.geliverToken || CFG.kargo.codKey)) window.api.kargo(true).then((x) => { if (!x.error) { KG = x; setCounts(); if (VIEW === 'kargo' || VIEW === 'adres') renderKargo(); } });
 };
 $('#actToggle').onclick = () => $('#activity').classList.toggle('open');
@@ -1182,7 +1208,7 @@ window.api.on('refresh', () => { refreshAll(); loadToday(); });
   document.body.classList.toggle('mac', d.status.platform === 'darwin');
   document.body.classList.toggle('win', d.status.platform === 'win32');
   $('#ver').textContent = `v${d.status.version}`;
-  fillSettings(CFG); setPsFound(d.photoshop); renderCard(); loadPrinters();
+  fillSettings(CFG); setPsFound(d.photoshop); renderCard(); loadPrinters(); renderAuto();
   if (CFG.kargo && (CFG.kargo.geliverToken || CFG.kargo.codKey)) window.api.kargo(false).then((r) => { if (!r.error) { KG = r; setCounts(); renderHome(); } });
   setView('home');
   UPD = d.update || {}; renderUpdate();
