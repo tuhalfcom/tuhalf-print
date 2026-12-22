@@ -773,6 +773,26 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .kargo-table .act-h, .kargo-table .act-c { text-align: right; }
 .kargo-table .act-c .act { justify-content: flex-end; }
 .btn.kbtn { font-weight: 600; white-space: nowrap; }
+/* 1.11.2: Kargo fisleri ust sekmeleri ve satirin en sagindaki dolu fis dugmesi */
+.ks-tabs { display: inline-flex; align-self: center; padding: 4px; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; }
+.ks-tab { display: inline-flex; align-items: center; gap: 8px; height: 38px; padding: 0 16px; border: 0; border-radius: 9px; background: none; color: #b9bcc3; font: inherit; font-weight: 600; font-size: 13.5px; cursor: pointer; white-space: nowrap; }
+.ks-tab:hover { color: #fff; background: rgba(255,255,255,.04); }
+.ks-tab b { min-width: 22px; height: 20px; padding: 0 7px; border-radius: 10px; background: var(--card-2); color: var(--text); font-size: 12px; line-height: 20px; text-align: center; font-variant-numeric: tabular-nums; }
+.ks-tab small { color: var(--muted); font-size: 11.5px; font-weight: 500; }
+.ks-tab.on { background: var(--text); color: #141518; }
+.ks-tab.on b { background: rgba(20,21,24,.14); color: #141518; }
+.ks-tab.on small { color: #4a4d55; }
+.ks-tab.cod b { box-shadow: inset 0 0 0 1px rgba(240,163,58,.55); }
+.ks-tab.geliver b { box-shadow: inset 0 0 0 1px rgba(106,160,255,.55); }
+.ks-tab.on.cod b, .ks-tab.on.geliver b { box-shadow: none; }
+.kargo-table .act-c .act { flex-wrap: nowrap; align-items: center; }
+.btn.kfis { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-width: 138px; height: 34px; padding: 0 14px; border-radius: 9px; border: 0; background: linear-gradient(180deg, #5a97ff, #3f7ef0); color: #fff; font-weight: 650; font-size: 13px; white-space: nowrap; box-shadow: 0 1px 0 rgba(255,255,255,.18) inset, 0 2px 6px rgba(20,60,160,.35); transition: transform .08s, filter .12s; }
+.btn.kfis svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 2; flex: none; }
+.btn.kfis:hover:not(:disabled) { filter: brightness(1.08); }
+.btn.kfis:active:not(:disabled) { transform: translateY(1px); }
+.btn.kfis.done { background: var(--card-2); color: #d6d8de; box-shadow: 0 0 0 1px var(--line-2, rgba(255,255,255,.12)) inset; }
+.btn.kfis.sor { background: linear-gradient(180deg, #f2596c, #d8394d); color: #fff; box-shadow: 0 2px 6px rgba(160,30,50,.35); }
+.btn.kfis.buyk { background: linear-gradient(180deg, #ff7a26, #ff6000); color: #fff; box-shadow: 0 2px 6px rgba(200,80,0,.35); }
 .btn.kbtn.cod { border-color: rgba(240,163,58,.6); color: #f6c07a; background: rgba(240,163,58,.08); }
 .btn.kbtn.gel { border-color: rgba(106,160,255,.6); color: #a9c6ff; background: rgba(106,160,255,.08); }
 .btn.kbtn.danger, .btn.danger { border-color: rgba(242,89,108,.6) !important; color: #ffb3bd !important; background: rgba(242,89,108,.08) !important; }
