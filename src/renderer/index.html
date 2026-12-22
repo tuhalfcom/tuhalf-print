@@ -79,7 +79,7 @@
       <header class="page-head">
           <div class="page-icon green"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg></div>
           <div class="page-titles"><h1>Hazır sayfalar</h1><p>Photoshop’ta hazırlanan baskı sayfaları. Kontrol edip basın.</p></div>
-          <div class="page-actions"><div class="seg" id="sheetTab"><button data-t="todo" class="active">Basılacaklar</button><button data-t="done">Geçmiş</button></div><button class="btn primary" id="btnPrintAll" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Basılmamışları bas</span></button></div>
+          <div class="page-actions"><div class="seg" id="sheetTab"><button data-t="todo" class="active">Basılacaklar</button><button data-t="done">Basılanlar</button></div><button class="btn primary" id="btnPrintAll" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Basılmamışları bas</span></button></div>
         </header>
       <div class="sheet-grid" id="sheets"></div>
     </section>
@@ -153,7 +153,6 @@
       <div class="setup hidden" id="kargoSetup"></div>
         <div class="k-summary" id="kargoSum"></div>
         <div class="kargo-sub">
-          <div class="tabs-line" id="kargoFilter"><button data-f="todo" class="active">Yazdırılacaklar</button><button data-f="offer">Teklif bekleyen</button><button data-f="all">Tümü / eski fişler</button></div>
           <select id="kargoDays" class="days" title="Hangi tarihteki siparişler gösterilsin"><option value="today">Bugün</option><option value="yesterday">Dün</option><option value="3">Son 3 gün</option><option value="7">Son 7 gün</option><option value="14">Son 14 gün</option><option value="30">Son 30 gün</option><option value="60">Son 60 gün</option><option value="90">Son 90 gün</option></select>
           <span class="grow"></span>
           <button class="btn small buy hidden" id="btnBulkBuy" title="Ödemesi alınmış tüm teklifleri tek onayla HepsiJet ile alır"></button>
