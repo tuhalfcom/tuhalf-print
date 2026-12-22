@@ -104,6 +104,7 @@ Amaç: kesilen baskının kime ait olduğu üstünde yazsın, kargo fişi paket 
 - Listeler: **Paketlenecek** (basılmış, paketlenmemiş), **Rafta bekleyen** (paketlenmiş, kargo firması henüz almamış; önceki günden kalanlar işaretli ve Bugün’de uyarı olarak görünür), **Bugün paketlenen**. Paketlenecek listesi özelliğin kurulduğu andan sonra basılanları sayar.
 - “Paketlendi” bilgisi diğer bilgisayarlarla paylaşılır (`.tuhalf/ortak-durum.json`) ve Siparişler, Kargo fişleri, Hazır sayfalar ile sipariş detayında görünür. Yanlış işaret “Geri al” ile kaldırılır.
 - **Renk kartları** (Paketleme › Renk kartları): siyah dışındaki her çerçeve rengi için barkodlu 100×100 kart. Çerçevenin durduğu rafa yapıştırılır; yanlış raftan çerçeve alınırsa fiş çıkmaz.
+- Standart kargoda siparişin Geliver gönderisi, son 21 günün gönderilerinden kurulan dizinden bulunur (Geliver’de siparişe göre arama yok); güncel durumu ve etiketi tek gönderi sorgusuyla alınır. Dizin program açılınca hazırlanır, sonra yalnızca en yeni gönderiler eklenir.
 - Shopify’da “Gönderildi” işaretini program koymaz; kargo firması paketi teslim alınca sunucudaki otomasyon koyar. “Paketlendi” ile “Gönderildi” arasındaki paketler rafta bekleyenlerdir.
 
 **Okuyucu:** klavye gibi çalışan her USB barkod okuyucu olur; ayar gerekmez. Kod kısa olduğu için karekod da okuyan (2D, “imager”) okuyucu eğik tutuşta daha rahat okur. Okuyucu yokken her şey sipariş numarası yazılarak ve tıklanarak da yapılır.

@@ -99,14 +99,6 @@ async function geliverShipment(token, id, fetchFn = fetch) {
   const j = await getJson(`${GELIVER_API}/shipments/${encodeURIComponent(id)}`, { Authorization: 'Bearer ' + token }, fetchFn);
   return mapShipment(j.data || {});
 }
-// Tek bir Shopify siparisinin gonderileri (paketleme: liste cekmeden, o anki durum).
-// Geliver'de "orderNumber" = Shopify siparis kimligi. Filtre yok sayilirsa baska siparislere bakilmasin diye yeniden suzulur.
-async function geliverForOrder(token, shopifyOrderId, fetchFn = fetch) {
-  const id = String(shopifyOrderId || '').replace(/\D/g, '');
-  if (!token || !id) return [];
-  const j = await getJson(`${GELIVER_API}/shipments?orderNumber=${encodeURIComponent(id)}&limit=10&page=1`, { Authorization: 'Bearer ' + token }, fetchFn);
-  return (j.data || []).filter((s) => String((s.order || {}).orderNumber) === id).map(mapShipment);
-}
 // Teklifi kabul et = etiketi satin al (bakiyeden duser)
 async function geliverBuy(token, offerID, fetchFn = fetch) {
   const r = await fetchFn(`${GELIVER_API}/transactions`, {
@@ -120,12 +112,12 @@ async function geliverBuy(token, offerID, fetchFn = fetch) {
   return j && j.data && j.data.id ? mapShipment(j.data) : null;
 }
 
-// Son N gunun Geliver gonderileri (en yeniden eskiye)
-async function geliverShipments(token, days = 14, fetchFn = fetch) {
+// Son N gunun Geliver gonderileri (en yeniden eskiye). maxPages: en fazla kac sayfa (sayfa basi 100 gonderi)
+async function geliverShipments(token, days = 14, fetchFn = fetch, maxPages = 10) {
   if (!token) throw new Error('Geliver erişim anahtarı girilmemiş (Tercihler > Kargo).');
   const since = Date.now() - days * 864e5;
   const out = [];
-  for (let page = 1; page <= 10; page++) {
+  for (let page = 1; page <= maxPages; page++) {
     const j = await getJson(`${GELIVER_API}/shipments?page=${page}&limit=100`, { Authorization: 'Bearer ' + token }, fetchFn);
     const rows = j.data || [];
     let older = false;
@@ -133,6 +125,54 @@ async function geliverShipments(token, days = 14, fetchFn = fetch) {
     if (older || !rows.length || page >= (j.totalPages || 1)) break;
   }
   return out;
+}
+
+// Siparisin gonderisini bulmak (paketleme): Geliver'in liste ucu yalnizca sayfa ve limit alir, siparise gore arama
+// yoktur. Bu yuzden son gunlerin gonderileri bir kez cekilip Shopify siparis kimligine gore dizinlenir; sonra yalnizca
+// ilk sayfa (en yeni 100 gonderi) eklenir. Dizin gonderinin KIMLIGINI bulmak icindir; guncel durumu cagiran taraf
+// tek gonderi sorgusuyla (geliverShipment) alir.
+function shipmentIndex({ days = 21, fullEveryMs = 6 * 3600e3, freshMs = 20000 } = {}) {
+  let ix = null, busy = null;
+  const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+  const put = (s) => {
+    if (!ix || !s || !s.id) return;
+    const g = digits(s.gid);
+    if (g) { if (!ix.byGid.has(g)) ix.byGid.set(g, new Map()); ix.byGid.get(g).set(s.id, s); }
+    else if (s.no) { if (!ix.byNo.has(s.no)) ix.byNo.set(s.no, new Map()); ix.byNo.get(s.no).set(s.id, s); }
+  };
+  // mode 'any': eldeki dizin (yoksa kurulur) · 'fresh': en yeni gonderiler eklenmis hali
+  async function load(token, mode = 'any', fetchFn) {
+    if (!token) return null;
+    if (busy) { try { await busy; } catch { /* asagida yeniden denenir */ } }
+    const now = Date.now();
+    const full = !ix || now - ix.fullAt > fullEveryMs;
+    if (!full && (mode === 'any' || now - ix.at < freshMs)) return ix;
+    busy = (async () => {
+      const list = await geliverShipments(token, days, fetchFn, full ? 10 : 1);
+      if (full) ix = { byGid: new Map(), byNo: new Map(), fullAt: Date.now(), at: 0 };
+      for (const s of list) put(s);
+      ix.at = Date.now();
+    })();
+    try { await busy; } finally { busy = null; }
+    return ix;
+  }
+  // Siparisin gonderileri (dizindeki haliyle). Bulunamazsa en yeni gonderiler eklenip bir kez daha bakilir.
+  // Shopify kimligi olan gonderi yalnizca kimlikle eslesir (baska magazanin ayni numarali siparisi karismasin).
+  async function forOrder(token, no, gid, fetchFn) {
+    const g = digits(gid);
+    const pick = () => {
+      if (!ix) return [];
+      const a = g ? ix.byGid.get(g) : null;
+      if (a && a.size) return [...a.values()];
+      const b = ix.byNo.get(Number(no));
+      return b ? [...b.values()] : [];
+    };
+    await load(token, 'any', fetchFn);
+    let list = pick();
+    if (!list.length) { await load(token, 'fresh', fetchFn); list = pick(); }
+    return list;
+  }
+  return { load, forOrder, put };
 }
 
 // Gonderiyi siniflandir: ready (etiket basilabilir) | offer (teklif bekliyor) | done (yolda/teslim/iptal)
@@ -322,4 +362,4 @@ async function updateGeliverAddress(token, shipmentId, address, fetchFn = fetch)
   throw new Error('Geliver adresi güncellemedi (' + errs.join(' · ') + '). Adresi Geliver panelinde gönderinin içinden düzeltebilirsiniz.');
 }
 
-module.exports = { geliverForOrder, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };
+module.exports = { shipmentIndex, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };

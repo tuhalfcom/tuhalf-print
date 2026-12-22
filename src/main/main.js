@@ -1297,6 +1297,7 @@ function setPacked(no, on) {
   syncShared();
 }
 const SHIPPED = ['SHIPPED', 'DELIVERED', 'RETURNED', 'RETURN_SHIPPED'];
+const gelIx = K.shipmentIndex();
 // Siparisin kargosu: kapida odeme -> DHL (etiket sunucusu), digerleri -> Geliver'deki gonderi (o an sorulur)
 async function packCargo(no, order) {
   const k = config.data.kargo || {};
@@ -1314,14 +1315,17 @@ async function packCargo(no, order) {
       setup: !!(k.codUrl && k.codKey) };
   }
   if (!k.geliverToken) return { type: null };
-  let list;
-  try { list = await withTimeout(K.geliverForOrder(k.geliverToken, order.gid), 10000, 'Geliver 10 saniyede yanıt vermedi'); } catch (e) { return { type: null, error: e.message }; }
+  // Gonderi dizinden bulunur (Geliver'de siparise gore arama yok), guncel durumu tek gonderi sorgusuyla alinir
+  let cand;
+  try { cand = await withTimeout(gelIx.forOrder(k.geliverToken, no, order.gid), 20000, 'Geliver 20 saniyede yanıt vermedi'); } catch (e) { return { type: null, error: e.message }; }
+  const list = await Promise.all(cand.slice(0, 4).map(async (x) => {
+    try { const d = await withTimeout(K.geliverShipment(k.geliverToken, x.id), 8000); if (d && d.id) { const m = { ...x, ...d, no: d.no || x.no, gid: d.gid || x.gid }; gelIx.put(m); return m; } } catch { /* listedeki haliyle devam */ }
+    return x;
+  }));
   const live = list.filter((x) => !/^CANCEL/.test(x.status));
-  let s = live.find((x) => K.geliverKind(x) === 'ready') || live.find((x) => SHIPPED.includes(x.status)) || live.find((x) => K.geliverKind(x) === 'offer') || live[0];
+  const s = live.find((x) => K.geliverKind(x) === 'ready') || live.find((x) => SHIPPED.includes(x.status)) || live.find((x) => K.geliverKind(x) === 'offer') || live[0];
   if (!s) return { type: null };
   const kind = K.geliverKind(s);
-  // Liste cevabinda teklifler eksik gelebilir: teklif bekleyen gonderinin HepsiJet teklifini tek basina oku
-  if (kind === 'offer' && !s.hepsijet) { try { const d = await K.geliverShipment(k.geliverToken, s.id); if (d && d.id) s = { ...s, ...d }; } catch { /* */ } }
   const key = 'geliver:' + s.id;
   const firm = /hepsi/i.test(s.provider || '') || (!s.provider && s.hepsijet) ? 'HepsiJet' : (s.provider || 'Geliver');
   return { type: 'geliver', id: s.id, key, title: 'Standart kargo · ' + firm, kind, status: s.status, statusText: s.statusText, provider: firm,
@@ -1501,6 +1505,8 @@ async function ensureBriefs(nos, force) {
 }
 async function packList(force) {
   if (!force && packListCache && Date.now() - packListCache.at < 8000) return packListCache.data;
+  // Gonderi dizini onceden hazir olsun: ilk okutmada beklenmesin (arka planda, hata onemsiz)
+  { const gt = (config.data.kargo || {}).geliverToken; if (gt) gelIx.load(gt, 'any').catch(() => {}); }
   if (!state.data.packSince) { state.data.packSince = Date.now(); state.save(); }
   const since = state.data.packSince;
   const d0 = new Date(); d0.setHours(0, 0, 0, 0); const t0 = d0.getTime();

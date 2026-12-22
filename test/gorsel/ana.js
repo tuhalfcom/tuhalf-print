@@ -118,9 +118,8 @@ global.fetch = async (url, opts = {}) => {
     const one = u.pathname.match(/\/shipments\/([^/]+)$/);
     if (one) { const s = [...SHIP.values()].find((x) => x.id === one[1]); return s ? json({ result: true, data: s }) : json({ result: false }, 404); }
     if (u.pathname.endsWith('/shipments')) {
-      const on = u.searchParams.get('orderNumber');
-      const all = [...SHIP.values()];
-      return json({ result: true, data: on ? all.filter((s) => s.order.orderNumber === on) : all, totalPages: 1 });
+      // Gercek uc gibi: yalnizca sayfa ve limit; siparise gore suzme yok
+      return json({ result: true, data: Number(u.searchParams.get('page') || 1) === 1 ? [...SHIP.values()].reverse() : [], totalPages: 1 });
     }
     return json({ result: true, data: { balance: 1840.25, amount: 1840.25 } });
   }

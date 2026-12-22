@@ -564,12 +564,27 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(A(gel({ kind: 'offer', paid: false })), 'nolabel'); assert.strictEqual(A({ type: null }), 'nolabel');
     assert.strictEqual(A({ type: 'cod' }, { state: 'stop' }), 'none');
   });
-  await t('Geliver: tek siparisin gonderisi, baska siparisin gonderisi suzulur', async () => {
-    const f = async (url, o) => { assert.match(url, /shipments\?orderNumber=7971127230525&limit=10/); assert.strictEqual(o.headers.Authorization, 'Bearer tok');
-      return new Response(JSON.stringify({ result: true, data: [SH(3207, 'TRACKING_CODE_CREATED', 1, { order: { orderCode: '#3207', orderNumber: '7971127230525' } }), SH(3100, 'SHIPPED', 5)] }), { status: 200 }); };
-    const l = await K.geliverForOrder('tok', 'gid://shopify/Order/7971127230525', f);
-    assert.strictEqual(l.length, 1); assert.strictEqual(l[0].no, 3207); assert.strictEqual(K.geliverKind(l[0]), 'ready');
-    assert.deepStrictEqual(await K.geliverForOrder('', 'x', f), []);
+  await t('Geliver: siparisin gonderisi dizinden bulunur (liste ucunda siparise gore arama yok); yeni gonderi icin yalnizca ilk sayfa cekilir', async () => {
+    const S = (no, st, h, gid) => SH(no, st, h, { order: { orderCode: '#' + no, orderNumber: gid } });
+    const p1 = [S(3207, 'TRACKING_CODE_CREATED', 1, '7971127230525'), S(3100, 'SHIPPED', 5, '7971100000000')];
+    const p2 = [S(3050, 'GOT_OFFERS', 30, '7971000000001'), S(3207, 'DELIVERED', 40, '555')];   // baska magazanin ayni numarali siparisi
+    const seen = [];
+    const f = async (url, o) => { const u = new URL(url); assert.strictEqual(o.headers.Authorization, 'Bearer tok');
+      assert.deepStrictEqual([...u.searchParams.keys()].sort(), ['limit', 'page']);           // yalnizca belgelenmis parametreler
+      const p = Number(u.searchParams.get('page')); seen.push(p);
+      return new Response(JSON.stringify({ result: true, totalPages: 2, data: p === 1 ? p1 : p === 2 ? p2 : [] }), { status: 200 }); };
+    const ix = K.shipmentIndex({ freshMs: 0 });
+    let l = await ix.forOrder('tok', 3207, 'gid://shopify/Order/7971127230525', f);
+    assert.deepStrictEqual(seen, [1, 2]);                                                       // ilk seferde tum sayfalar
+    assert.strictEqual(l.length, 1); assert.strictEqual(l[0].gid, '7971127230525'); assert.strictEqual(K.geliverKind(l[0]), 'ready');
+    l = await ix.forOrder('tok', 3050, 'gid://shopify/Order/7971000000001', f);
+    assert.strictEqual(l.length, 1); assert.deepStrictEqual(seen, [1, 2]);                      // bilinen siparis: yeniden cekilmez
+    p1.unshift(S(3300, 'OFFER_ACCEPTED', 0, '7972000000009'));                                  // az once olusan gonderi
+    l = await ix.forOrder('tok', 3300, 'gid://shopify/Order/7972000000009', f);
+    assert.strictEqual(l.length, 1); assert.deepStrictEqual(seen, [1, 2, 1]);                   // yalnizca ilk sayfa eklendi
+    assert.deepStrictEqual(await ix.forOrder('tok', 9999, 'gid://shopify/Order/1', f), []);
+    assert.deepStrictEqual(await K.shipmentIndex().forOrder('', 3207, 'x', f), []);            // anahtar yok: sorgu yapilmaz
+    await assert.rejects(K.shipmentIndex().forOrder('tok', 1, '2', async () => new Response('{}', { status: 500 })), /HTTP 500/);
   });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
