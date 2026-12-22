@@ -26,6 +26,7 @@
     <button class="nav-item" data-view="sheets"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span class="nav-label">Hazır sayfalar</span><span class="nav-badge" id="sheetsCount">0</span></button>
     <div class="nav-group">Sipariş ve kargo</div>
     <button class="nav-item" data-view="orders"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6"/><path d="M9 13h8M9 17h5"/></svg><span class="nav-label">Siparişler</span><span class="new-dot hidden" title="Yeni sipariş"></span></button>
+    <button class="nav-item" data-view="pack"><svg viewBox="0 0 24 24"><path d="M4 7v10M7 7v10M10 7v10M14 7v10M17 7v10M20 7v10"/><path d="M2 4h3M2 20h3M19 4h3M19 20h3"/></svg><span class="nav-label">Paketleme</span><span class="nav-badge hidden" data-count="pack" title="Basıldı, paketlenmeyi bekliyor"></span></button>
     <button class="nav-item" data-view="kargo"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg><span class="nav-label">Kargo fişleri</span><span class="nav-badge blue hidden" data-count="labels"></span></button>
     <button class="nav-item" data-view="sorunlu"><svg viewBox="0 0 24 24"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17h.01"/></svg><span class="nav-label">Sorunlu siparişler</span><span class="nav-badge red hidden" data-count="sorunlu"></span></button>
     <button class="nav-item" data-view="adres"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.2-7-11a7 7 0 0 1 14 0c0 4.8-7 11-7 11z"/><path d="M12 7v4M12 14h.01"/></svg><span class="nav-label">Adres hataları</span><span class="nav-badge red hidden" data-count="errors"></span></button>
@@ -59,6 +60,7 @@
           <div class="page-actions"><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
         </header>
       <div class="infobar" id="planSummary">—</div>
+        <div class="kod-tip hidden" id="kodTip"></div>
         <div class="artboards" id="plan"></div>
         <div class="waiting held sor hidden" id="sorBox">
           <div class="waiting-head"><b id="sorTitle">Sorunlu siparişler</b><span class="muted small">Müşteri değişiklik istediği için baskıdan çıkarıldı. Sorun çözülünce “Sorunlu siparişler” ekranından geri alın.</span></div>
@@ -110,6 +112,34 @@
       <div id="ordFilesWrap" class="hidden">
         <div class="infobar" id="ordersSummary">—</div>
         <div class="files-list" id="orders"></div>
+      </div>
+    </section>
+
+    <section class="view hidden" id="view-pack">
+      <header class="page-head">
+          <div class="page-icon green"><svg viewBox="0 0 24 24"><path d="M4 7v10M7 7v10M10 7v10M14 7v10M17 7v10M20 7v10"/><path d="M2 4h3M2 20h3M19 4h3M19 20h3"/></svg></div>
+          <div class="page-titles"><h1>Paketleme</h1><p>Paketi kapatmadan önce baskıdaki kodu okutun ya da sipariş numarasını yazın. İptal edilen, sorunlu, değişen ve zaten paketlenen siparişler burada durur; sorun yoksa kargo fişi çıkar.</p></div>
+          <div class="page-actions"><label class="pk-opt" title="Sorun yoksa ve siparişin tüm ürünleri okutulduysa fiş kendiliğinden yazdırılır. Numara elle yazıldıysa, müşteri notu varsa ya da kargo satın alınacaksa her zaman Enter beklenir."><input type="checkbox" id="pkAuto" /> Okutunca fişi sormadan yazdır</label><button class="btn ghost" id="btnPkCards" title="Siyah dışındaki çerçevelerin rafına yapıştırılan barkodlu kartları etiket yazıcısından çıkarır"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9v6M11 9v6M14 9v6M16.5 9v6"/></svg>Renk kartları</button></div>
+        </header>
+      <div class="pk-top">
+        <form class="pk-scan" id="pkForm" autocomplete="off">
+          <svg viewBox="0 0 24 24"><path d="M4 7v10M7 7v10M10 7v10M14 7v10M17 7v10M20 7v10"/></svg>
+          <input id="pkInput" inputmode="numeric" autocomplete="off" spellcheck="false" placeholder="Kodu okutun ya da sipariş numarasını yazıp Enter’a basın" />
+          <button class="btn primary" type="submit">Getir</button>
+        </form>
+        <div class="pk-counts" id="pkCounts"></div>
+      </div>
+      <div class="pk-card idle" id="pkCard"></div>
+      <div class="pk-lists">
+        <div class="pk-lists-head">
+          <div class="seg" id="pkTab"><button data-t="waiting" class="active">Paketlenecek</button><button data-t="shelf">Rafta bekleyen</button><button data-t="today">Bugün paketlenen</button></div>
+          <label class="pk-opt hidden" id="pkNonBlackWrap"><input type="checkbox" id="pkNonBlack" /> Önce siyah dışı çerçeveler</label>
+          <span class="grow"></span><span class="muted small" id="pkListInfo"></span>
+        </div>
+        <table class="ord-table pk-table">
+          <thead id="pkHead"></thead>
+          <tbody id="pkRows"><tr><td class="muted">Yükleniyor…</td></tr></tbody>
+        </table>
       </div>
     </section>
 
@@ -205,6 +235,8 @@
         <a data-goto="set-dirs">Klasörler</a>
         <a data-goto="set-pc">Bilgisayarlar</a>
         <a data-goto="set-print">Baskı</a>
+        <a data-goto="set-kod">Baskı altı kodu</a>
+        <a data-goto="set-pack">Paketleme</a>
         <a data-goto="set-kargo">Kargo fişleri</a>
         <a data-goto="set-phone">Telefondan takip</a>
         <a data-goto="set-keys">Kısayollar</a>
@@ -297,6 +329,23 @@
       <label>Hiç döndürülmeyecek ebatlar<input name="print.portraitLocked" placeholder="Boş: tüm ebatlar gerekirse 90° döner" /></label>
       <label>Photoshop<div class="pick"><input name="photoshopPath" placeholder="Otomatik bulunur" /><button type="button" class="btn ghost small" data-pick="file" data-target="photoshopPath">Seç</button></div><small id="psFound"></small></label>
       <label class="check"><input type="checkbox" name="openAtLogin" /> Bilgisayar açılınca otomatik başlat</label>
+      <h4 id="set-kod">Baskı altı kodu</h4>
+      <p class="muted small">Her tasarımın alt kenarına ince bir şerit basılır: barkod, sipariş numarası, siparişin kaçıncı ürünü olduğu (1/2), çerçeve rengi ve ölçü. Şerit çerçevenin iç payının altında kalır. Kesilen her baskı kime ait olduğunu üstünde taşır; Paketleme ekranı bu kodu okur.</p>
+      <label class="check"><input type="checkbox" name="print.strip.enabled" /> Tasarımların alt kenarına kod bas</label>
+      <div class="row2">
+        <label>Alt kenardan uzaklık (mm)<input name="print.strip.bottomMm" type="number" step="0.1" min="0" max="10" /></label>
+        <label>Şerit yüksekliği (mm)<input name="print.strip.heightMm" type="number" step="0.1" min="2" max="8" /><small>Yükseldikçe okuyucu daha kolay okur.</small></label>
+        <label>Sol kenardan uzaklık (mm)<input name="print.strip.leftMm" type="number" step="1" min="0" max="60" /></label>
+      </div>
+      <div class="reset-box">
+        <b>Açtıktan sonra ilk baskıyı çerçeveye takıp bakın</b>
+        <p class="muted small">Varsayılan ölçüyle şerit, kağıdın alt kenarından 4,2 mm içeride biter. Çerçevenin iç payı bundan dar ise şerit görünür; o zaman yüksekliği ya da uzaklığı azaltın. Çerçevesiz posterlere kod basılmaz. Önceden hazırlanmış sayfalar değişmez; kod yeni hazırlanan sayfalara eklenir.</p>
+      </div>
+      <h4 id="set-pack">Paketleme</h4>
+      <label class="check"><input type="checkbox" name="pack.autoPrint" /> Baskıdaki kod okutulunca kargo fişini sormadan yazdır</label>
+      <label class="check"><input type="checkbox" name="pack.colorConfirm" /> Siyah dışındaki çerçevelerde ve çerçevesiz ürünlerde renk onayı iste</label>
+      <label class="check"><input type="checkbox" name="pack.preview" /> Fişi yazdırmadan önce önizleme penceresini aç</label>
+      <p class="muted small">Fiş, “Kargo fişleri” bölümünde seçili etiket yazıcısına gider. Yazıcı seçilmemişse önizleme penceresi açılır. Barkod okuyucu klavye gibi çalışır: herhangi bir USB okuyucu takılınca kullanılır, ayar gerekmez. Okuyucu yokken sipariş numarası elle yazılır.</p>
           <h4 id="set-kargo">Kargo fişleri</h4>
       <label>Etiket yazıcısı (100×100 mm)<select name="kargo.printer" id="printerSelect"><option value="">Varsayılan yazıcı</option></select><small>Kargo fişleri bu yazıcıya, 100×100 mm sayfa boyutunda, kenar boşluğu olmadan sessizce yazdırılır.</small></label>
       <label>Geliver API anahtarı<input name="kargo.geliverToken" type="password" autocomplete="off" /><small>app.geliver.io › API Tokenlar</small></label>
@@ -326,7 +375,8 @@
       <h4 id="set-keys">Klavye kısayolları</h4>
       <div class="keys">
         <div><kbd>Ctrl</kbd><kbd>K</kbd><span>Sipariş ara, sayfa aç</span></div>
-        <div><kbd>Ctrl</kbd><kbd>1</kbd>…<kbd>6</kbd><span>Bugün, Baskı sırası, Hazır sayfalar, Siparişler, Kargo fişleri, Adres hataları</span></div>
+        <div><kbd>Ctrl</kbd><kbd>1</kbd>…<kbd>7</kbd><span>Bugün, Baskı sırası, Hazır sayfalar, Siparişler, Kargo fişleri, Adres hataları, Paketleme</span></div>
+        <div><kbd>Enter</kbd><span>Paketlemede: fişi yazdır ve paketle · <kbd>Esc</kbd> kartı kapat · çerçeve renginin baş harfi renk onayı</span></div>
         <div><kbd>F5</kbd><span>Açık sayfayı yenile (Siparişler'de yeni dosyaları da indirir)</span></div>
         <div><kbd>Ctrl</kbd><kbd>P</kbd><span>Kargo fişlerinde seçilenleri yazdır</span></div>
         <div><kbd>↑</kbd><kbd>↓</kbd><kbd>Enter</kbd><span>Aramada sonuç seç ve aç</span></div>
@@ -362,7 +412,7 @@
     <div class="pal">
       <div class="pal-in"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="palInput" placeholder="Sipariş no, müşteri, şehir… ya da sayfa adı" autocomplete="off" /><kbd>Esc</kbd></div>
       <div class="pal-list scroll" id="palList"></div>
-      <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> seç</span><span><kbd>Enter</kbd> aç</span><span><kbd>Ctrl</kbd>+<kbd>1-6</kbd> sayfalar</span><span><kbd>F5</kbd> yenile</span></div>
+      <div class="pal-foot"><span><kbd>↑</kbd><kbd>↓</kbd> seç</span><span><kbd>Enter</kbd> aç</span><span><kbd>Ctrl</kbd>+<kbd>1-7</kbd> sayfalar</span><span><kbd>F5</kbd> yenile</span></div>
     </div>
   </div>
   <div class="toast hidden" id="toast"></div>

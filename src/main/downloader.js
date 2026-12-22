@@ -92,7 +92,7 @@ function printItems(lineItems, colorWords) {
     .sort((a, b) => parseInt(a.key.replace(/\D/g, ''), 10) - parseInt(b.key.replace(/\D/g, ''), 10));
   const isCustom = (li) => (li.customAttributes || []).some((a) => a.key === '_customization_id' && a.value);
   const pool = nodes.filter((li) => qtyNow(li) <= 0 && linksOf(li).length);
-  const items = []; let missing = false;
+  const items = [], others = []; let missing = false;
   for (const li of nodes) {
     const q = qtyNow(li);
     if (q <= 0) continue;
@@ -101,11 +101,12 @@ function printItems(lineItems, colorWords) {
       const i = pool.findIndex((r) => r.title === li.title);
       if (i >= 0) { links = linksOf(pool[i]); pool.splice(i, 1); moved = true; }
     }
-    if (!links.length) { if (isCustom(li)) missing = true; continue; }
+    // Baskisi olmayan urun (or. bos cerceve): basilmaz ama pakete girer; paketleme ekrani "others" ile gosterir
+    if (!links.length) { if (isCustom(li)) missing = true; else others.push({ title: li.title, variant: li.variantTitle || '', qty: q }); continue; }
     const sc = sizeAndColor(li.variantTitle, colorWords);
     for (const l of links) items.push({ url: l.value, size: sc.size, color: sc.color, qty: q, title: li.title, moved });
   }
-  return { items, missing };
+  return { items, missing, others };
 }
 
 // Ayni adli dosya (uzanti haric) son gun klasorlerinde ya da _Dizildi altinda var mi
@@ -364,4 +365,89 @@ async function fetchOrderAddresses(cfg, gids) {
   return out;
 }
 
-module.exports = { printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses };
+// ---------- Paketleme: tek siparisin o anki hali (iptal, odeme, gonderim, urunler) ----------
+// Paket kapanmadan hemen once Shopify'a sorulur: baski alindiktan sonra iptal edilen ya da degistirilen siparis burada yakalanir.
+const PACK_FIELDS = (pii) => `
+  id name createdAt cancelledAt edited tags displayFinancialStatus displayFulfillmentStatus paymentGatewayNames
+  totalPriceSet { shopMoney { amount currencyCode } }
+  totalOutstandingSet { shopMoney { amount } }
+  shippingLine { title }
+  ${pii ? 'note shippingAddress { name city province }' : ''}
+  lineItems(first: 50) { nodes { id title quantity currentQuantity variantTitle customAttributes { key value } } }`;
+const packQuery = (pii) => `query($search: String) { orders(first: 5, query: $search) { nodes { ${PACK_FIELDS(pii)} } } }`;
+// Her okutmada yeniden anahtar istenmesin: erisim anahtari kisa sure bellekte tutulur
+let tokenCache = null;
+async function cachedToken(cfg) {
+  const key = base(cfg) + '|' + cfg.clientId;
+  if (tokenCache && tokenCache.key === key && Date.now() - tokenCache.at < 20 * 60000) return tokenCache.token;
+  const token = await getToken(cfg);
+  tokenCache = { key, token, at: Date.now() };
+  return token;
+}
+async function fetchOrderForPack(cfg, no) {
+  if (!cfg.shop || !cfg.clientId || !cfg.clientSecret) throw new Error('Shopify bilgileri eksik.');
+  cfg = { apiVersion: '2025-10', ...cfg };
+  const run = async (pii) => {
+    for (let attempt = 0; ; attempt++) {
+      const token = await cachedToken(cfg);
+      try { return await gql(cfg, token, { search: `name:#${no}` }, packQuery(pii)); }
+      catch (e) { if (attempt === 0 && /\((401|403)\)/.test(e.message)) { tokenCache = null; continue; } throw e; }
+    }
+  };
+  let d, pii = true;
+  try { d = await run(true); }
+  catch (e) {
+    if (!/ACCESS_DENIED|access denied|not approved|protected customer|Customer object/i.test(e.gqlErrors || e.message)) throw e;
+    pii = false; d = await run(false);
+  }
+  const o = ((d.orders && d.orders.nodes) || []).find((x) => parseInt(String(x.name).replace(/\D/g, ''), 10) === Number(no));
+  if (!o) return null;
+  const a = o.shippingAddress || {};
+  return {
+    pii, gid: o.id, no: Number(no), name: a.name || '', city: a.city || a.province || '', il: a.province || '', ilce: a.city || '',
+    createdAt: o.createdAt, cancelled: !!o.cancelledAt, cancelledAt: o.cancelledAt || null, edited: !!o.edited,
+    financial: o.displayFinancialStatus || '', fulfillment: o.displayFulfillmentStatus || '',
+    gateways: o.paymentGatewayNames || [], shipping: (o.shippingLine && o.shippingLine.title) || '',
+    total: o.totalPriceSet ? Number(o.totalPriceSet.shopMoney.amount) : null, currency: o.totalPriceSet ? o.totalPriceSet.shopMoney.currencyCode : '',
+    outstanding: o.totalOutstandingSet ? Number(o.totalOutstandingSet.shopMoney.amount) : null, tags: o.tags || [],
+    note: orderNote(o), lineItems: (o.lineItems && o.lineItems.nodes) || [],
+  };
+}
+
+// Paketleme listeleri: yalnizca listedeki siparislerin kisa bilgisi (musteri, iptal, odeme, gonderildi mi).
+// Urunler istenmez (sorgu hafif kalsin); listede olmayan siparis Shopify'da yoktur.
+const BRIEF_QUERY = (pii) => `query($search: String) {
+  orders(first: 100, query: $search) { nodes { id name createdAt cancelledAt displayFinancialStatus displayFulfillmentStatus paymentGatewayNames shippingLine { title }
+    ${pii ? 'note shippingAddress { name city province }' : ''} } }
+}`;
+async function fetchOrderBriefs(cfg, nos) {
+  if (!nos.length || !cfg.shop || !cfg.clientId || !cfg.clientSecret) return [];
+  cfg = { apiVersion: '2025-10', ...cfg };
+  const token = await cachedToken(cfg);
+  const all = async (pii) => {
+    const out = [];
+    for (let i = 0; i < nos.length; i += 50) {
+      const search = nos.slice(i, i + 50).map((n) => `name:#${n}`).join(' OR ');
+      out.push(...(await gql(cfg, token, { search }, BRIEF_QUERY(pii))).orders.nodes);
+    }
+    return out;
+  };
+  let nodes;
+  try { nodes = await all(true); }
+  catch (e) {
+    if (/\((401|403)\)/.test(e.message)) tokenCache = null;
+    if (!/ACCESS_DENIED|access denied|not approved|protected customer|Customer object/i.test(e.gqlErrors || e.message)) throw e;
+    nodes = await all(false);
+  }
+  const want = new Set(nos.map(Number));
+  return nodes.map((o) => {
+    const a = o.shippingAddress || {};
+    return {
+      gid: o.id, no: parseInt(String(o.name).replace(/\D/g, ''), 10), name: a.name || '', city: a.city || a.province || '', il: a.province || '', ilce: a.city || '',
+      createdAt: o.createdAt, cancelled: !!o.cancelledAt, financial: o.displayFinancialStatus || '', fulfillment: o.displayFulfillmentStatus || '',
+      gateways: o.paymentGatewayNames || [], shipping: (o.shippingLine && o.shippingLine.title) || '', note: orderNote(o),
+    };
+  }).filter((o) => want.has(o.no));
+}
+
+module.exports = { printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };

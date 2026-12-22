@@ -74,6 +74,18 @@ async function doPrint(silent) {
   $('#msgs').querySelectorAll('.msg.ok, .msg.perr').forEach((m) => m.remove());
   if (r.error) msg(`<b>Yazdırılamadı:</b> ${esc(r.error)}<br>Yazıcının açık ve doğru seçili olduğunu kontrol edin. Olmazsa “Yazdırma penceresiyle…” deneyin.`, 'perr');
   else msg(`✓ Yazıcıya gönderildi: <b>${esc(printer || 'varsayılan yazıcı')}</b>`, 'ok');
+  return r;
+}
+
+// Paketleme ekranindan gelen is: pencere gizlidir, fis kayitli etiket yazicisina kendiliginden gonderilir.
+// Kayitli yazici bu bilgisayarda yoksa baska yaziciya basilmaz; pencere gorunur olur ve personel yaziciyi secer.
+async function autoPrint(pr, ready) {
+  const fail = (m) => { msg(esc(m), 'perr'); return window.lapi.autoDone({ error: m }); };
+  if (!ready) return fail('Fiş hazırlanamadı' + (JOB.errors && JOB.errors[0] ? ': ' + JOB.errors[0] : '') + '.');
+  if (!JOB.autoPrinter || !pr.list.some((p) => p.name === JOB.autoPrinter)) return fail(`Etiket yazıcısı (${JOB.autoPrinter || 'seçilmemiş'}) bu bilgisayarda bulunamadı. Yazıcıyı seçip “Yazdır”a basın.`);
+  $('#printer').value = JOB.autoPrinter;
+  const r = await doPrint(true);
+  return window.lapi.autoDone(r && !r.error ? { ok: true } : { error: (r && r.error) || 'Yazdırılamadı' });
 }
 
 async function main() {
@@ -116,9 +128,10 @@ async function main() {
       msg('Yazıcının kendi ayarında (Denetim Masası › Aygıtlar ve Yazıcılar › Yazdırma tercihleri) kağıt boyutu 100×100 mm olmalı; orada 100×150 kalırsa altta boşluk olur.', 'info');
     }
   }
+  if (JOB.auto) await autoPrint(pr, ready);
 }
 $('#btnPrint').onclick = () => doPrint(true);
 $('#btnDialog').onclick = () => doPrint(false);
 $('#btnClose').onclick = () => window.close();
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape') window.close(); });
-main().catch((e) => msg('Hata: ' + esc(e.message || e)));
+main().catch((e) => { msg('Hata: ' + esc(e.message || e)); if (JOB && JOB.auto) window.lapi.autoDone({ error: String(e.message || e) }); });

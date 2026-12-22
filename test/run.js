@@ -347,6 +347,230 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const files = F.listOrders(root, 30).flatMap((g) => g.files).filter((f) => /^23(49|50|52)-/.test(f.name));
     assert.strictEqual(files.length, 3); assert.strictEqual(files.find((f) => f.name.startsWith('2352')).status, 'arranged');
   });
+
+  console.log('Baski alti kodu');
+  const Kod = require('../src/main/kod');
+  await t('baski kodu: sadece rakam, cift uzunluk, kontrol rakami; cozulunce ayni bilgiler', () => {
+    for (const [o, u, c] of [[3208, 0, 1], [3207, 2, 1], [12045, 1, 3], [1234567, 0, 1], [9, 0, 1]]) {
+      const code = Kod.pieceCode(o, u, c, '50x70', 'Naturel');
+      assert.match(code, /^99\d+$/); assert.strictEqual(code.length % 2, 0); assert.ok(Kod.luhnOk(code));
+      const p = Kod.parseCode(code);
+      assert.deepStrictEqual([p.no, p.urun, p.copy, p.vh, p.scanned], [o, u, c, Kod.variantHash('50x70', 'Naturel'), true]);
+    }
+    assert.strictEqual(Kod.pieceCode(0, 0, 1, '', ''), null);
+  });
+  await t('elle yazilan siparis numarasi baski kodu sanilmaz; bozuk kod kabul edilmez', () => {
+    assert.deepStrictEqual(Kod.parseCode('3208'), { no: 3208, scanned: false });
+    assert.deepStrictEqual(Kod.parseCode(' #3208 '), { no: 3208, scanned: false });
+    assert.deepStrictEqual(Kod.parseCode('1234567'), { no: 1234567, scanned: false });
+    // kargo firmasinin takip barkodu (uzun sayi) siparis numarasi sanilmaz
+    assert.strictEqual(Kod.parseCode('10923456781'), null); assert.strictEqual(Kod.parseCode('8800003301'), null);
+    assert.strictEqual(Kod.parseCode(''), null); assert.strictEqual(Kod.parseCode('abc'), null);
+    const code = Kod.pieceCode(3208, 0, 1, '30x42', 'Siyah');
+    const bozuk = code.slice(0, 5) + String((Number(code[5]) + 1) % 10) + code.slice(6);   // bir rakami yanlis okunmus
+    assert.strictEqual(Kod.parseCode(bozuk), null);
+  });
+  await t('olcu ya da renk degisince ozet degisir (eski baski yakalanir)', () => {
+    assert.notStrictEqual(Kod.variantHash('30x42', 'Siyah'), Kod.variantHash('50x70', 'Siyah'));
+    assert.notStrictEqual(Kod.variantHash('50x70', 'Siyah'), Kod.variantHash('50x70', 'Naturel'));
+    assert.strictEqual(Kod.variantHash('50x70', 'Naturel'), Kod.variantHash('50X70', 'NATUREL'));
+  });
+  await t('renk karti kodu', () => {
+    assert.deepStrictEqual(Kod.parseCode(Kod.colorCode('Naturel')), { color: 'NATUREL' });
+    assert.deepStrictEqual(Kod.parseCode(Kod.colorCode('Beyaz')), { color: 'BEYAZ' });
+    assert.strictEqual(Kod.colorCode('Mor'), null);
+  });
+  await t('Code 128: her simge 11 modul, tablo benzersiz, bilinen ornek dogru', () => {
+    assert.strictEqual(Kod.C128.length, 107); assert.strictEqual(new Set(Kod.C128).size, 107);
+    Kod.C128.forEach((p, i) => assert.strictEqual([...p].reduce((a, c) => a + Number(c), 0), i === 106 ? 13 : 11));
+    // "1234" -> Baslangic C (105), 12, 34, kontrol (105 + 12*1 + 34*2) % 103 = 82, Bitis
+    const mods = Kod.code128C('1234').join('');
+    const pat = (v) => [...Kod.C128[v]].map((w, i) => String(i % 2 === 0 ? 1 : 0).repeat(Number(w))).join('');
+    assert.strictEqual(mods, [105, 12, 34, 82, 106].map(pat).join(''));
+    assert.throws(() => Kod.code128C('123'));
+  });
+  await t('serit: cercevesizde yok, siyah disi renk vurgulu, dar tasarimda yazi kisalir, PNG gecerli', () => {
+    assert.strictEqual(Kod.makeStrip({ order: 3300, urun: 0, copy: 1, size: '21x30', color: 'Cercevesiz', k: 1, n: 1 }), null);
+    const a = Kod.makeStrip({ order: 3207, urun: 1, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 2 }, { dpi: 300, heightMm: 3.2 });
+    assert.strictEqual(a.text, '#3207 1/2 NATUREL 50X70'); assert.strictEqual(a.bitmap.height, 38);
+    assert.ok(a.bitmap.width / 300 * 25.4 < 90, 'serit 90 mm den kisa');
+    const dar = Kod.makeStrip({ order: 3207, urun: 1, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 2 }, { dpi: 300, maxWidthPx: 700 });
+    assert.ok(dar.bitmap.width <= 700 && dar.text.length < a.text.length && dar.text.startsWith('#3207'));
+    assert.strictEqual(Kod.makeStrip({ order: 3207, urun: 1, copy: 1, size: '50x70', color: 'Siyah', k: 1, n: 1 }, { maxWidthPx: 200 }), null);
+    const png = Kod.png(a.bitmap, 300);
+    assert.strictEqual(png.slice(1, 4).toString(), 'PNG'); assert.strictEqual(png.readUInt32BE(16), a.bitmap.width); assert.strictEqual(png.readUInt32BE(20), 38);
+    assert.strictEqual(png[25], 2, 'RGB, saydamlik yok');
+    const idat = png.indexOf('IDAT'); const raw = require('zlib').inflateSync(png.slice(idat + 4, idat + 4 + png.readUInt32BE(idat - 4)));
+    assert.strictEqual(raw.length, (a.bitmap.width * 3 + 1) * 38);
+  });
+  await t('siparisin parcalari: 1/2 sirasi, adetli dosya, duzenlenen sipariste en yeni dosya', () => {
+    const r2 = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-parca-'));
+    const day = path.join(r2, '21-12-26-SIPARISLER');
+    fs.mkdirSync(path.join(day, '50x70', '_Dizildi'), { recursive: true }); fs.mkdirSync(path.join(day, '30x42'), { recursive: true });
+    fs.writeFileSync(path.join(day, '50x70', '_Dizildi', '3207-50x70-Naturel-Urun-1.png'), 'x');
+    fs.writeFileSync(path.join(day, '30x42', '3207-30x42-Beyaz-Urun-2-2Adet.png'), 'x');
+    fs.writeFileSync(path.join(day, '30x42', '3208-30x42-Siyah.png'), 'x');
+    fs.writeFileSync(path.join(day, '50x70', '3208-50x70-Siyah.png'), 'x');
+    fs.utimesSync(path.join(day, '30x42', '3208-30x42-Siyah.png'), new Date(Date.now() - 60000), new Date(Date.now() - 60000));
+    const pc = F.orderPieces(r2);
+    assert.strictEqual(pc.get(3207).total, 3);
+    assert.deepStrictEqual([pc.get(3207).index.get('1-1'), pc.get(3207).index.get('2-1'), pc.get(3207).index.get('2-2')], [1, 2, 3]);
+    assert.strictEqual(pc.get(3208).total, 1, 'eski olcunun dosyasi sayilmaz');
+    fs.rmSync(r2, { recursive: true, force: true });
+  });
+  await t('Photoshop betigi (sahte Photoshop): serit alt kenarda, cevrik baskida tasarimla doner, hata baskiyi durdurmaz', () => {
+    const { runJsx } = require('./ps-mock');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-jsx-'));
+    const st = Kod.makeStrip({ order: 3207, urun: 1, copy: 1, size: '30x42', color: 'Naturel', k: 1, n: 2 }, { dpi: 300, heightMm: 3.2 });
+    const stripFile = path.join(dir, 'kod-1.png'); fs.writeFileSync(stripFile, Kod.png(st.bitmap, 300));
+    const px = (mm) => Math.round(mm * 300 / 25.4);
+    const strip = { file: stripFile, leftMm: 8, bottomMm: 1 };
+    const job = { dpi: 300, keepOpen: true, resultPath: path.join(dir, 'result.json'), progressPath: path.join(dir, 'progress.txt'), sheets: [{
+      title: 'Sayfa-01', out: path.join(dir, 'Sayfa-01.psd'), widthMm: 609.6, lengthMm: 720.01, items: [
+        { src: '/a.png', name: 'duz', xMm: 3, yMm: 3, wMm: 300, hMm: 420, rotated: false, card: false, strip },
+        { src: '/b.png', name: 'cevrik', xMm: 304, yMm: 3, wMm: 210, hMm: 300, rotated: true, card: false, strip },
+        { src: '/c.png', name: 'seritsiz', xMm: 3, yMm: 430, wMm: 150, hMm: 210, rotated: false, card: false, strip: null },
+        { src: '/d.png', name: 'serit-dosyasi-yok', xMm: 160, yMm: 430, wMm: 150, hMm: 210, rotated: false, card: false, strip: { file: path.join(dir, 'yok.png'), leftMm: 8, bottomMm: 1 } },
+        { src: '/kart.png', name: 'kart', xMm: 320, yMm: 430, wMm: 90, hMm: 140, rotated: false, card: true, strip: null }] }] };
+    const jobPath = path.join(dir, 'job.json'); fs.writeFileSync(jobPath, JSON.stringify(job));
+    const src = { '/a.png': { w: 3508, h: 4961 }, '/b.png': { w: 2481, h: 3508 }, '/c.png': { w: 1754, h: 2481 }, '/d.png': { w: 1754, h: 2481 }, '/kart.png': { w: 1063, h: 1654 } };
+    const env = runJsx(path.join(__dirname, '..', 'src', 'jsx', 'build.jsx'), jobPath, src);
+    const res = JSON.parse(fs.readFileSync(job.resultPath, 'utf8'));
+    assert.strictEqual(res.ok, true); assert.strictEqual(res.sheets[0].ok, true, JSON.stringify(res.sheets[0].errors));
+    assert.strictEqual(res.sheets[0].warnings.length, 1); assert.match(res.sheets[0].warnings[0], /serit-dosyasi-yok: kod eklenemedi/);
+    const lay = Object.fromEntries(env.sheets[0].layers.map((l) => [l.name, l.marks]));
+    const near = (a, b, m) => assert.ok(Math.abs(a - b) <= 1.01, `${m}: ${a} != ${b}`);
+    // duz: tasarim (3,3) mm'de 300x420; serit soldan 8 mm, alt kenardan 1 mm
+    const d = lay.duz.find((m) => m.name === 'tasarim'), s1 = lay.duz.find((m) => m.name === 'serit');
+    near(d.x, px(3), 'tasarim x'); near(d.y, px(3), 'tasarim y'); near(d.w, px(300), 'tasarim en'); near(d.h, px(420), 'tasarim boy');
+    near(s1.x - d.x, px(8), 'serit soldan'); near((d.y + d.h) - (s1.y + s1.h), px(1), 'serit alttan'); near(s1.h, 38, 'serit yuksekligi');
+    assert.ok(s1.x + s1.w < d.x + d.w, 'serit tasarimin icinde');
+    // cevrik (saat yonunde 90): tasarimin alt kenari sayfada sol kenar olur; serit o kenarda dikey durur
+    const dc = lay.cevrik.find((m) => m.name === 'tasarim'), s2 = lay.cevrik.find((m) => m.name === 'serit');
+    near(dc.w, px(300), 'cevrik en'); near(dc.h, px(210), 'cevrik boy'); near(dc.x, px(304), 'cevrik x');
+    near(s2.x - dc.x, px(1), 'cevrik serit kenardan'); near(s2.y - dc.y, px(8), 'cevrik serit bastan'); near(s2.w, 38, 'cevrik serit kalinligi');
+    // seritsiz ve hatali olanlarda sadece tasarim var; hic biri sayfanin ortasinda serit birakmamis
+    assert.deepStrictEqual(lay.seritsiz.map((m) => m.name), ['tasarim']); assert.deepStrictEqual(lay['serit-dosyasi-yok'].map((m) => m.name), ['tasarim']);
+    assert.deepStrictEqual(lay.kart.map((m) => m.name), ['tasarim']);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  await t('ortak durum: paketlendi bilgisi bilgisayarlar arasinda paylasilir, geri alma kazanir', () => {
+    const Sh = require('../src/main/shared');
+    let r = Sh.merge({}, { packed: { 3208: 1000 } }, { root: '/x', station: 'Paket-1', now: 2000 });
+    r = Sh.merge(r.S, {}, { root: '/y', station: 'Baski-1', now: 3000 });
+    assert.strictEqual(r.L.packed['3208'], 1000); assert.strictEqual(r.L.packedBy['3208'], 'Paket-1');
+    r = Sh.merge(r.S, { packedOff: { 3208: 4000 } }, { root: '/y', station: 'Baski-1', now: 4000 });
+    r = Sh.merge(r.S, { packed: { 3208: 1000 } }, { root: '/x', station: 'Paket-1', now: 5000 });
+    assert.strictEqual(r.L.packed['3208'], undefined); assert.strictEqual(r.L.packedOff['3208'], 4000);
+  });
+
+  console.log('Paketleme');
+  const Paket = require('../src/main/paket');
+  const { fetchOrderForPack } = require('../src/main/downloader');
+  await t('tek siparisin o anki hali Shopify\'dan (sahte sunucu); olmayan siparis null', async () => {
+    const o = await fetchOrderForPack(conf, 2266);
+    assert.strictEqual(o.no, 2266); assert.strictEqual(o.name, 'Ali Veli'); assert.strictEqual(o.financial, 'PENDING'); assert.strictEqual(o.cancelled, false);
+    assert.strictEqual(o.lineItems.length, 1);
+    assert.strictEqual(await fetchOrderForPack(conf, 9999), null);
+    assert.strictEqual((await fetchOrderForPack(conf, 2270)).cancelled, true);
+    global.DENY_PII = true; const o2 = await fetchOrderForPack(conf, 2266); global.DENY_PII = false;
+    assert.strictEqual(o2.pii, false); assert.strictEqual(o2.name, ''); assert.strictEqual(o2.no, 2266);
+  });
+  await t('paketleme listesi: yalnizca istenen siparislerin kisa bilgisi; musteri bilgisi kapaliysa adsiz gelir', async () => {
+    const { fetchOrderBriefs } = require('../src/main/downloader');
+    const rows = await fetchOrderBriefs(conf, [2266, 2270, 9999]);
+    assert.deepStrictEqual(rows.map((x) => x.no).sort(), [2266, 2270]);          // sunucu fazlasini dondurse de suzulur; olmayan siparis gelmez
+    const o = rows.find((x) => x.no === 2266);
+    assert.strictEqual(o.name, 'Ali Veli'); assert.strictEqual(o.cancelled, false); assert.strictEqual(rows.find((x) => x.no === 2270).cancelled, true);
+    assert.deepStrictEqual(await fetchOrderBriefs(conf, []), []);
+    global.DENY_PII = true; const r2 = await fetchOrderBriefs(conf, [2266]); global.DENY_PII = false;
+    assert.strictEqual(r2.length, 1); assert.strictEqual(r2[0].name, '');
+  });
+  const LI = (title, variant, q, key) => ({ title, variantTitle: variant, quantity: q, currentQuantity: q, customAttributes: key ? [{ key: '_customization_id', value: key }, { key: '_tib_design_link_1', value: 'https://x/' + key + '.png' }] : [] });
+  const two = [LI('Forma', 'Çerçeveli Poster / Naturel / 50x70 cm', 1, 'a'), LI('Baba Çocuk', 'Çerçeveli Poster / Beyaz / 30x42 cm', 2, 'b'), LI('Poster Çerçevesi', 'Siyah / 30x42', 1, null)];
+  await t('parcalar: her tasarim adet kadar parca, dosya adi indirmeyle ayni, baskisiz urun ayri listede', () => {
+    const r = Paket.piecesFromOrder(3207, two, ['Siyah', 'Beyaz', 'Naturel']);
+    assert.deepStrictEqual(r.pieces.map((p) => `${p.key}:${p.k}/${p.n}:${p.name}`), ['1-1:1/3:3207-50x70-Naturel-Urun-1', '2-1:2/3:3207-30x42-Beyaz-Urun-2-2Adet', '2-2:3/3:3207-30x42-Beyaz-Urun-2-2Adet']);
+    assert.deepStrictEqual(r.others, [{ title: 'Poster Çerçevesi', variant: 'Siyah / 30x42', qty: 1 }]);
+    assert.strictEqual(r.pieces[0].frame.black, false); assert.strictEqual(r.pieces[0].frame.label, 'Naturel');
+    const one = Paket.piecesFromOrder(3208, [LI('Forma', 'Çerçeveli Poster / Siyah / 30x42 cm', 1, 'c')], ['Siyah']);
+    assert.strictEqual(one.pieces[0].key, '0-1'); assert.strictEqual(one.pieces[0].frame.black, true);
+    assert.strictEqual(Paket.frameOf('Cercevesiz').none, true); assert.strictEqual(Paket.frameOf('').black, true);
+    const f = Paket.piecesFromFiles([{ name: '3208-30x42-Siyah.png', urun: 0, qty: 1, size: '30x42', color: 'Siyah', mtime: 1 }, { name: '3208-50x70-Siyah.png', urun: 0, qty: 1, size: '50x70', color: 'Siyah', mtime: 2 }]);
+    assert.strictEqual(f.length, 1); assert.strictEqual(f[0].size, '50x70');
+  });
+  const ord = (x = {}) => ({ no: 3207, cancelled: false, financial: 'PAID', fulfillment: 'UNFULFILLED', gateways: ['PayTR'], shipping: 'Standart Kargo', ...x });
+  const P3 = Paket.piecesFromOrder(3207, two, ['Siyah', 'Beyaz', 'Naturel']).pieces;
+  const gel = (x = {}) => ({ type: 'geliver', kind: 'ready', paid: true, hasOffer: true, ...x });
+  const scanOf = (u, c, size, color) => Kod.parseCode(Kod.pieceCode(3207, u, c, size, color));
+  const V = (x) => Paket.verdict({ no: 3207, order: ord(), pieces: P3, localCount: 2, cargo: gel(), ...x });
+  await t('karar: sorunsuz siparis paketlenir; okutulan parca bulunur', () => {
+    const v = V({ scan: scanOf(2, 2, '30x42', 'Beyaz') });
+    assert.strictEqual(v.state, 'ok'); assert.deepStrictEqual(v.scan, { key: '2-2', exact: true });
+    assert.strictEqual(V({ scan: { no: 3207, scanned: false } }).state, 'ok');
+  });
+  await t('karar: iptal, iade, havale, sorunlu, zaten paketlendi, kargoya verilmis durdurur', () => {
+    const code = (x) => V(x).stops.map((s) => s.code);
+    assert.deepStrictEqual(code({ order: ord({ cancelled: true }) }), ['iptal']);
+    assert.deepStrictEqual(code({ order: ord({ financial: 'REFUNDED' }) }), ['iade']);
+    assert.deepStrictEqual(code({ order: ord({ financial: 'PENDING', gateways: ['Havale/Eft'] }) }), ['havale']);
+    assert.deepStrictEqual(code({ order: ord({ financial: 'PENDING', gateways: ['Cash on Delivery (COD)'], shipping: 'Kapıda Ödeme' }), cargo: { type: 'cod' } }), []);
+    assert.deepStrictEqual(code({ sorunlu: { not: 'isim AHMET olacak', by: 'Telefon' } }), ['sorunlu']);
+    assert.match(V({ sorunlu: { not: 'isim AHMET olacak' } }).stops[0].text, /isim AHMET olacak/);
+    assert.deepStrictEqual(code({ packed: { at: Date.now() - 3600e3, by: 'Paket-1' } }), ['paketlendi']);
+    assert.deepStrictEqual(code({ order: ord({ fulfillment: 'FULFILLED' }), cargo: { type: 'cod', shipped: true } }), ['gonderildi']);
+    assert.deepStrictEqual(code({ cargo: gel({ kind: 'done', shipped: true }) }), ['gonderildi']);
+    // etiket alinmis ama paket ofisteyse Shopify "gonderildi" dese de durdurmaz
+    assert.deepStrictEqual(code({ order: ord({ fulfillment: 'FULFILLED' }), cargo: gel({ kind: 'ready' }) }), []);
+    assert.strictEqual(V({ order: ord({ cancelled: true }) }).state, 'stop');
+  });
+  await t('karar: basildiktan sonra degisen siparis (eski olcu/renk, kaldirilan urun) durdurur', () => {
+    const eski = V({ scan: scanOf(1, 1, '30x42', 'Naturel') });   // 1. urun artik 50x70
+    assert.deepStrictEqual(eski.stops.map((s) => s.code), ['degisti']); assert.match(eski.stops[0].text, /50x70 Naturel/);
+    assert.deepStrictEqual(V({ scan: scanOf(5, 1, '21x30', 'Siyah') }).stops.map((s) => s.code), ['degisti']);
+    // urun sirasi kaymis ama ayni olcu ve renkte parca var: uyariyla kabul
+    const kay = V({ scan: scanOf(0, 1, '50x70', 'Naturel') });
+    assert.strictEqual(kay.state, 'warn'); assert.strictEqual(kay.scan.key, '1-1'); assert.strictEqual(kay.warns[0].code, 'degisti-uyari');
+  });
+  await t('karar: siparis yok / Shopify\'a ulasilamadi / adres hatasi / kargo kaydi yok', () => {
+    assert.deepStrictEqual(Paket.verdict({ no: 9999, order: null, pieces: [], localCount: 0 }).stops.map((s) => s.code), ['yok']);
+    const off = Paket.verdict({ no: 3207, order: null, shopError: 'zaman aşımı', pieces: P3, localCount: 2, cargo: { type: null } });
+    assert.strictEqual(off.state, 'warn'); assert.deepStrictEqual(off.warns.map((w) => w.code), ['shopify-yok']);
+    assert.deepStrictEqual(V({ cargo: { type: null } }).warns.map((w) => w.code), ['kargo-yok']);
+    assert.match(V({ cargo: { type: null, error: 'Geliver 10 saniyede yanıt vermedi' } }).warns[0].text, /Geliver 10 saniyede/);
+    assert.deepStrictEqual(V({ cargo: gel({ kind: 'offer', addrError: 'İlçe bilgisi eksik' }) }).stops.map((s) => s.code), ['adres']);
+    assert.deepStrictEqual(V({ cargo: gel({ kind: 'offer', hasOffer: false }) }).warns.map((w) => w.code), ['teklif-yok']);
+    assert.deepStrictEqual(V({ missing: true }).warns.map((w) => w.code), ['tasarim-yok']);
+  });
+  await t('karar: Shopify\'a ulasilamazsa okutulan baski indirilen dosyalarla eslesir', () => {
+    const files = [{ name: '3207-50x70-Naturel.png', urun: 0, qty: 1, size: '50x70', color: 'Naturel', mtime: 1 }];
+    const pieces = Paket.piecesFromFiles(files);
+    const base = { no: 3207, order: null, shopError: 'fetch failed', pieces, missing: false, localCount: 1, sorunlu: null, packed: null, cargo: { type: null } };
+    let v = Paket.verdict({ ...base, scan: Kod.parseCode(Kod.pieceCode(3207, 0, 1, '50x70', 'Naturel')) });
+    assert.strictEqual(v.state, 'warn'); assert.deepStrictEqual(v.scan, { key: '0-1', exact: true });
+    assert.ok(v.warns.some((w) => w.code === 'shopify-yok'));
+    // eski olcuyle basilmis baski: en yeni dosya baska olcude -> durur
+    v = Paket.verdict({ ...base, scan: Kod.parseCode(Kod.pieceCode(3207, 0, 1, '30x42', 'Naturel')) });
+    assert.deepStrictEqual(v.stops.map((x) => x.code), ['degisti']);
+    // dosyalarda hic olmayan urun: durdurmaz, uyarir
+    v = Paket.verdict({ ...base, scan: Kod.parseCode(Kod.pieceCode(3207, 2, 1, '30x42', 'Siyah')) });
+    assert.strictEqual(v.state, 'warn'); assert.ok(v.warns.some((w) => w.code === 'degisti-uyari'));
+  });
+  await t('islem: fis yazdir / sadece paketle / once kargo al / fissiz', () => {
+    const A = (c, v = { state: 'ok' }) => Paket.actionOf(v, c).kind;
+    assert.strictEqual(A({ type: 'cod' }), 'print'); assert.strictEqual(A(gel()), 'print');
+    assert.strictEqual(A(gel({ labelAt: Date.now() })), 'mark');
+    assert.strictEqual(A(gel({ kind: 'offer', price: 167.19 })), 'buy'); assert.strictEqual(Paket.actionOf({ state: 'ok' }, gel({ kind: 'offer', price: 167.19 })).price, 167.19);
+    assert.strictEqual(A(gel({ kind: 'offer', paid: false })), 'nolabel'); assert.strictEqual(A({ type: null }), 'nolabel');
+    assert.strictEqual(A({ type: 'cod' }, { state: 'stop' }), 'none');
+  });
+  await t('Geliver: tek siparisin gonderisi, baska siparisin gonderisi suzulur', async () => {
+    const f = async (url, o) => { assert.match(url, /shipments\?orderNumber=7971127230525&limit=10/); assert.strictEqual(o.headers.Authorization, 'Bearer tok');
+      return new Response(JSON.stringify({ result: true, data: [SH(3207, 'TRACKING_CODE_CREATED', 1, { order: { orderCode: '#3207', orderNumber: '7971127230525' } }), SH(3100, 'SHIPPED', 5)] }), { status: 200 }); };
+    const l = await K.geliverForOrder('tok', 'gid://shopify/Order/7971127230525', f);
+    assert.strictEqual(l.length, 1); assert.strictEqual(l[0].no, 3207); assert.strictEqual(K.geliverKind(l[0]), 'ready');
+    assert.deepStrictEqual(await K.geliverForOrder('', 'x', f), []);
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

@@ -12,7 +12,7 @@ Shopify siparişlerinin baskı dosyalarını indirir, rulo sayfalara dizer, Phot
 > İlk kurulumda Photoshop'ta bir sayfayı **Dosya > Yazdır** ile elle bir kez bas (yazıcı: Canon GP-2600S, 609,6 mm rulo, %100 ölçek, üst/alt boşlukları basma). Photoshop bu ayarları hatırlar; Print butonu hep bunları kullanır.
 
 ## Ekranlar
-Soldaki tek menü: **Bugün** (günün işleri 1→4 ve uyarılar), **Baskı sırası**, **Hazır sayfalar**, **Siparişler**, **Kargo fişleri**, **Adres hataları**, **Tercihler**. Bir bağlantı eksikse Bugün ekranında kurulum listesi ve “Ayar dosyasını içe aktar” butonu çıkar.
+Soldaki tek menü: **Bugün** (günün işleri 1→4 ve uyarılar), **Baskı sırası**, **Hazır sayfalar**, **Siparişler**, **Paketleme**, **Kargo fişleri**, **Sorunlu siparişler**, **Adres hataları**, **Tercihler**. Bir bağlantı eksikse Bugün ekranında kurulum listesi ve “Ayar dosyasını içe aktar” butonu çıkar.
 
 ## Kurallar
 - Sayfa (canvas) her zaman **609,6 x 720,01 mm**. Kenar boşluğu 3 mm. Yan yana ya da üst üste gelen tasarımlar arasında **her zaman en az 1 mm** boşluk bırakılır (ayara 0 yazılsa bile).
@@ -46,8 +46,9 @@ Soldaki tek menü: **Bugün** (günün işleri 1→4 ve uyarılar), **Baskı sı
 ## Derleme (geliştirici)
 ```
 npm install
-npm test            # 46 test: adlandırma, yerleşim, klasörler, Shopify (sahte sunucu)
+npm test            # 69 test: adlandırma, yerleşim, klasörler, Shopify (sahte sunucu), baskı altı kodu, paketleme
 npm start           # geliştirme modunda aç
+python3 test/gorsel/veri.py && npx electron test/gorsel/ana.js   # görsel deneme: sahte verilerle Paketleme ekranının tüm durumlarını dener, ekran resimlerini geçici klasöre yazar (gerçek servislere bağlanmaz)
 npm run dist:win    # dist/Tuhalf-Print-Kurulum-1.1.0.exe
 npm run dist:mac    # dist/Tuhalf-Print-1.1.0-mac.dmg (Mac'te)
 ```
@@ -78,4 +79,31 @@ Mac sürümü imzasızdır: ilk açılışta sağ tık > Aç.
 
 **Kolaylıklar:** sipariş detay paneli (satıra tıkla), Ctrl+K hızlı arama, Bugün'de “Sıradaki iş”, gün özeti ve son olaylar, ödenmişlerin toplu HepsiJet alımı, yeni sipariş / adres hatası / düşük bakiye için ses ve Windows bildirimi (Tercihler'den kapatılabilir), baskı sırasında sayfa doluluk yüzdesi, Hazır sayfalar › Geçmiş, etkinlik panelinde filtre ve “Kopyala”.
 
-**Kısayollar:** Ctrl+K arama · Ctrl+1…6 sayfalar · F5 yenile · Ctrl+P (Kargo fişleri) seçilenleri yazdır · Esc kapat.
+**Kısayollar:** Ctrl+K arama · Ctrl+1…7 sayfalar · F5 yenile · Ctrl+P (Kargo fişleri) seçilenleri yazdır · Esc kapat.
+
+## 1.11.0 — Paketleme ekranı ve baskı altı kodu
+
+Amaç: kesilen baskının kime ait olduğu üstünde yazsın, kargo fişi paket kapanırken çıksın, iptal / değişiklik / yanlış çerçeve / çift gönderim paket kapanmadan yakalansın.
+
+**Baskı altı kodu (Tercihler › Baskı altı kodu, varsayılan KAPALI):**
+- Açıkken “Sayfaları hazırla” her tasarımın **alt kenarına** ince bir şerit ekler: barkod + `#3207 1/2 NATUREL 50X70` (sipariş, siparişin kaçıncı ürünü, çerçeve rengi, ebat). Siyah dışındaki renk ve “1/2” ters (siyah zemin) basılır.
+- Şerit varsayılan ölçüyle kağıdın alt kenarından 1 mm yukarıda başlar, 3,2 mm yüksekliğindedir (kenardan 4,2 mm içeride biter) ve soldan 8 mm içeridedir. **Açtıktan sonra ilk baskıyı çerçeveye takıp şeridin görünmediğine bakın**; görünüyorsa yüksekliği ya da alt kenar uzaklığını azaltın.
+- Çerçevesiz posterlere ve teşekkür kartlarına kod basılmaz. Şerit eklenemezse tasarım şeritsiz dizilir, sayfa hazırlama durmaz (etkinlik panelinde uyarı çıkar). Önceden hazırlanmış sayfalar değişmez.
+- Barkod yalnızca rakamdır (Code 128-C): okuyucu klavye gibi yazdığı için Türkçe klavye düzeninde bozulmaz. İçeriği: `99` + sipariş no + ürün sırası + kopya + ebat/renk özeti + kontrol rakamı. Ebat ya da renk sonradan değişirse eski baskı “Sipariş değişmiş” diye yakalanır.
+- Açıkken **Bugün**’deki 4. adım “Kargo fişlerini yazdır” yerine **“Paketle”** olur: fişler önceden yazdırılmaz, paketlemede çıkar.
+
+**Paketleme (soldaki menü, Ctrl+7):**
+- Baskıdaki kod okutulur ya da sipariş numarası yazılıp Enter’a basılır (kapıda ödeme fişindeki barkod da sipariş numarasıdır). Okuyucu başka ekrandayken kullanılırsa Paketleme kendiliğinden açılır.
+- Program siparişin **o anki** halini Shopify’dan, kargosunu Geliver / etiket sunucusundan, sorunlu listesini sunucudan sorar ve karar verir:
+  - **Kırmızı (paketlenmez):** iptal edildi · ödeme iade edildi · havalesi gelmedi · sorunlu olarak işaretli · zaten paketlendi · zaten kargoya verilmiş · basıldıktan sonra ebadı/rengi değişmiş ya da ürün siparişten çıkmış · adres hatası · sipariş bulunamadı.
+  - **Sarı (onay ister):** siyah dışı çerçeve ya da çerçevesiz ürün (renk kartı okutulur, düğmeye ya da rengin baş harfine basılır) · müşteri notu var · Shopify’a ulaşılamadı · kargo kaydı yok.
+  - **Yeşil:** fiş yazdırılır ve sipariş **Paketlendi** olur.
+- Çok ürünlü siparişte tüm baskılar okutulmadan (ya da tıklanmadan) fiş çıkmaz; araya başka siparişin baskısı okutulursa ekran değişmez, uyarı verir. Baskısı olmayan ürünler (ör. askı aparatı) ayrıca işaretlenir.
+- **Okutunca fişi sormadan yazdır** açıksa ve hiçbir uyarı yoksa kod okutulunca fiş kendiliğinden çıkar. Numara elle yazıldıysa, müşteri notu varsa ya da kargo satın alınacaksa (ücretli) her zaman Enter beklenir.
+- Fiş, Kargo fişleri’nde seçili etiket yazıcısına önizleme açılmadan gider. Yazıcı seçilmemişse ya da bu bilgisayarda yoksa önizleme penceresi açılır; fiş yazdırılamazsa sipariş “Paketlendi” olmaz. Kapıda ödeme siparişi DHL’e bu anda kaydedilir.
+- Listeler: **Paketlenecek** (basılmış, paketlenmemiş), **Rafta bekleyen** (paketlenmiş, kargo firması henüz almamış; önceki günden kalanlar işaretli ve Bugün’de uyarı olarak görünür), **Bugün paketlenen**. Paketlenecek listesi özelliğin kurulduğu andan sonra basılanları sayar.
+- “Paketlendi” bilgisi diğer bilgisayarlarla paylaşılır (`.tuhalf/ortak-durum.json`) ve Siparişler, Kargo fişleri, Hazır sayfalar ile sipariş detayında görünür. Yanlış işaret “Geri al” ile kaldırılır.
+- **Renk kartları** (Paketleme › Renk kartları): siyah dışındaki her çerçeve rengi için barkodlu 100×100 kart. Çerçevenin durduğu rafa yapıştırılır; yanlış raftan çerçeve alınırsa fiş çıkmaz.
+- Shopify’da “Gönderildi” işaretini program koymaz; kargo firması paketi teslim alınca sunucudaki otomasyon koyar. “Paketlendi” ile “Gönderildi” arasındaki paketler rafta bekleyenlerdir.
+
+**Okuyucu:** klavye gibi çalışan her USB barkod okuyucu olur; ayar gerekmez. Kod kısa olduğu için karekod da okuyan (2D, “imager”) okuyucu eğik tutuşta daha rahat okur. Okuyucu yokken her şey sipariş numarası yazılarak ve tıklanarak da yapılır.

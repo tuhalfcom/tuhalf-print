@@ -112,6 +112,27 @@ function pendingItems(root, lockList, arranged) {
   return { items, bad, newestFolder: newest };
 }
 
+// Siparisin parcalari (baski alti kodundaki "1/2" icin): siparis no -> { total, index: "urun-kopya" -> sira }
+// Ayni urun sirasinda birden fazla dosya varsa (siparis duzenlenmis, eski dosya _Dizildi'de kalmis) en yenisi sayilir.
+function orderPieces(root, days = 30) {
+  const byOrder = new Map();
+  for (const g of listOrders(root, days)) for (const f of g.files) {
+    if (!f.info) continue;
+    const m = byOrder.get(f.info.order) || new Map();
+    const cur = m.get(f.info.urun);
+    if (!cur || f.mtime > cur.mtime) m.set(f.info.urun, { urun: f.info.urun, qty: f.info.qty || 1, mtime: f.mtime });
+    byOrder.set(f.info.order, m);
+  }
+  const out = new Map();
+  for (const [no, m] of byOrder) {
+    let k = 0;
+    const index = new Map();
+    for (const f of [...m.values()].sort((a, b) => a.urun - b.urun)) for (let c = 1; c <= f.qty; c++) index.set(`${f.urun}-${c}`, ++k);
+    out.set(no, { total: k, index });
+  }
+  return out;
+}
+
 function listSheets(root) {
   const out = [];
   for (const f of listDayFolders(root).reverse()) {
@@ -156,4 +177,4 @@ function moveToArranged(file) {
   fs.renameSync(file, target);
 }
 
-module.exports = { sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+module.exports = { orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

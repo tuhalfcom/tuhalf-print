@@ -3,7 +3,9 @@ const $ = (s) => document.querySelector(s);
 const eyeBtn = (no) => `<button class="eye" data-od="${esc(no)}" title="Siparişi önizle"><svg viewBox="0 0 24 24"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg></button>`;
 // Birden fazla urunlu siparis: personel atlamasin diye her yerde belirgin isaret
 let ORDQ = new Map();
-function buildQty() { buildNotes(); ORDQ = new Map(); for (const o of (typeof ORD !== 'undefined' && ORD.rows) || []) if (o.items && o.items.length) ORDQ.set(Number(o.no), o.items.reduce((a, i) => a + (Number(i.qty) || 1), 0)); }
+let PACKED = new Map(), PACKED_PK = new Map();
+const packedAtOf = (no) => PACKED_PK.get(Number(no)) || PACKED.get(Number(no)) || null;
+function buildQty() { buildNotes(); PACKED = new Map(); for (const o of (typeof ORD !== 'undefined' && ORD.rows) || []) if (o.packedAt) PACKED.set(Number(o.no), o.packedAt); ORDQ = new Map(); for (const o of (typeof ORD !== 'undefined' && ORD.rows) || []) if (o.items && o.items.length) ORDQ.set(Number(o.no), o.items.reduce((a, i) => a + (Number(i.qty) || 1), 0)); }
 const qtyOf = (no) => ORDQ.get(Number(no)) || 0;
 // Musteri notlari (hediye paketi, ozel istek...) — personel atlamasin diye her listede gosterilir
 let NOTES = new Map();
@@ -44,7 +46,18 @@ function showAsk(a) {
     window.api.askReply(a.id, i);
     if (ASKQ.length) setTimeout(() => showAsk(ASKQ.shift()), 120);
   };
-  const key = (e) => { if (e.key === 'Escape') { e.preventDefault(); reply(a.cancelId); } else if (e.key === 'Enter' && !a.danger) { e.preventDefault(); reply(a.defaultId); } };
+  // Barkod okuyucu rakamlari yazip Enter'a basar: onay penceresi acikken okutulan kod (ya da basili tutulan Enter)
+  // satin alma gibi bir islemi kendiliginden onaylamasin.
+  const opened = performance.now(); let lastDigit = 0;
+  const key = (e) => {
+    if (/^\d$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey) { lastDigit = performance.now(); e.preventDefault(); e.stopPropagation(); return; }
+    if (e.key === 'Escape') { e.preventDefault(); reply(a.cancelId); }
+    else if (e.key === 'Enter' && !a.danger) {
+      e.preventDefault();
+      if (e.repeat || performance.now() - lastDigit < 400 || performance.now() - opened < 350) return;
+      reply(a.defaultId);
+    }
+  };
   document.addEventListener('keydown', key, true);
   $('#askBtns').onclick = (e) => { const b = e.target.closest('[data-ask]'); if (b) reply(Number(b.dataset.ask)); };
   $('#askBg').onclick = (e) => { if (e.target.id === 'askBg') reply(a.cancelId); };
@@ -190,6 +203,12 @@ async function loadPlan() {
   if (p.skipped.length) html += `<div class="artboard"><div class="waiting"><b>Ruloya sığmayan</b><div class="muted small">${p.skipped.map(esc).join('<br>')}</div></div></div>`;
   if (p.bad.length) html += `<div class="artboard"><div class="waiting"><b>Adı okunamayan</b><div class="muted small">${p.bad.map(esc).join('<br>')}</div></div></div>`;
   $('#plan').innerHTML = html || '<p class="muted small">Yeni dosyalar indikçe yerleşim burada oluşur.</p>';
+  // Baski alti kodu: acik mi, kapali mi (kapaliyken nasil acilacagi)
+  const kodOn = !!(CFG && CFG.print && CFG.print.strip && CFG.print.strip.enabled);
+  $('#kodTip').className = 'kod-tip' + (kodOn ? ' on' : '');
+  $('#kodTip').innerHTML = kodOn
+    ? '<span class="kod-dot"></span><div><b>Baskı altı kodu açık</b><span>Yeni hazırlanan sayfalarda her tasarımın alt kenarına barkod, sipariş numarası ve çerçeve rengi basılır.</span></div><button class="btn ghost small" data-prefs="kod">Ayarlar</button>'
+    : '<span class="kod-dot"></span><div><b>Baskı altı kodu kapalı</b><span>Açınca kesilen her baskı kime ait olduğunu üstünde taşır ve Paketleme ekranı bu kodu okur. Şerit çerçevenin altında kalır; açtıktan sonra ilk baskıyı çerçeveye takıp görünmediğine bakın.</span></div><button class="btn small" data-prefs="kod">Aç ve ayarla</button>';
 }
 
 // ---------- Hazir sayfalar ----------
@@ -230,7 +249,7 @@ function sheetOrders(m) {
     else if (gel) lab = gel.printedAt ? `<span class="chip printed">✓ Fiş</span><button class="btn ghost small" data-kprint="geliver:${esc(gel.id)}" title="Tekrar yazdır">↻</button>` : gel.pdfUrl ? `<button class="btn small kbtn gel" data-kprint="geliver:${esc(gel.id)}">Geliver · Fişi yazdır</button>` : `<span class="chip pending" title="${esc(gel.statusText || '')}">Geliver · kargo alınmadı</span>`;
     else lab = '<span class="muted small">kargo kaydı yok</span>';
     const q = qtyOf(no);
-    return `<div class="so-row${sr ? ' sor' : ''}"><span class="so-no">${eyeBtn(no)}#${no}</span>${q > 1 ? `<span class="qty-badge">${q} ürün</span>` : ''}${noteOf(no) ? '<span class="tag note-t">Not</span>' : ''}<span class="grow"></span>${lab}</div>`;
+    return `<div class="so-row${sr ? ' sor' : ''}"><span class="so-no">${eyeBtn(no)}#${no}</span>${q > 1 ? `<span class="qty-badge">${q} ürün</span>` : ''}${noteOf(no) ? '<span class="tag note-t">Not</span>' : ''}<span class="grow"></span>${packedAtOf(no) ? '<span class="chip packed">✓ Paketlendi</span>' : ''}${lab}</div>`;
   }).join('');
   return `<div class="sheet-orders"><div class="so-head">Siparişler ve kargo fişleri</div>${rows}</div>`;
 }
@@ -263,7 +282,7 @@ let RF_RUN = null, RF_AGAIN = false, RF_T = null;
 // Siparis listesi (urun adedi + musteri notu) once yuklenir; baski sirasi ve kargo listeleri bunu kullanir
 const refreshNow = () => loadSorunlu(false).catch(() => {}).then(() => loadOrdersPage(false, VIEW === 'orders')).catch(() => {})
   .then(() => Promise.all([loadOrders(), loadPlan(), loadSheets()]))
-  .then(() => { renderHome(); try { if (VIEW === 'kargo' && KG) renderKargo(); } catch { /* */ } }).catch((e) => toast(e.message, true));
+  .then(() => { loadPackList().then(() => { if (VIEW === 'home') renderHome(); }).catch(() => {}); renderHome(); try { if (VIEW === 'kargo' && KG) renderKargo(); } catch { /* */ } }).catch((e) => toast(e.message, true));
 function refreshAll() {
   if (RF_RUN) { RF_AGAIN = true; return RF_RUN; }
   RF_RUN = refreshNow().finally(() => { RF_RUN = null; if (RF_AGAIN) { RF_AGAIN = false; clearTimeout(RF_T); RF_T = setTimeout(refreshAll, 250); } });
@@ -428,6 +447,7 @@ function setView(v) {
   if (v === 'orders') loadOrdersPage(false, true);
   if (v === 'kargo' || v === 'adres') loadKargo(false);
   if (v === 'sorunlu') loadSorunlu(true);
+  if (v === 'pack') openPack();
 }
 function setNewDots(n) {
   for (const el of document.querySelectorAll('.new-dot[title="Yeni sipariş"]')) el.classList.toggle('hidden', !n);
@@ -543,7 +563,7 @@ function renderOrdersPage() {
       <td>${fmtDate(o.createdAt)}</td>
       <td>${o.name ? esc(o.name) : '<span class="muted">—</span>'}${o.city ? `<div class="sub">${esc(o.city)}</div>` : ''}${noteHtml(o.no)}</td>
       <td>${payCell(o)}</td>
-      <td>${o.shipping ? esc(o.shipping) : '<span class="muted">—</span>'}${o.fulfillment ? `<div class="sub">${esc(FUL[o.fulfillment] || o.fulfillment)}</div>` : ''}</td>
+      <td>${o.shipping ? esc(o.shipping) : '<span class="muted">—</span>'}${o.fulfillment ? `<div class="sub">${esc(FUL[o.fulfillment] || o.fulfillment)}</div>` : ''}${o.packedAt && o.fulfillment !== 'FULFILLED' ? `<div class="pk-chipline"><span class="chip packed" title="${esc(o.packedBy ? o.packedBy + ' bilgisayarında paketlendi' : 'Paketlendi, kargoyu bekliyor')}">Paketlendi ${fmtD(o.packedAt)}</span></div>` : ''}</td>
       <td class="num">${money(o)}</td>
       <td><div class="ord-files">${files || items || '<span class="muted small">—</span>'}</div></td>
       <td>${ps.html}</td>
@@ -743,6 +763,7 @@ function renderKargo() {
       if (r.trackingUrl) extra += `<button class="btn ghost small" data-url="${esc(r.trackingUrl)}">Takip</button>`;
     }
     if (sr) st = `<span class="chip err">Sorunlu</span><div class="sub warn-text">${esc(sr.not || 'Müşteri değişiklik istedi')} — fişi basmayın</div>` + st;
+    if (r.packedAt || packedAtOf(r.no)) st += `<div class="pk-chipline"><span class="chip packed">Paketlendi ${fmtD(r.packedAt || packedAtOf(r.no))}</span></div>`;
     const ship = r.type === 'cod'
       ? `<span class="chip cod">Kapıda ödeme</span><div class="sub">DHL · tahsilat ${money(r.tutar)}</div>`
       : `<span class="chip ship">Standart kargo</span><div class="sub">Geliver · ${esc(r.provider || 'teklif bekliyor')}${r.price != null ? ' · ' + money(r.price) : ''}${r.pay && r.pay.paid ? ' · ödendi' : ''}</div>`;
@@ -908,14 +929,15 @@ function beep(kind) {
   if (CFG && CFG.sound === false) return;
   try {
     const ac = new (window.AudioContext || window.webkitAudioContext)();
-    const notes = kind === 'bad' ? [[520, 0], [390, 0.16]] : [[740, 0], [988, 0.13]];
+    // stop: paketleme durdu (uc alcak ses) · done: paket kapandi · tick: ara adim
+    const notes = { bad: [[520, 0], [390, 0.16]], stop: [[300, 0], [300, 0.24], [300, 0.48]], done: [[660, 0], [880, 0.1], [1175, 0.2]], tick: [[880, 0]] }[kind] || [[740, 0], [988, 0.13]];
     for (const [f, t] of notes) {
       const o = ac.createOscillator(), g = ac.createGain();
-      o.type = 'sine'; o.frequency.value = f; o.connect(g); g.connect(ac.destination);
+      o.type = kind === 'stop' ? 'square' : 'sine'; o.frequency.value = f; o.connect(g); g.connect(ac.destination);
       g.gain.setValueAtTime(0.0001, ac.currentTime + t); g.gain.exponentialRampToValueAtTime(0.18, ac.currentTime + t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + t + 0.22);
       o.start(ac.currentTime + t); o.stop(ac.currentTime + t + 0.25);
     }
-    setTimeout(() => ac.close(), 800);
+    setTimeout(() => ac.close(), 1200);
   } catch { /* */ }
 }
 function watchAlerts() {
@@ -945,6 +967,7 @@ async function renderSummary() {
     cell(d.files ?? '–', 'baskı dosyası indi'),
     cell(d.sheets ?? '–', 'sayfa basıldı'),
     cell(d.labels ?? '–', 'kargo fişi yazdırıldı'),
+    cell(d.packed ?? '–', 'paket kapandı'),
     cell(d.bought ? money(d.spent).replace(',00', '') : '0 ₺', `kargo harcaması${d.bought ? ` (${d.bought})` : ''}`),
   ].join('');
 }
@@ -965,11 +988,16 @@ function renderHome() {
   const totalFiles = ORDR ? ORDR.groups.reduce((a, g) => a + g.files.length, 0) : 0;
   const todoCod = KG ? (KG.cod || []).filter((o) => o.gonderim !== 'FULFILLED' && !o.sorun && !o.printedAt).length : 0;
   const todoGel = KG ? (KG.geliver || []).filter((x) => x.kind === 'ready' && !x.printedAt && x.status !== 'LABEL_PRINTED').length : 0;
+  // Baski alti kodu acikken baskilar kimligini ustunde tasir: fis onceden yazdirilmaz, paketlemede cikar
+  const kodOn = !!(CFG && CFG.print && CFG.print.strip && CFG.print.strip.enabled);
+  const pkc = (PKL && PKL.counts) || {};
   const steps = [
     { n: 1, ic: IC.down, c: 'c-blue', title: 'Siparişler indi', big: newFiles, unit: 'yeni dosya', sub: `Son 7 günde ${totalFiles} dosya. Program her ${CFG ? CFG.intervalMin : '?'} dakikada bir kendisi kontrol eder.`, btn: ['Siparişlere git', 'orders'], todo: false },
     { n: 2, ic: IC.grid, c: 'c-violet', title: 'Sayfaları hazırla', big: p.sheets.length, unit: 'sayfa', sub: p.placed ? `${p.placed} baskı dizilmeyi bekliyor.` : 'Dizilecek baskı yok.', btn: ['Baskı sırasını aç', 'plan'], todo: p.sheets.length > 0 },
     { n: 3, ic: IC.print, c: 'c-green', title: 'Sayfaları bas', big: unprintedSheets, unit: 'sayfa', sub: unprintedSheets ? 'Photoshop’ta kontrol edip Print ile basın.' : 'Bekleyen baskı sayfası yok.', btn: ['Hazır sayfalara git', 'sheets'], todo: unprintedSheets > 0 },
-    { n: 4, ic: IC.box, c: 'c-orange', title: 'Kargo fişlerini yazdır', big: KG ? todoCod + todoGel : '–', unit: 'fiş', sub: KG ? `Kapıda ödeme ${todoCod} · Geliver ${todoGel}` : 'Kargo bağlantısı kurulunca görünür.', btn: ['Kargo fişlerine git', 'kargo'], todo: todoCod + todoGel > 0 },
+    kodOn
+      ? { n: 4, ic: IC.box, c: 'c-orange', title: 'Paketle', big: pkc.waiting == null ? '–' : pkc.waiting, unit: 'sipariş', sub: 'Baskıdaki kodu okutun; kargo fişi o anda çıkar. Fişleri önceden yazdırmayın.', btn: ['Paketlemeyi aç', 'pack'], todo: pkc.waiting > 0 }
+      : { n: 4, ic: IC.box, c: 'c-orange', title: 'Kargo fişlerini yazdır', big: KG ? todoCod + todoGel : '–', unit: 'fiş', sub: KG ? `Kapıda ödeme ${todoCod} · Geliver ${todoGel}` : 'Kargo bağlantısı kurulunca görünür.', btn: ['Kargo fişlerine git', 'kargo'], todo: todoCod + todoGel > 0 },
   ];
   $('#homeFlow').innerHTML = steps.map((st) => `<div class="step ${st.todo ? 'todo' : st.big === 0 ? 'done' : ''}">
       <div class="step-top"><span class="step-no">${st.big === 0 && !st.todo ? '✓' : st.n}</span><span class="step-title">${esc(st.title)}</span><span class="step-ic ${st.c}">${st.ic}</span></div>
@@ -982,13 +1010,16 @@ function renderHome() {
   if (errs) alerts.push({ c: 'red', ic: IC.pin, t: `${errs} siparişte adres hatası`, s: 'Kargo fişi alınamıyor; Shopify’da düzeltin.', btn: ['İncele', 'adres'] });
   if (p.held && p.held.filter((h) => !h.sorunlu).length) alerts.push({ c: 'red', ic: IC.card, t: `${p.held.filter((h) => !h.sorunlu).length} baskı ödeme bekliyor`, s: 'Havale ödemesi gelmeden basılmaz.', btn: ['Gör', 'plan'] });
   { const so = Object.keys(SOR || {}).length; if (so) alerts.push({ c: 'red', ic: IC.alert || IC.clock, t: `${so} sorunlu sipariş`, s: 'Baskı ve kargo durduruldu; sorun çözülünce geri alın.', btn: ['Gör', 'sorunlu'] }); }
+  if (pkc.shelfOld) alerts.push({ c: 'orange', ic: IC.box, t: `${pkc.shelfOld} paket önceki günden rafta`, s: 'Paketlendi ama kargo firması teslim almadı. Bugün ilk bunları verin; yeniden hazırlamayın.', btn: ['Gör', 'pack'] });
   // Siradaki is: personel ne yapacagini dusunmesin
   let nx;
   if (missing.length) nx = { t: 'Kurulumu tamamlayın', s: 'Eksik bağlantılar var; ayar dosyasını içe aktarmak en kolayı.', b: 'Ayar dosyasını içe aktar…', a: 'data-import="1"', c: 'blue' };
   else if (errs) nx = { t: `${errs} siparişte adres hatası var`, s: 'Kargo fişi alınamıyor. Shopify’da düzeltip “Geliver’e aktar” ya da Yenile.', b: 'Adres hatalarını aç', a: 'data-view="adres"', c: 'red' };
   else if (unprintedSheets) nx = { t: `${unprintedSheets} hazır sayfa basılmayı bekliyor`, s: 'Photoshop’ta kontrol edip yazdırın.', b: 'Hazır sayfalara git', a: 'data-view="sheets"', c: 'green' };
   else if (p.sheets.length) nx = { t: `${p.sheets.length} sayfa hazırlanmayı bekliyor`, s: `${p.placed} baskı rulo sayfalarına dizilecek.`, b: 'Baskı sırasını aç', a: 'data-view="plan"', c: 'violet' };
-  else if (KG && todoCod + todoGel) nx = { t: `${todoCod + todoGel} kargo fişi yazdırılacak`, s: `Kapıda ödeme ${todoCod} · Geliver ${todoGel}`, b: 'Kargo fişlerine git', a: 'data-view="kargo"', c: 'orange' };
+  else if (kodOn && pkc.waiting) nx = { t: `${pkc.waiting} sipariş paketlenmeyi bekliyor`, s: 'Baskısı alındı. Paketleme ekranında kodu okutun; fiş orada çıkar.', b: 'Paketlemeyi aç', a: 'data-view="pack"', c: 'green' };
+  else if (!kodOn && KG && todoCod + todoGel) nx = { t: `${todoCod + todoGel} kargo fişi yazdırılacak`, s: `Kapıda ödeme ${todoCod} · Geliver ${todoGel}`, b: 'Kargo fişlerine git', a: 'data-view="kargo"', c: 'orange' };
+  else if (pkc.waiting) nx = { t: `${pkc.waiting} sipariş paketlenmeyi bekliyor`, s: 'Baskısı alındı. Paketleme ekranında sipariş numarasını yazın ya da fişteki barkodu okutun.', b: 'Paketlemeyi aç', a: 'data-view="pack"', c: 'green' };
   else if (KG && (KG.geliver || []).some((x) => x.kind === 'offer' && x.pay && x.pay.paid && x.hepsijet)) { const n = KG.geliver.filter((x) => x.kind === 'offer' && x.pay && x.pay.paid && x.hepsijet).length; nx = { t: `${n} ödenmiş siparişin kargosu alınmadı`, s: 'Geliver › Teklif bekleyen’den HepsiJet ile alın.', b: 'Teklif bekleyenleri aç', a: 'data-view="kargo" data-kgo="offer"', c: 'orange' }; }
   else nx = { t: 'Her şey yolunda', s: 'Bekleyen iş yok. Yeni sipariş gelince burada görünür.', b: '', a: '', c: 'ok' };
   $('#homeNext').className = 'next ' + nx.c + (missing.length ? ' hidden' : '');
@@ -1181,6 +1212,7 @@ async function openOrder(no) {
   const kargo = [];
   if (d.cod) kargo.push(`<div class="od-line"><span><b>Kapıda ödeme (DHL)</b> · ${money(d.cod.tutar)}</span>${d.cod.printedAt ? `<span class="chip printed">Fiş yazdırıldı ${fmtTime(d.cod.printedAt)}${d.cod.printedBy ? ' · ' + esc(d.cod.printedBy) : ''}</span>` : d.cod.etiketli ? '<span class="chip ready">DHL\'e kayıtlı</span>' : '<span class="chip unprinted">Fiş yazdırılmadı</span>'}</div>`);
   if (d.geliver) kargo.push(`<div class="od-line"><span><b>Geliver</b> · ${esc(d.geliver.statusText || '')}${d.geliver.tracking ? ' · ' + esc(d.geliver.tracking) : ''}</span>${d.geliver.printedAt ? `<span class="chip printed">Fiş yazdırıldı ${fmtTime(d.geliver.printedAt)}</span>` : ''}</div>`);
+  if (d.packed) kargo.push(`<div class="od-line"><span><b>Paketleme</b></span><span class="chip packed">Paketlendi ${fmtD(d.packed.at)}${d.packed.by ? ' · ' + esc(d.packed.by) : ''}</span></div>`);
   if (d.addrError) kargo.push(`<div class="od-warn">Adres hatası: ${esc(d.addrError.error || d.addrError.message || '')}</div>`);
   parts.push(sec('Kargo', kargo.join('') || '<div class="muted small">Kargo kaydı bulunamadı.</div>'));
   // islemler
@@ -1189,6 +1221,7 @@ async function openOrder(no) {
   acts.push(`<button class="btn small" data-odredo="${no}">Dosyayı yeniden indir</button>`);
   if (d.cod && !d.cod.sorun && (d.cod.etiketli || d.cod.gonderim !== 'FULFILLED')) acts.push(`<button class="btn small" data-odlabel="cod:${esc(d.cod.id)}">${d.cod.etiketli ? 'Fişi tekrar yazdır' : 'Kargo fişi yazdır'}</button>`);
   if (d.geliver && d.geliver.pdfUrl) acts.push(`<button class="btn small" data-odlabel="geliver:${esc(d.geliver.id)}">Kargo fişi yazdır</button>`);
+  acts.push(`<button class="btn small" data-odpack="${no}">${d.packed ? 'Paketlemede aç' : 'Paketle'}</button>`);
   if (d.addrError) acts.push('<button class="btn small" data-view="adres" data-odclose="1">Adres hatalarına git</button>');
   if (d.admin) acts.push(`<button class="btn small ghost" data-url="${esc(d.admin)}">Shopify'da aç</button>`);
   acts.push(sr ? `<button class="btn small primary" data-odsorok="${no}">Sorun çözüldü</button>` : `<button class="btn small danger" data-odsor="1">Sorunlu olarak işaretle</button>`);
@@ -1207,8 +1240,9 @@ document.addEventListener('submit', async (e) => {
 function closeOrder() { OD_NO = null; $('#od').classList.remove('open'); $('#odBg').classList.add('hidden'); }
 $('#odClose').onclick = closeOrder; $('#odBg').onclick = closeOrder;
 $('#odBody').addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-odredo],[data-odlabel],[data-odclose],[data-odfocus],[data-odsor],[data-odsorok]');
+  const b = e.target.closest('[data-odredo],[data-odlabel],[data-odclose],[data-odfocus],[data-odsor],[data-odsorok],[data-odpack]');
   if (!b) return;
+  if (b.dataset.odpack) { const n = b.dataset.odpack; closeOrder(); setView('pack'); pkSubmit(n); return; }
   if (b.dataset.odsor) { $('#odSorForm').classList.remove('hidden'); b.classList.add('hidden'); $('#odSorNot').focus(); return; }
   if (b.dataset.odsorok) {
     const r = await window.api.sorunluSet(Number(b.dataset.odsorok), '', true);
@@ -1245,7 +1279,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ================= Hizli arama (Ctrl+K) =================
-const PAGES = [['home', 'Bugün'], ['plan', 'Baskı sırası'], ['sheets', 'Hazır sayfalar'], ['orders', 'Siparişler'], ['kargo', 'Kargo fişleri'], ['adres', 'Adres hataları']];
+const PAGES = [['home', 'Bugün'], ['plan', 'Baskı sırası'], ['sheets', 'Hazır sayfalar'], ['orders', 'Siparişler'], ['kargo', 'Kargo fişleri'], ['adres', 'Adres hataları'], ['pack', 'Paketleme']];
 let PAL = [], PAL_I = 0;
 async function openPalette() {
   $('#palBg').classList.remove('hidden'); $('#palInput').value = ''; $('#palInput').focus();
@@ -1294,14 +1328,366 @@ document.addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if ((e.ctrlKey || e.metaKey) && k === 'k') { e.preventDefault(); openPalette(); return; }
   if (e.key === 'Escape') { if (!$('#palBg').classList.contains('hidden')) closePalette(); else if ($('#od').classList.contains('open')) closeOrder(); return; }
-  if ((e.ctrlKey || e.metaKey) && /^[1-6]$/.test(e.key)) { e.preventDefault(); setView(PAGES[Number(e.key) - 1][0]); return; }
+  if ((e.ctrlKey || e.metaKey) && /^[1-7]$/.test(e.key)) { e.preventDefault(); setView(PAGES[Number(e.key) - 1][0]); return; }
   if (e.key === 'F5') {
     e.preventDefault();
     if (VIEW === 'orders') $('#btnOrdRefresh').click();
     else if (VIEW === 'kargo') $('#btnKargoRefresh').click();
     else if (VIEW === 'adres') $('#btnAdresRefresh').click();
+    else if (VIEW === 'pack') { loadPackList(true).then(() => toast('Yenilendi')); }
     else { refreshAll(); loadToday(true); toast('Yenilendi'); }
     return;
   }
   if ((e.ctrlKey || e.metaKey) && k === 'p' && VIEW === 'kargo') { e.preventDefault(); if (!$('#btnKargoPrint').disabled) $('#btnKargoPrint').click(); }
+});
+
+// ================= Paketleme =================
+// Paket kapanmadan once son kontrol: baskidaki kod okutulur ya da siparis numarasi yazilir; ana surec siparisin o anki
+// halini Shopify'dan sorar. Iptal / sorunlu / degismis / zaten paketlenmis siparis kirmizi durur. Sorun yoksa fis cikar.
+let PK = null;   // acik kart: { info, checked:Set, colors:Set, extras:Set, busy, done, error, hint, loading }
+let PKL = { waiting: [], shelf: [], today: [], counts: {} }, PK_TAB = 'waiting', PK_SEQ = 0, PK_NONBLACK = false;
+try { PK_NONBLACK = localStorage.getItem('pkNonBlack') === '1'; } catch { /* */ }
+const pkOpt = () => (CFG && CFG.pack) || {};
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const trKey = (s) => String(s || '').toLocaleLowerCase('tr').replace(/ç/g, 'c').replace(/ğ/g, 'g').replace(/ı/g, 'i').replace(/ö/g, 'o').replace(/ş/g, 's').replace(/ü/g, 'u').replace(/[^a-z]/g, '');
+const frLetter = (f) => trKey(f.none ? 'cercevesiz' : f.label).slice(0, 1);
+const frName = (f) => (f.none ? 'Çerçevesiz' : f.label ? f.label + ' çerçeve' : 'Çerçeve');
+const agoText = (t) => { const m = Math.round((Date.now() - t) / 60000); if (m < 1) return 'şimdi'; if (m < 60) return m + ' dk önce'; const h = Math.floor(m / 60); return h < 24 ? h + ' sa önce' : Math.floor(h / 24) + ' gün önce'; };
+const PK_IC = {
+  stop: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 8.5l7 7M15.5 8.5l-7 7"/></svg>',
+  ok: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/></svg>',
+  done: '<svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>',
+  warn: '<svg viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/></svg>',
+  wait: '<svg viewBox="0 0 24 24"><path d="M4 7v10M7 7v10M10 7v10M14 7v10M17 7v10M20 7v10"/></svg>',
+  color: '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1"/><rect x="8" y="8" width="8" height="8"/></svg>',
+};
+// Paketin kapanmasi icin eksik kalanlar: okutulmamis baskilar, isaretlenmemis baskisiz urunler, onaylanmamis renkler
+function pkNeed() {
+  const i = PK.info, need = { pieces: i.pieces.filter((p) => !PK.checked.has(p.key)), colors: [], extras: [] };
+  if (pkOpt().colorConfirm !== false) {
+    const seen = new Set();
+    for (const p of i.pieces) { const f = p.frame; if (f.black || !f.key || seen.has(f.key)) continue; seen.add(f.key); if (!PK.colors.has(f.key)) need.colors.push(f); }
+  }
+  need.extras = (i.others || []).map((_, n) => n).filter((n) => !PK.extras.has(n));
+  return need;
+}
+function pkReady() {
+  if (!PK || !PK.info || PK.done || PK.busy || PK.loading) return false;
+  const i = PK.info;
+  if (i.verdict.state === 'stop' || i.action.kind === 'none') return false;
+  const n = pkNeed();
+  return !n.pieces.length && !n.colors.length && !n.extras.length;
+}
+function pkPiece(p) {
+  const stop = PK.info.verdict.state === 'stop';
+  const on = !stop && PK.checked.has(p.key), f = p.frame;
+  const img = p.thumb ? `<img src="${window.api.fileUrl(p.thumb)}" alt="" decoding="async">` : '<div class="pk-noimg">Görsel yok</div>';
+  const fr = f.none ? 'ÇERÇEVESİZ' : f.label ? f.label.toLocaleUpperCase('tr') + ' ÇERÇEVE' : 'RENK BELİRTİLMEMİŞ';
+  return `<button type="button" class="pk-piece${on ? ' on' : ''}" data-pkpiece="${esc(p.key)}" title="${stop ? '' : on ? 'Bu baskı pakette' : 'Okutulmadı — okuyucu yoksa tıklayarak işaretleyin'}">
+    <div class="pk-art">${img}${p.n > 1 ? `<span class="pk-kn">${p.k}/${p.n}</span>` : ''}<span class="pk-tick">${on ? '✓' : ''}</span></div>
+    <div class="pk-frame ${esc(f.cls)}${f.black ? '' : ' loud'}">${esc(fr)}</div>
+    <div class="pk-meta"><b>${esc(p.size || '?')}</b><span>${stop ? '' : on ? 'pakette' : 'okutun'}</span></div>
+  </button>`;
+}
+function renderPk() {
+  const el = $('#pkCard');
+  const band = (st, title, sub, no) => `<div class="pk-band"><span class="pk-ic">${PK_IC[st] || PK_IC.wait}</span><div class="pk-bt"><b>${esc(title)}</b><span>${esc(sub)}</span></div>${no ? `<div class="pk-no">#${esc(no)}</div>` : ''}</div>`;
+  if (!PK) {
+    el.className = 'pk-card idle';
+    el.innerHTML = `<div class="pk-idle">${PK_IC.wait}<b>Baskının alt kenarındaki kodu okutun</b><span>Kod yoksa ya da okuyucu yoksa sipariş numarasını yazıp Enter’a basın. Kapıda ödeme fişindeki barkod da okutulabilir.</span></div>`;
+    return;
+  }
+  if (PK.loading) { el.className = 'pk-card loading'; el.innerHTML = `<div class="pk-idle"><div class="pk-spin"></div><b>${esc(PK.loading)} kontrol ediliyor…</b><span>Siparişin şu anki hali Shopify’dan soruluyor.</span></div>`; return; }
+  if (PK.error) { el.className = 'pk-card stop'; el.innerHTML = band('stop', 'Okunamadı', PK.error, '') ; return; }
+  const i = PK.info, v = i.verdict, a = i.action, c = i.cargo || {}, need = pkNeed();
+  let st, title, sub;
+  if (PK.done) {
+    st = 'done'; title = 'Paketlendi';
+    sub = PK.done.label === 'printed' ? 'Kargo fişi yazdırıldı. Fişi pakete yapıştırıp rafa koyun; sıradaki baskıyı okutun.' : PK.done.label === 'already' ? 'Fişi önceden yazdırılmıştı. Paketi rafa koyun; sıradaki baskıyı okutun.' : 'Fiş yazdırılmadan işaretlendi. Sıradaki baskıyı okutun.';
+  } else if (v.state === 'stop') { st = 'stop'; title = v.stops[0].title; sub = v.stops[0].text; }
+  else if (PK.busy) { st = 'wait'; title = PK.busy; sub = 'Lütfen bekleyin.'; }
+  else if (need.pieces.length) {
+    st = 'wait';
+    title = i.pieces.length > 1 ? `${i.pieces.length} ürünün ${i.pieces.length - need.pieces.length} tanesi okutuldu` : 'Baskıyı okutun';
+    sub = i.pieces.length > 1 ? 'Bu siparişin tüm ürünleri aynı pakete girer. Kalan baskıları okutun; okuyucu yoksa görsele tıklayın.' : 'Baskıdaki kodu okutun ya da görsele tıklayın.';
+  } else if (need.extras.length) { st = 'wait'; title = 'Baskısız ürün var'; sub = 'Listedeki ürünü pakete koyup işaretleyin.'; }
+  else if (need.colors.length) {
+    const f = need.colors[0];
+    const which = i.pieces.length > 1 ? i.pieces.filter((p) => p.frame.key === f.key).map((p) => `${p.size} (${p.k}/${p.n})`).join(', ') : '';
+    st = 'color'; title = f.none ? 'Çerçevesiz ürün' : `${f.label} çerçeve`;
+    sub = f.none ? `${which ? which + ' baskı' : 'Bu ürün'} çerçevesiz gidecek; çerçeveye koymayın. Onaylamak için düğmeye basın.`
+      : `${which ? which + ' baskı siyah çerçeveye girmez.' : 'Bu sipariş siyah değil.'} ${f.label} çerçeveyi takın, sonra rafındaki renk kartını okutun ya da düğmeye basın.`;
+  } else if (v.state === 'warn') { st = 'warn'; title = 'Kontrol edip onaylayın'; sub = v.warns[0].text; }
+  else if (i.note) {
+    // Musteri notu (hediye paketi, fiyat gorunmesin...) okunmadan paket kapanmasin: fis kendiliginden cikmaz
+    const n = i.note.length > 170 ? i.note.slice(0, 170) + '…' : i.note;
+    st = 'warn'; title = 'Müşteri notu var'; sub = `“${n}” — Notu uygulayıp Enter’a basın.`;
+  } else {
+    st = 'ok'; title = 'Hazır';
+    sub = a.kind === 'mark' ? 'Fişi yazdırılmış. Enter’a basınca paketlendi olarak işaretlenir.' : a.kind === 'nolabel' ? 'Enter’a basınca fişsiz paketlendi olarak işaretlenir.' : a.kind === 'buy' ? 'Enter’a basınca kargo satın alınır, fiş yazdırılır.' : 'Enter’a basınca kargo fişi yazdırılır.';
+  }
+  const o = i.order;
+  const payChip = !o ? '<span class="chip pending">Shopify’da yok</span>'
+    : o.cod ? `<span class="chip cod">Kapıda ödeme</span>${c.amount != null ? ` <b>${money(c.amount)}</b> tahsil edilecek` : ''}`
+    : o.paid ? '<span class="chip paid">Ödendi</span>' : `<span class="chip err">${esc(FIN[o.financial] || o.financial || 'Ödenmedi')}</span>`;
+  const labelLine = !c.type ? 'Kargo kaydı yok'
+    : PK.done && PK.done.label === 'printed' ? 'Fiş şimdi yazdırıldı'
+    : c.labelAt ? `Fiş ${fmtD(c.labelAt)} yazdırıldı${c.labelBy ? ' · ' + esc(c.labelBy) : ''}`
+    : c.type === 'cod' ? (c.registered ? 'DHL’e kayıtlı, fiş bu bilgisayarda yazdırılmadı' : 'Fiş yazdırılmadı')
+    : c.kind === 'ready' ? 'Kargo alındı, fiş yazdırılmadı' : c.kind === 'offer' ? `Kargo alınmadı${c.price ? ' · ' + money(c.price) : ''}` : esc(c.statusText || '');
+  const rest = v.stops.slice(st === 'stop' ? 1 : 0).map((x) => `<div class="pk-msg stop"><b>${esc(x.title)}</b><span>${esc(x.text)}</span></div>`).join('')
+    + v.warns.slice(st === 'warn' ? 1 : 0).map((x) => `<div class="pk-msg warn"><span>${esc(x.text)}</span></div>`).join('');
+  const colorBtns = PK.done || v.state === 'stop' ? '' : need.colors.map((f) => `<button type="button" class="pk-color ${esc(f.cls)}" data-pkcolor="${esc(f.key)}"><b>${esc(f.none ? 'ÇERÇEVESİZ' : f.label.toLocaleUpperCase('tr'))}</b><span>${f.none ? 'Çerçeveye koymadım' : 'Bu renkte çerçeve taktım'}</span><kbd>${esc(frLetter(f).toUpperCase())}</kbd></button>`).join('');
+  const alertBox = PK.alert && !PK.done ? `<div class="pk-alert"><b>${esc(PK.alert.title)}</b><span>${esc(PK.alert.text)}</span></div>` : '';
+  const extras = (i.others || []).length ? `<div class="pk-extras"><small>Baskısı olmayan ürünler (pakete girer)</small>${i.others.map((x, n) => `<label class="pk-extra"><input type="checkbox" data-pkextra="${n}" ${PK.extras.has(n) ? 'checked' : ''} ${PK.done ? 'disabled' : ''}><span><b>${x.qty}×</b> ${esc(x.title)}${x.variant ? ` <i>${esc(x.variant)}</i>` : ''}</span></label>`).join('')}</div>` : '';
+  const ready = pkReady();
+  const acts = [];
+  if (!PK.done && v.state !== 'stop' && a.kind !== 'none') {
+    acts.push(`<button type="button" class="btn primary pk-go${a.kind === 'buy' ? ' buyc' : ''}" data-pkgo="1" ${ready ? '' : 'disabled'}><span>${esc(a.label)}${a.kind === 'buy' && a.price ? ' · ' + money(a.price) : ''}</span><kbd>Enter</kbd></button>`);
+    if (a.sub) acts.push(`<div class="pk-actsub">${esc(a.sub)}</div>`);
+  }
+  const sec = [];
+  if (!PK.done && v.state !== 'stop' && (a.kind === 'print' || a.kind === 'buy')) sec.push(`<button type="button" class="btn ghost small" data-pknolabel="1" ${ready ? '' : 'disabled'} title="Fiş elinizdeyse (önceden basıldıysa) yeniden yazdırmadan paketlendi işaretler">Fiş yazdırmadan paketle</button>`);
+  if (c.type && (PK.done || c.labelAt || v.stops.some((x) => x.code === 'paketlendi'))) sec.push('<button type="button" class="btn ghost small" data-pkreprint="1">Fişi tekrar yazdır</button>');
+  if (PK.done || v.stops.some((x) => x.code === 'paketlendi')) sec.push('<button type="button" class="btn ghost small" data-pkundo="1" title="Yanlışlıkla işaretlendiyse geri alır">Paketlendi işaretini kaldır</button>');
+  if (v.stops.some((x) => x.code === 'sorunlu')) sec.push('<button type="button" class="btn ghost small" data-view="sorunlu">Sorunlu siparişler</button>');
+  if (v.stops.some((x) => x.code === 'adres')) sec.push('<button type="button" class="btn ghost small" data-view="adres">Adres hataları</button>');
+  sec.push(`<button type="button" class="btn ghost small" data-od="${i.no}">Siparişi aç</button>`);
+  sec.push('<button type="button" class="btn ghost small" data-pkclose="1">Kapat <kbd>Esc</kbd></button>');
+  el.className = 'pk-card ' + st;
+  el.innerHTML = band(st, title, sub, i.no) + `<div class="pk-body">
+    <div class="pk-left">
+      ${alertBox}<div class="pk-work${i.pieces.length === 1 ? ' one' : ''}">
+        <div class="pk-pieces${i.pieces.length > 2 ? ' many' : i.pieces.length === 1 ? ' one' : ''}">${i.pieces.map(pkPiece).join('') || '<div class="pk-nopiece">Bu siparişte baskı yok.</div>'}</div>
+        ${extras || colorBtns ? `<div class="pk-todo">${extras}${colorBtns ? `<div class="pk-colors">${colorBtns}</div>` : ''}</div>` : ''}
+      </div>
+    </div>
+    <div class="pk-side">
+      <div class="pk-who"><b>${esc((o && o.name) || 'Müşteri adı yok')}</b><span>${esc((o && o.city) || '')}</span></div>
+      <div class="pk-row"><small>Ödeme</small><div>${payChip}</div></div>
+      <div class="pk-row"><small>Kargo</small><div><b>${esc(c.title || '—')}</b><span>${labelLine}</span></div></div>
+      ${o ? `<div class="pk-row"><small>Sipariş</small><div><span>${fmtD(o.createdAt)}${o.total != null ? ' · ' + money(o.total) : ''}${o.edited ? ' · düzenlenmiş' : ''}</span></div></div>` : ''}
+      ${i.note ? `<div class="od-note"><b>Müşteri notu</b><span>${esc(i.note)}</span></div>` : ''}
+      ${rest}${PK.hint ? `<div class="pk-msg info"><span>${esc(PK.hint)}</span></div>` : ''}
+      <div class="pk-acts">${acts.join('')}</div>
+      <div class="pk-sec">${sec.join('')}</div>
+    </div>
+  </div>`;
+}
+function pkFocus() { if (VIEW === 'pack') { const el = $('#pkInput'); if (el && document.activeElement !== el) el.focus({ preventScroll: true }); } }
+function pkClose() { PK_SEQ++; PK = null; renderPk(); pkFocus(); }
+async function pkSubmit(raw) {
+  const text = String(raw || '').trim();
+  if (!text) { if (pkReady()) pkGo(); else if (PK && PK.info && !PK.done && PK.info.verdict.state !== 'stop') pkWhy(); return; }
+  if (PK && PK.busy) { beep('bad'); toast('Önceki paket işlemi sürüyor; bitince tekrar okutun', true); return; }
+  const seq = ++PK_SEQ;
+  const prev = PK;
+  const digits = text.replace(/\D/g, '');
+  if (!(prev && prev.info && !prev.done)) { PK = { loading: digits.length > 9 ? 'Baskı' : '#' + (digits || text) }; renderPk(); }
+  const r = await window.api.packScan(text);
+  if (seq !== PK_SEQ) return;
+  if (r.color) { PK = prev && prev.info ? prev : null; renderPk(); pkColor(r.color, true); return; }
+  const open = prev && prev.info && !prev.done && prev.info.verdict.state !== 'stop';
+  if (r.error) {
+    if (open) { PK = prev; PK.alert = { title: 'Kod tanınmadı', text: r.error }; renderPk(); pkShake(); } else { PK = { error: r.error }; renderPk(); }
+    beep('stop'); return;
+  }
+  const same = prev && prev.info && prev.info.no === r.no && !prev.done;
+  // Cok urunlu paketin ortasinda baska siparisin baskisi okutuldu: paketler karismasin diye ekran degismez
+  if (open && !same && prev.info.pieces.length > 1 && prev.checked.size > 0 && prev.checked.size < prev.info.pieces.length) {
+    PK = prev; PK.alert = { title: 'Bu baskı başka siparişin', text: `Okuttuğunuz baskı #${r.no} numaralı siparişe ait; #${prev.info.no} paketine koymayın. Bu paketten vazgeçmek için Esc’e basın.` };
+    renderPk(); pkShake(); beep('stop'); return;
+  }
+  if (open && !same) toast(`#${prev.info.no} paketlenmeden geçildi`, true);
+  PK = { info: r, checked: same ? prev.checked : new Set(), colors: same ? prev.colors : new Set(), extras: same ? prev.extras : new Set(), scanned: !!(r.scanned || (same && prev.scanned)) };
+  if (r.scanKey) PK.checked.add(r.scanKey);
+  else if (!r.scanned && r.pieces.length === 1) PK.checked.add(r.pieces[0].key);   // numara elle yazildi: eldeki tek baski
+  renderPk();
+  if (r.verdict.state === 'stop') { beep('stop'); return; }
+  if (pkReady()) { beep('good'); pkAuto(); } else beep('tick');
+}
+// Kod okutulduysa ve hicbir uyari yoksa fis sormadan yazdirilir (ucretli kargo alimi haric)
+function pkAuto() {
+  if (!pkReady() || pkOpt().autoPrint === false) return;
+  const i = PK.info;
+  if (PK.scanned && i.verdict.state === 'ok' && i.action.kind !== 'buy' && !i.note) pkGo();
+}
+// Enter'a basildi ama paket hazir degil: neyin eksik oldugunu soyle
+function pkWhy() {
+  const n = pkNeed();
+  beep('bad');
+  toast(n.pieces.length ? `${n.pieces.length} baskı daha okutulmalı` : n.extras.length ? 'Baskısız ürünü pakete koyup işaretleyin' : n.colors.length ? `${frName(n.colors[0])} onayı bekleniyor (${frLetter(n.colors[0]).toUpperCase()})` : 'Bu sipariş paketlenemez', true);
+}
+function pkShake() { const el = $('#pkCard'); el.classList.remove('shake'); void el.offsetWidth; el.classList.add('shake'); }
+function pkColor(key, fromCard) {
+  if (!PK || !PK.info || PK.done || PK.info.verdict.state === 'stop') { beep('bad'); toast('Önce siparişin baskısını okutun', true); return; }
+  const pending = pkNeed().colors;
+  const f = pending.find((x) => x.key === key);
+  if (!f) {
+    const has = PK.info.pieces.some((p) => p.frame.key === key);
+    if (has) { beep('tick'); toast('Bu renk zaten onaylandı'); return; }
+    const want = [...new Set(PK.info.pieces.map((p) => frName(p.frame)))].join(', ');
+    PK.alert = { title: 'Yanlış renk', text: `${fromCard ? 'Okuttuğunuz kart başka bir rengin rafına ait. ' : ''}Bu sipariş ${want} istiyor.` };
+    renderPk(); pkShake(); beep('stop');
+    return;
+  }
+  PK.alert = null; PK.colors.add(key); renderPk();
+  if (pkReady()) { beep('good'); pkAuto(); } else beep('tick');
+}
+async function pkGo(opts = {}) {
+  if (!PK || !PK.info || PK.busy || PK.done) return;
+  const i = PK.info, a = i.action;
+  if (!opts.reprint && !pkReady()) return pkWhy();
+  const buy = a.kind === 'buy' && !opts.noLabel && !opts.reprint;
+  PK.hint = ''; PK.alert = null; PK.busy = buy ? 'Kargo satın alınıyor…' : opts.noLabel || a.kind === 'mark' || a.kind === 'nolabel' ? 'İşaretleniyor…' : 'Fiş yazdırılıyor…';
+  renderPk();
+  const seq = PK_SEQ;
+  try {
+    if (buy) {
+      const b = await window.api.geliverBuy(i.cargo.id);
+      if (b.canceled) { PK.busy = null; renderPk(); pkFocus(); return; }
+      if (b.error) throw new Error(b.error);
+      PK.busy = 'Kargo alındı, fiş hazırlanıyor…'; renderPk();
+    }
+    let r = null;
+    for (let n = 0; n < (buy ? 6 : 1); n++) {   // satin alinan etiketin olusmasi birkac saniye surebilir
+      if (n) await sleep(2500);
+      r = await window.api.packDone(i.no, { noLabel: !!opts.noLabel || a.kind === 'nolabel', reprint: !!opts.reprint });
+      if (!(buy && r.error && r.retry)) break;
+    }
+    if (seq !== PK_SEQ || !PK) return;
+    PK.busy = null;
+    if (r.preview) { PK.hint = 'Fiş önizleme penceresinde açıldı. Yazıcıyı seçip “Yazdır”a basın; sonra burada Enter’a basın.'; renderPk(); return; }
+    if (r.error) {
+      // siparis bu arada iptal edildi / paketlendi: kartin kendisi durur. Fis yazdirilamadiysa paket "paketlendi" olmaz.
+      if (r.info) PK.info = r.info;
+      if (!r.info || r.info.verdict.state !== 'stop') PK.alert = r.stage === 'label'
+        ? { title: 'Fiş yazdırılamadı', text: `${r.error}. Paket işaretlenmedi. Açılan pencereden yazıcıyı seçip “Yazdır”a basın; sonra burada Enter’a basın.` }
+        : { title: 'İşlem tamamlanamadı', text: r.error };
+      renderPk(); pkShake(); beep('stop'); return;
+    }
+    if (opts.reprint && (PK.done || i.packed)) { toast(`#${i.no} fişi yeniden yazdırıldı`); renderPk(); }
+    else { PK.alert = null; PK.done = { at: (r.packed && r.packed.at) || Date.now(), label: r.label }; if (r.label === 'printed') i.cargo.labelAt = Date.now(); renderPk(); beep('done'); }
+    loadPackList();
+  } catch (e) {
+    if (PK) { PK.busy = null; PK.alert = { title: 'İşlem tamamlanamadı', text: e.message }; renderPk(); pkShake(); }
+    beep('stop');
+  } finally { pkFocus(); }
+}
+async function pkUndo(no) {
+  const r = await window.api.packUndo(no);
+  if (r && r.error) return toast(r.error, true);
+  toast(`#${no} “paketlendi” işareti kaldırıldı`);
+  if (PK && PK.info && PK.info.no === Number(no)) { PK = null; renderPk(); }
+  loadPackList();
+}
+// ---------- Listeler ----------
+function renderPkCounts() {
+  const c = PKL.counts || {}, n = (x) => (x == null ? '–' : x);
+  $('#pkCounts').innerHTML = `<button type="button" class="pk-stat${PK_TAB === 'waiting' ? ' on' : ''}" data-pktab="waiting" title="Basılmış, henüz paketlenmemiş siparişler"><b>${n(c.waiting)}</b><span>paketlenecek</span></button>
+    <button type="button" class="pk-stat${PK_TAB === 'today' ? ' on' : ''}" data-pktab="today"><b>${n(c.today)}</b><span>bugün paketlendi</span></button>
+    <button type="button" class="pk-stat${c.shelfOld ? ' warn' : ''}${PK_TAB === 'shelf' ? ' on' : ''}" data-pktab="shelf" title="Paketlendi ama kargo firması henüz teslim almadı"><b>${n(c.shelf)}</b><span>rafta, kargoyu bekliyor</span>${c.shelfOld ? `<em>önceki günden: ${c.shelfOld}</em>` : ''}</button>`;
+  for (const el of document.querySelectorAll('[data-count="pack"]')) { el.textContent = c.waiting || 0; el.classList.toggle('hidden', !c.waiting); }
+}
+function renderPkList() {
+  renderPkCounts();
+  for (const b of $('#pkTab').children) b.classList.toggle('active', b.dataset.t === PK_TAB);
+  $('#pkAuto').checked = pkOpt().autoPrint !== false;
+  let rows = (PKL[PK_TAB] || []).slice();
+  const nonBlack = (r) => (r.frames || []).some((f) => !f.black);
+  const nb = PK_TAB === 'waiting' ? rows.filter(nonBlack).length : 0;
+  $('#pkNonBlackWrap').classList.toggle('hidden', PK_TAB !== 'waiting' || !nb);
+  $('#pkNonBlack').checked = PK_NONBLACK;
+  if (PK_TAB === 'waiting' && PK_NONBLACK) rows.sort((a, b) => Number(nonBlack(b)) - Number(nonBlack(a)) || a.at - b.at);
+  const timeHead = PK_TAB === 'waiting' ? 'Basıldı' : 'Paketlendi';
+  $('#pkHead').innerHTML = `<tr><th>Sipariş</th><th>Müşteri</th><th>Ürün</th><th>Kargo</th><th>${timeHead}</th><th class="act-h"></th></tr>`;
+  $('#pkRows').innerHTML = rows.slice(0, 200).map((r) => {
+    const fr = (r.frames || []).map((f) => `<span class="pk-fr ${esc(f.cls)}">${esc(f.label || '—')} ${esc(f.size)}${f.qty > 1 ? ' ×' + f.qty : ''}</span>`).join('') || '<span class="muted small">—</span>';
+    const kargo = !r.known ? '<span class="muted small">—</span>' : r.cod ? '<span class="chip cod">Kapıda ödeme</span>' : '<span class="chip ship">Standart kargo</span>';
+    const when = `${fmtD(r.at)}<div class="sub">${agoText(r.at)}${r.by ? ' · ' + esc(r.by) : ''}</div>`;
+    const flags = (r.sorunlu ? '<span class="chip err">Sorunlu</span>' : '') + (r.hold ? `<span class="chip hold">${esc(r.hold)}</span>` : '') + (r.note ? '<span class="tag note-t">Not</span>' : '')
+      + (PK_TAB === 'shelf' && r.old ? '<span class="chip cod">Önceki günden</span>' : '') + (PK_TAB === 'today' && r.shipped ? '<span class="chip printed">Kargoya verildi</span>' : '');
+    const act = PK_TAB === 'waiting' ? `<button class="btn small" data-pkload="${r.no}">Paketle</button>` : `<button class="btn ghost small" data-pkundo="${r.no}" title="Paketlendi işaretini kaldır">Geri al</button>`;
+    return `<tr class="${r.sorunlu || r.hold ? 'held' : ''}${r.qty > 1 ? ' is-multi' : ''}">
+      <td class="no"><div class="no-wrap">${eyeBtn(r.no)}<span>#${r.no}</span>${r.qty > 1 ? `<span class="qty-badge">${r.qty} ürün</span>` : ''}</div></td>
+      <td>${esc(r.name || '—')}${r.city ? `<div class="sub">${esc(r.city)}</div>` : ''}${flags ? `<div class="pk-flags">${flags}</div>` : ''}</td>
+      <td><div class="pk-frs">${fr}</div></td><td>${kargo}</td><td>${when}</td><td class="act-c"><div class="act">${act}</div></td></tr>`;
+  }).join('') || `<tr><td colspan="6" class="muted">${PK_TAB === 'waiting' ? '✓ Basılıp paketlenmeyi bekleyen sipariş yok.' : PK_TAB === 'shelf' ? '✓ Rafta bekleyen paket yok.' : 'Bugün henüz paket kapanmadı.'}</td></tr>`;
+  const c = PKL.counts || {};
+  $('#pkListInfo').textContent = PK_TAB === 'waiting' ? (PKL.since ? `${fmtD(PKL.since)} sonrasında basılanlar listelenir` : '')
+    : PK_TAB === 'shelf' ? (c.shelf ? `Kapıda ödeme ${c.shelfCod || 0} · standart kargo ${c.shelfStd || 0}` : '') : '';
+}
+async function loadPackList(force) {
+  try { const r = await window.api.packList(force); if (r && !r.error) { PKL = r; PACKED_PK = new Map((r.shelf || []).concat(r.today || []).map((x) => [Number(x.no), x.at])); } } catch { /* */ }
+  renderPkCounts();
+  if (VIEW === 'pack') renderPkList();
+  return PKL;
+}
+function openPack() {
+  $('#pkAuto').checked = pkOpt().autoPrint !== false;
+  renderPk(); renderPkList(); loadPackList(); setTimeout(pkFocus, 30);
+}
+$('#pkForm').onsubmit = (e) => { e.preventDefault(); const el = $('#pkInput'), v = el.value; el.value = ''; pkSubmit(v); };
+$('#pkAuto').onchange = async (e) => { const r = await window.api.saveConfig({ pack: { autoPrint: e.target.checked } }); CFG = r.config; fillSettings(CFG); toast(e.target.checked ? 'Kod okutulunca fiş sormadan yazdırılacak' : 'Fiş için her seferinde Enter beklenecek'); pkFocus(); };
+$('#pkNonBlack').onchange = (e) => { PK_NONBLACK = e.target.checked; try { localStorage.setItem('pkNonBlack', PK_NONBLACK ? '1' : '0'); } catch { /* */ } renderPkList(); pkFocus(); };
+$('#btnPkCards').onclick = async () => { const r = await window.api.packCards(); if (r && r.error) toast(r.error, true); };
+$('#pkTab').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; PK_TAB = b.dataset.t; renderPkList(); pkFocus(); };
+$('#view-pack').addEventListener('click', (e) => {
+  const t = e.target.closest('[data-pkpiece],[data-pkcolor],[data-pkgo],[data-pknolabel],[data-pkreprint],[data-pkundo],[data-pkclose],[data-pkload],[data-pktab]');
+  if (!t) { if (!e.target.closest('input, select, label, a, [data-od]') && !String(window.getSelection()).length) setTimeout(pkFocus, 0); return; }
+  if (t.dataset.pktab) { PK_TAB = t.dataset.pktab; renderPkList(); }
+  else if (t.dataset.pkload) { $('.main').scrollTop = 0; pkSubmit(t.dataset.pkload); }
+  else if (t.dataset.pkundo) pkUndo(t.dataset.pkundo === '1' ? PK.info.no : t.dataset.pkundo);
+  else if (t.dataset.pkclose) pkClose();
+  else if (!PK || !PK.info) { /* kart yok */ }
+  else if (t.dataset.pkpiece) {
+    if (PK.done || PK.busy || PK.info.verdict.state === 'stop') return;
+    const k = t.dataset.pkpiece; if (PK.checked.has(k)) PK.checked.delete(k); else PK.checked.add(k);
+    PK.alert = null; renderPk(); beep(pkReady() ? 'good' : 'tick');
+  } else if (t.dataset.pkcolor) pkColor(t.dataset.pkcolor, false);
+  else if (t.dataset.pkgo) pkGo();
+  else if (t.dataset.pknolabel) pkGo({ noLabel: true });
+  else if (t.dataset.pkreprint) { if (PK.done || PK.info.packed) pkGo({ reprint: true }); else pkGo(); }
+  setTimeout(pkFocus, 0);
+});
+$('#view-pack').addEventListener('change', (e) => {
+  if (!e.target.matches('[data-pkextra]') || !PK || !PK.info) return;
+  const n = Number(e.target.dataset.pkextra); if (e.target.checked) PK.extras.add(n); else PK.extras.delete(n);
+  renderPk(); beep(pkReady() ? 'good' : 'tick'); pkFocus();
+});
+let SCAN = { buf: '', last: 0 };
+document.addEventListener('keydown', (e) => {
+  if (VIEW === 'pack' || e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  if ((t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) || !$('#askBg').classList.contains('hidden') || !$('#palBg').classList.contains('hidden') || $('#drawer').classList.contains('open')) { SCAN.buf = ''; return; }
+  const now = performance.now();
+  if (/^\d$/.test(e.key)) { SCAN.buf = now - SCAN.last < 60 || !SCAN.buf ? SCAN.buf + e.key : e.key; SCAN.last = now; return; }
+  if (e.key === 'Enter' && SCAN.buf.length >= 4 && now - SCAN.last < 120) {
+    const code = SCAN.buf; SCAN.buf = '';
+    e.preventDefault(); e.stopPropagation();
+    if ($('#od').classList.contains('open')) closeOrder();
+    setView('pack'); pkSubmit(code);
+    return;
+  }
+  SCAN.buf = '';
+}, true);
+// Klavye: okuyucu klavye gibi yazar. Rakamlar her zaman kod kutusuna gider; Enter paketi kapatir; Esc karti kapatir;
+// cerceve renginin bas harfi renk onayidir.
+document.addEventListener('keydown', (e) => {
+  if (VIEW !== 'pack' || e.ctrlKey || e.metaKey || e.altKey) return;
+  if (!$('#askBg').classList.contains('hidden') || !$('#palBg').classList.contains('hidden') || $('#od').classList.contains('open') || $('#drawer').classList.contains('open')) return;
+  const inp = $('#pkInput'), t = e.target;
+  if (t && t !== inp && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) && t.type !== 'checkbox') return;
+  if (e.key === 'Escape') { if (PK) { e.preventDefault(); pkClose(); } return; }
+  if (/^\d$/.test(e.key)) { if (document.activeElement !== inp) inp.focus(); return; }
+  if (e.key === 'Enter' && e.repeat) { e.preventDefault(); return; }
+  if (e.key === 'Enter' && t !== inp) { e.preventDefault(); const v = inp.value; inp.value = ''; pkSubmit(v); return; }
+  if (e.key.length === 1 && /\p{L}/u.test(e.key) && !inp.value && PK && PK.info && !PK.done && !PK.busy && PK.info.verdict.state !== 'stop') {
+    const pending = pkNeed().colors;
+    if (!pending.length) return;
+    e.preventDefault();
+    const hit = pending.find((f) => frLetter(f) === trKey(e.key));
+    if (hit) pkColor(hit.key, false);
+    else { beep('bad'); toast(`${frName(pending[0])} onayı için ${frLetter(pending[0]).toUpperCase()} tuşuna basın`, true); }
+  }
 });

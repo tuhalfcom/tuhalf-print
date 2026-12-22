@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses } = require('./downloader');
+const { runDownload, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
@@ -19,6 +19,8 @@ const { createUpdater } = require('./updater');
 const { parseName } = require('./naming');
 const K = require('./kargo');
 const Shared = require('./shared');
+const Kod = require('./kod');
+const Paket = require('./paket');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ICON = path.join(ROOT, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -40,7 +42,12 @@ function defaults() {
     firstOrderNo: 0, lookbackDays: 10, renderWaitMin: 5, missingWarnMin: 120,
     dayEnd: '18:00', intervalMin: 5, openAtLogin: true,
     colorWords: ['Siyah', 'Beyaz', 'Ahsap', 'Naturel', 'Ceviz', 'Gold', 'Altin', 'Gumus', 'Silver', 'Mese'],
-    print: { rollWidthMm: 609.6, maxLengthMm: 720.01, marginMm: 3, gapMm: 1, dpi: 300, portraitLocked: [], minFill: 75 },
+    print: { rollWidthMm: 609.6, maxLengthMm: 720.01, marginMm: 3, gapMm: 1, dpi: 300, portraitLocked: [], minFill: 75,
+      // Baski alti kodu: tasarimin alt kenarina barkod + siparis no + cerceve rengi seridi (cercevenin ic payinin altinda kalir).
+      // Cercevede gorunmedigi denenmeden acilmasin diye varsayilan kapali.
+      strip: { enabled: false, bottomMm: 1, leftMm: 8, heightMm: 3.2 } },
+    // Paketleme: kod okutulunca fisi sormadan yazdir; siyah disi cercevede renk onayi iste
+    pack: { autoPrint: true, colorConfirm: true, preview: false },
     // Iki yazici: buyuk ebatlar (50x70, 70x100) 44 inc rulolu buyuk yaziciya, kalan her sey kucuk yaziciya
     printers: { a: { name: 'Canon 2600S' }, b: { name: 'Canon 4600S', enabled: true, sizes: '50x70, 70x100', rollWidthMm: 1117.6, maxLengthMm: 1050 } },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
@@ -271,16 +278,18 @@ let sharedCache = null, sharedMtime = 0, sharedWarnAt = 0;
 function syncShared() {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return false;
-  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.arranged, (state.data.downloaded || []).length]);
+  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length]);
   try {
     const before = sig();
     const L = { downloaded: state.data.downloaded || [], printed: state.data.printed || {}, printedOff: state.data.printedOff || {},
-      labels: state.data.labelsPrinted || {}, labelsOff: state.data.labelsOff || {}, arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0 };
+      labels: state.data.labelsPrinted || {}, labelsOff: state.data.labelsOff || {}, packed: state.data.packed || {}, packedOff: state.data.packedOff || {},
+      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0 };
     const { S, L: out } = Shared.merge(Shared.read(root), L, { root, station: stationName(), roles: config.data.roles || {}, version: app.getVersion() });
     Shared.write(root, S);
     sharedMtime = Shared.mtime(root); sharedCache = S;
     Object.assign(state.data, { downloaded: out.downloaded.slice(-8000), printed: out.printed, printedOff: out.printedOff, printedBy: out.printedBy,
-      labelsPrinted: out.labels, labelsOff: out.labelsOff, labelsBy: out.labelsBy, arranged: out.arranged, arrangedAt: out.arrangedAt });
+      labelsPrinted: out.labels, labelsOff: out.labelsOff, labelsBy: out.labelsBy, packed: out.packed, packedOff: out.packedOff, packedBy: out.packedBy,
+      arranged: out.arranged, arrangedAt: out.arrangedAt });
     state.save();
     return before !== sig();
   } catch (e) {
@@ -300,6 +309,13 @@ function cardCfg() {
   const c = config.data.card || {};
   if (!c.enabled || !c.file || !fs.existsSync(c.file) || !(c.wMm > 0) || !(c.hMm > 0)) return null;
   return { w: +c.wMm, h: +c.hMm, file: c.file, max: +c.maxPerSheet || 0 };
+}
+// Baski alti kodu ayari (kapaliysa null). Olculer guvenli araliga cekilir.
+function stripCfg() {
+  const s = (config.data.print || {}).strip || {};
+  if (!s.enabled) return null;
+  const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+  return { bottomMm: num(s.bottomMm, 1, 0, 10), leftMm: num(s.leftMm, 8, 0, 60), heightMm: num(s.heightMm, 3.2, 2, 8) };
 }
 function packCfg() {
   const p = config.data.print;
@@ -350,6 +366,7 @@ function plan() {
     for (const s of res.sheets) sheets.push({
       printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
       items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
+        urun: x.item.urun || 0, copy: x.item.copy || 1, size: x.item.size || '', color: x.item.color || '',
         card: !!x.item.isCard, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
         sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
     });
@@ -381,12 +398,35 @@ async function buildSheetsInner(force) {
   });
   status.job = { kind: 'build', done: 0, total: jobSheets.reduce((a, s) => a + s.items.length, 0), label: 'Photoshop başlatılıyor…' };
   pushStatus();
+  // Baski alti kodu: her tasarim icin serit gorseli hazirlanir; Photoshop tasarimin alt kenarina yerlestirir
+  const strip = stripCfg();
+  const stripDir = strip ? fs.mkdtempSync(path.join(os.tmpdir(), 'tuhalf-kod-')) : null;
+  let stripCount = 0;
+  if (strip) {
+    const pieces = F.orderPieces(downloadDir());
+    const dpi = Number(config.data.print.dpi) || 300;
+    for (const s of jobSheets) for (const i of s.items) {
+      if (i.card || !i.order) continue;
+      try {
+        const pc = pieces.get(Number(i.order));
+        const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
+        const portraitW = i.rotated ? i.hMm : i.wMm;
+        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1) },
+          { dpi, heightMm: strip.heightMm, maxWidthPx: Math.floor(((portraitW - 2 * strip.leftMm) * dpi) / 25.4) });
+        if (!st) continue;
+        const file = path.join(stripDir, `kod-${++stripCount}.png`);
+        fs.writeFileSync(file, Kod.png(st.bitmap, dpi));
+        i.strip = { file, leftMm: strip.leftMm, bottomMm: strip.bottomMm };
+        i.kod = st.code;
+      } catch (e) { log('warn', `${i.name}: baskı altı kodu hazırlanamadı (${e.message})`); }
+    }
+  }
   try {
     const job = {
       dpi: config.data.print.dpi, keepOpen: true,
       sheets: jobSheets.map((s) => ({ title: s.title, out: s.out, widthMm: s.widthMm, lengthMm: s.lengthMm,
         items: s.items.map((i) => ({ src: i.file, name: i.name, xMm: i.xMm, yMm: i.yMm,
-          wMm: i.rotated ? i.hMm : i.wMm, hMm: i.rotated ? i.wMm : i.hMm, rotated: i.rotated, card: i.card })) })),
+          wMm: i.rotated ? i.hMm : i.wMm, hMm: i.rotated ? i.wMm : i.hMm, rotated: i.rotated, card: i.card, strip: i.strip || null })) })),
     };
     const res = await PS.runJob(config.data.photoshopPath, JSX('build.jsx'), job, (d, t, l) => {
       status.job = { ...status.job, done: d, total: t, label: l }; pushStatus();
@@ -399,7 +439,7 @@ async function buildSheetsInner(force) {
     for (const s of jobSheets) {
       const r = res.sheets.find((x) => x.title === s.title);
       fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, printer: s.printer, printerName: s.printerName, fill: s.fill, widthMm: s.widthMm, lengthMm: s.lengthMm,
-        created: Date.now(), items: s.items.map(({ file, ...rest }) => rest), errors: r ? r.errors : ['sonuc yok'] }, null, 2));
+        created: Date.now(), items: s.items.map(({ file, strip: _st, ...rest }) => rest), errors: r ? r.errors : ['sonuc yok'] }, null, 2));
       if (okTitles.has(s.title)) for (const it of s.items) {
         if (it.card) continue;
         arranged[it.fileName] = (arranged[it.fileName] || 0) + 1;
@@ -413,10 +453,11 @@ async function buildSheetsInner(force) {
     state.data.arranged = arranged; state.data.arrangedAt = Date.now(); state.save();
     syncShared();
     for (const s of res.sheets) if (!s.ok) log('error', `${s.title}: ${s.errors.join('; ')}`);
-    log('ok', `${okTitles.size} sayfa PSD olarak hazır, Photoshop'ta açık. Kontrol edip Print'e basın.`);
+    for (const s of res.sheets) for (const w of s.warnings || []) log('warn', `${s.title}: ${w}`);
+    log('ok', `${okTitles.size} sayfa PSD olarak hazır, Photoshop'ta açık. Kontrol edip Print'e basın.` + (stripCount ? ` ${stripCount} baskıya alt kod eklendi.` : ''));
     notify('Tuhalf Print', `${okTitles.size} baskı sayfası hazır`);
     return res;
-  } finally { status.job = null; pushStatus(); send('refresh'); }
+  } finally { status.job = null; pushStatus(); send('refresh'); if (stripDir) fs.rm(stripDir, { recursive: true, force: true }, () => {}); }
 }
 
 function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd$/i, '.json'), 'utf8')); } catch { return null; } }
@@ -575,7 +616,7 @@ ipcMain.handle('check-now', () => checkNow());
 ipcMain.handle('order-info', async (_e, no) => {
   no = Number(no);
   const root = downloadDir();
-  const out = { no, files: [], sheets: [], pay: (state.data.pay || {})[no] || null, hold: holdOf(no), order: null, cod: null, geliver: null, addrError: null, admin: '' };
+  const out = { no, files: [], sheets: [], pay: (state.data.pay || {})[no] || null, hold: holdOf(no), order: null, cod: null, geliver: null, addrError: null, admin: '', packed: packedOf(no) };
   try {
     if (root && fs.existsSync(root)) {
       const idx = F.sheetIndex(root, state.data.printed);
@@ -615,7 +656,8 @@ ipcMain.handle('day-summary', () => {
   const sheets = Object.values(state.data.printed || {}).filter((t) => t >= t0).length;
   const labels = Object.values(state.data.labelsPrinted || {}).filter((t) => t >= t0).length;
   const buys = (state.data.purchases || []).filter((x) => x.at >= t0);
-  return { files, sheets, labels, spent: buys.reduce((a, x) => a + (Number(x.total) || 0), 0), bought: buys.length };
+  const packedToday = Object.values(state.data.packed || {}).filter((t) => t >= t0).length;
+  return { files, sheets, labels, packed: packedToday, spent: buys.reduce((a, x) => a + (Number(x.total) || 0), 0), bought: buys.length };
 });
 ipcMain.handle('notify', (_e, t, b) => { if (!win || !win.isFocused()) notify(t, b); return true; });
 ipcMain.handle('stations', () => {
@@ -655,6 +697,8 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
   for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
   const list = Array.from(rows.values()).sort((a, b) => b.no - a.no);
+  for (const r of list) { const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; }
+  packListCache = null;
   return { rows: list, error, pii, fetchedAt: detailCache ? detailCache.at : null };
 });
 
@@ -735,7 +779,7 @@ async function phoneSnapshot() {
     const kapida = (o.gateways || []).concat(o.shipping || '').some((x) => /cash on delivery|\bcod\b|kap[ıi]da/i.test(x));
     const baski = holdReason(o) ? 'tutuldu' : !l ? 'dosyayok' : l.all ? 'basildi' : l.arranged ? 'dizildi' : 'bekliyor';
     const dosyalar = l ? l.files.slice(0, 8).map((f) => ({ olcu: f.olcu, renk: f.renk, adet: f.adet, path: f.path })) : [];
-    return { not: o.note || '', il: o.il || '', ilce: o.ilce || '', yontem: (o.gateways || []).join(', '), urunler: (o.items || []).slice(0, 10).map((x) => ({ ad: [x.title, x.variant].filter(Boolean).join(' / '), adet: x.qty })), dosyalar, no: o.no, ad: o.name, sehir: o.city, tarih: Date.parse(o.createdAt) || null, tutar: o.total, odeme: o.financial === 'PAID' ? 'Ödendi' : (o.gateways || []).join(', ') || o.financial, odendi: o.financial === 'PAID', kapida, urun: (o.items || []).reduce((a, x) => a + (Number(x.qty) || 1), 0), baski, iptal: !!o.cancelled };
+    return { not: o.note || '', il: o.il || '', ilce: o.ilce || '', yontem: (o.gateways || []).join(', '), urunler: (o.items || []).slice(0, 10).map((x) => ({ ad: [x.title, x.variant].filter(Boolean).join(' / '), adet: x.qty })), dosyalar, no: o.no, ad: o.name, sehir: o.city, tarih: Date.parse(o.createdAt) || null, tutar: o.total, odeme: o.financial === 'PAID' ? 'Ödendi' : (o.gateways || []).join(', ') || o.financial, odendi: o.financial === 'PAID', kapida, urun: (o.items || []).reduce((a, x) => a + (Number(x.qty) || 1), 0), baski, paket: (state.data.packed || {})[o.no] || null, iptal: !!o.cancelled };
   });
   out.olaylar = logs.slice(-12).reverse().map((e) => ({ t: e.t, seviye: e.level, mesaj: e.msg }));
   return out;
@@ -888,7 +932,7 @@ async function loadKargo(force) {
     out.codTest = c.value.test;
     for (const o of c.value.orders) {
       codNos.add(Number(o.no));
-      const row = { ...o, printedAt: printed['cod:' + o.no] || null, printedBy: (state.data.labelsBy || {})['cod:' + o.no] || '', admin: shopAdminOrder(o.id) };
+      const row = { ...o, printedAt: printed['cod:' + o.no] || null, printedBy: (state.data.labelsBy || {})['cod:' + o.no] || '', packedAt: (state.data.packed || {})[Number(o.no)] || null, admin: shopAdminOrder(o.id) };
       out.cod.push(row);
       if (o.sorun && !o.etiketli) out.errors.push({ source: 'cod', gid: o.id, tagged: !!o.kontrolEtiketi, no: o.no, name: o.ad, address: o.adres, city: [o.sehir, o.il].filter(Boolean).join(' / '), error: o.sorun, link: row.admin, at: o.tarih });
     }
@@ -899,7 +943,7 @@ async function loadKargo(force) {
       const p = s.no ? pay[s.no] : null;
       const cod = codNos.has(s.no) || (p && (p.gateways || []).concat(p.shipping || '').some((x) => /cash on delivery|\bcod\b|kap[ıi]da/i.test(x))) || /KAPIDA/i.test(s.service || '');
       if (cod) continue;
-      const row = { ...s, kind: K.geliverKind(s), printedAt: printed['geliver:' + s.id] || null, printedBy: (state.data.labelsBy || {})['geliver:' + s.id] || '', admin: shopAdminOrder(s.gid) };
+      const row = { ...s, kind: K.geliverKind(s), printedAt: printed['geliver:' + s.id] || null, printedBy: (state.data.labelsBy || {})['geliver:' + s.id] || '', packedAt: (s.no && (state.data.packed || {})[Number(s.no)]) || null, admin: shopAdminOrder(s.gid) };
       out.geliver.push(row);
       const err = K.geliverAddressError(s);
       if (err && row.kind !== 'done') out.errors.push({ source: 'geliver', id: s.id, gid: s.gid, no: s.no, name: s.name, address: s.address, city: [s.district, s.city].filter(Boolean).join(' / '), error: err, phone: s.phone || '', link: row.admin, geliver: true, at: s.createdAt, row: s });
@@ -1170,7 +1214,34 @@ ipcMain.handle('geliver-buy', async (_e, id) => {
     return { ok: true, id: s.id, pdfUrl: after && after.pdfUrl, total: o.total };
   } catch (e) { log('error', 'Geliver satın alma: ' + e.message); return { error: e.message }; }
 });
-ipcMain.handle('labels-job', () => labelJob);
+// Paketleme ekrani fisi onizleme penceresi acmadan yazdirir: ayni pencere gizli acilir, fisi kayitli etiket yazicisina
+// gonderip kapanir. Yazdirilamazsa pencere gorunur olur; personel yaziciyi secip elle yazdirir.
+const autoJobs = new Map();   // webContents.id -> { job, finish }
+function autoPrintJob(job, printer) {
+  // onceki denemeden acik kalmis "yazdirilamadi" penceresi varsa kapat (pencereler birikmesin)
+  if (labelWinAuto && !labelWinAuto.isDestroyed()) labelWinAuto.destroy();
+  return new Promise((resolve) => {
+    const w = new BrowserWindow({
+      show: false, width: 1000, height: 820, minWidth: 760, minHeight: 560, backgroundColor: '#16171b', title: 'Kargo fişi — yazdırılamadı', icon: ICON, autoHideMenuBar: true,
+      webPreferences: { preload: path.join(__dirname, '..', 'renderer', 'labels-preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
+    });
+    const id = w.webContents.id;
+    let done = false;
+    const finish = (r) => {
+      if (done) return; done = true; clearTimeout(tm); autoJobs.delete(id);
+      if (r && r.ok) { if (!w.isDestroyed()) w.destroy(); }
+      else if (!w.isDestroyed()) { labelWinAuto = w; w.show(); w.focus(); }
+      resolve(r || { error: 'Fiş yazdırılamadı' });
+    };
+    const tm = setTimeout(() => finish({ error: 'Fiş 45 saniyede yazdırılamadı. Açılan pencereden yazıcıyı seçip elle yazdırın.' }), 45000);
+    autoJobs.set(id, { job: { ...job, auto: true, autoPrinter: printer }, finish });
+    w.on('closed', () => { if (labelWinAuto === w) labelWinAuto = null; finish({ error: 'Fiş penceresi kapandı' }); });
+    w.loadFile(path.join(__dirname, '..', 'renderer', 'labels.html')).catch((e) => finish({ error: e.message }));
+  });
+}
+let labelWinAuto = null;
+ipcMain.handle('labels-job', (e) => { const a = autoJobs.get(e.sender.id); return a ? a.job : labelJob; });
+ipcMain.handle('labels-auto-done', (e, r) => { const a = autoJobs.get(e.sender.id); if (a) a.finish(r || {}); return true; });
 ipcMain.handle('labels-printers', async (e) => {
   let list = [];
   try { list = await e.sender.getPrintersAsync(); } catch { /* */ }
@@ -1206,6 +1277,312 @@ ipcMain.handle('label-mark', (_e, keys, on) => {
   return true;
 });
 ipcMain.handle('open-url', (_e, u) => { if (/^https:\/\//.test(String(u))) shell.openExternal(u); return true; });
+
+// ---------------- Paketleme ----------------
+// Paket kapanirken son kontrol. Baskidaki kod okutulur (ya da siparis numarasi yazilir); siparisin O ANKI hali
+// Shopify'dan sorulur. Iptal, sorunlu, odemesi gelmemis, degismis, zaten paketlenmis siparis burada durur.
+// Sorun yoksa kargo fisi yazdirilir ve siparis "Paketlendi" olur; kim neyi paketledi her bilgisayarda gorunur.
+// Paketleme masasinda kimse uzun sure beklemesin: yanit gecikirse eldeki bilgiyle devam edilir (uyari gosterilir)
+const withTimeout = (p, ms, msg) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error(msg || 'zaman aşımı')), ms); })]).finally(() => clearTimeout(t)); };
+const packedOf = (no) => { const at = (state.data.packed || {})[Number(no)]; return at ? { at, by: (state.data.packedBy || {})[Number(no)] || '' } : null; };
+function setPacked(no, on) {
+  syncShared();
+  const p = { ...(state.data.packed || {}) }, off = { ...(state.data.packedOff || {}) }, by = { ...(state.data.packedBy || {}) };
+  const now = Date.now();
+  if (on) { p[no] = now; by[no] = stationName(); delete off[no]; } else { delete p[no]; delete by[no]; off[no] = now; }
+  for (const k of Object.keys(p)) if (now - p[k] > 90 * 864e5) delete p[k];
+  const gone = { ...(state.data.packedGone || {}) };
+  delete gone[no]; for (const k of Object.keys(gone)) if (!p[k]) delete gone[k];
+  state.data.packed = p; state.data.packedOff = off; state.data.packedBy = by; state.data.packedGone = gone; state.save();
+  syncShared();
+}
+const SHIPPED = ['SHIPPED', 'DELIVERED', 'RETURNED', 'RETURN_SHIPPED'];
+// Siparisin kargosu: kapida odeme -> DHL (etiket sunucusu), digerleri -> Geliver'deki gonderi (o an sorulur)
+async function packCargo(no, order) {
+  const k = config.data.kargo || {};
+  const labels = state.data.labelsPrinted || {}, by = state.data.labelsBy || {};
+  if (!order) return { type: null };
+  const tags = order.tags || [];
+  if ((order.gateways || []).concat(order.shipping || '').some((x) => isCodText(x))) {
+    const key = 'cod:' + no;
+    const registered = tags.includes('dhl-etiket');
+    // Adres denetimi etiket sunucusunda yapilir; kargo listesi yakin zamanda cekildiyse sonucu oradan okunur
+    const row = kargoCache ? (kargoCache.data.cod || []).find((r) => Number(r.no) === no) : null;
+    const addrError = registered ? null : row && row.sorun ? row.sorun : tags.includes('adres-kontrol') ? 'Adres çelişkili ya da eksik' : null;
+    return { type: 'cod', id: order.gid, key, title: 'Kapıda ödeme · DHL', amount: order.outstanding != null && order.outstanding > 0 ? order.outstanding : order.total,
+      registered, labelAt: labels[key] || null, labelBy: by[key] || '', shipped: order.fulfillment === 'FULFILLED', addrError,
+      setup: !!(k.codUrl && k.codKey) };
+  }
+  if (!k.geliverToken) return { type: null };
+  let list;
+  try { list = await withTimeout(K.geliverForOrder(k.geliverToken, order.gid), 10000, 'Geliver 10 saniyede yanıt vermedi'); } catch (e) { return { type: null, error: e.message }; }
+  const live = list.filter((x) => !/^CANCEL/.test(x.status));
+  let s = live.find((x) => K.geliverKind(x) === 'ready') || live.find((x) => SHIPPED.includes(x.status)) || live.find((x) => K.geliverKind(x) === 'offer') || live[0];
+  if (!s) return { type: null };
+  const kind = K.geliverKind(s);
+  // Liste cevabinda teklifler eksik gelebilir: teklif bekleyen gonderinin HepsiJet teklifini tek basina oku
+  if (kind === 'offer' && !s.hepsijet) { try { const d = await K.geliverShipment(k.geliverToken, s.id); if (d && d.id) s = { ...s, ...d }; } catch { /* */ } }
+  const key = 'geliver:' + s.id;
+  const firm = /hepsi/i.test(s.provider || '') || (!s.provider && s.hepsijet) ? 'HepsiJet' : (s.provider || 'Geliver');
+  return { type: 'geliver', id: s.id, key, title: 'Standart kargo · ' + firm, kind, status: s.status, statusText: s.statusText, provider: firm,
+    price: s.hepsijet ? s.hepsijet.total : s.price, hasOffer: !!s.hepsijet, paid: order.financial === 'PAID',
+    labelAt: labels[key] || null, labelBy: by[key] || '', shipped: SHIPPED.includes(s.status),
+    addrError: kind === 'done' ? null : K.geliverAddressError(s), tracking: s.tracking || '' };
+}
+// Musterinin gordugu onizleme (Teeinblue) kucuk resim olarak: baski dosyasi bu bilgisayarda yoksa parcayi tanimak icin
+async function previewThumb(url) {
+  try {
+    if (!/^https:\/\/[^/]*teeinblue\.com\//i.test(String(url || ''))) return null;
+    const dir = path.join(app.getPath('userData'), 'thumbs');
+    const out = path.join(dir, 'onizleme-' + crypto.createHash('md5').update(url).digest('hex') + '.jpg');
+    if (fs.existsSync(out)) return out;
+    const r = await fetch(url, { signal: AbortSignal.timeout(6000) });
+    if (!r.ok) return null;
+    const img = nativeImage.createFromBuffer(Buffer.from(await r.arrayBuffer()));
+    if (img.isEmpty()) return null;
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(out, (img.getSize().width > 520 ? img.resize({ width: 480, quality: 'good' }) : img).toJPEG(84));
+    return out;
+  } catch { return null; }
+}
+// Siparisin indirilen dosyalari (basildi mi, hangi sayfada)
+function packFiles(no) {
+  const files = [];
+  try {
+    const root = downloadDir();
+    if (!root || !fs.existsSync(root)) return files;
+    const idx = F.sheetIndex(root, state.data.printed);
+    for (const g of F.listOrders(root, 45)) for (const f of g.files) {
+      if (!f.info || f.info.order !== no) continue;
+      const sh = idx.get(f.name) || [];
+      files.push({ name: f.name, path: f.path, mtime: f.mtime, size: f.info.size, color: f.info.color, qty: f.info.qty || 1, urun: f.info.urun || 0, status: f.status,
+        printed: f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt), sheets: sh.map((x) => x.sheet) });
+    }
+  } catch { /* klasor okunamadi: Shopify bilgisiyle devam edilir */ }
+  return files;
+}
+// "Safranbolu / Karabük" + "Karabük" -> il iki kez yazilmasin
+const cityText = (ilce, il) => (!ilce ? il || '' : !il || String(ilce).toLocaleLowerCase('tr').includes(String(il).toLocaleLowerCase('tr')) ? ilce : `${ilce} / ${il}`);
+let lastPackInfo = null;   // az once sorulan siparis: kod okutulup fis hemen yazdirilirken ikinci kez sorulmaz
+async function packInfo(no, scan) {
+  no = Number(no);
+  const c = config.data;
+  // 1) Siparisin o anki hali + sorunlu listesi (telefondan az once isaretlenmis olabilir: her seferinde sunucudan)
+  let order = null, shopError = null;
+  const sor = withTimeout(syncSorunlu(true), 6000).catch(() => {});
+  if (c.shop && c.clientId && c.clientSecret) { try { order = await withTimeout(fetchOrderForPack(c, no), 12000, 'Shopify 12 saniyede yanıt vermedi'); } catch (e) { shopError = String(e.message || e).slice(0, 120); } }
+  else shopError = 'Shopify bağlı değil';
+  await sor;
+  if (order) {
+    updatePay([{ no, cancelled: order.cancelled, financial: order.financial, gateways: order.gateways, shipping: order.shipping }]);
+    briefs.set(no, { at: Date.now(), o: { gid: order.gid, no, name: order.name, city: order.city, il: order.il, ilce: order.ilce, createdAt: order.createdAt, cancelled: order.cancelled,
+      financial: order.financial, fulfillment: order.fulfillment, gateways: order.gateways, shipping: order.shipping, note: order.note } });
+  }
+  // 2) Parcalar: Shopify'daki guncel urunler; ulasilamazsa indirilen dosyalar
+  const files = packFiles(no);
+  let pieces, missing = false, others = [];
+  if (order) ({ pieces, missing, others } = Paket.piecesFromOrder(no, order.lineItems, c.colorWords));
+  else pieces = Paket.piecesFromFiles(files);
+  const stem = (n) => n.replace(/\.[^.]+$/, '').replace(/-Kopya\d+$/, '');
+  const newest = (l) => l.sort((a, b) => b.mtime - a.mtime)[0] || null;
+  const previews = [];
+  if (order) for (const li of order.lineItems) { const a = (li.customAttributes || []).find((x) => x.key === '_customization_image' && x.value); if (a && (li.currentQuantity == null ? li.quantity : li.currentQuantity) > 0) previews.push(a.value); }
+  const perItem = new Map();   // urun sirasi -> onizleme adresi
+  [...new Set(pieces.map((p) => p.urun))].forEach((u, i) => perItem.set(u, previews[i] || null));
+  await Promise.all(pieces.map(async (p) => {
+    const f = newest(files.filter((x) => stem(x.name) === p.name)) || newest(files.filter((x) => x.urun === p.urun));
+    p.fileName = f ? f.name : ''; p.printed = !!(f && f.printed && stem(f.name) === p.name); p.sheet = (f && f.sheets[0]) || '';
+    p.thumb = (f && (await thumb(f.path, 480))) || (await previewThumb(perItem.get(p.urun)));
+  }));
+  // 3) Kargo ve karar
+  const cargo = await packCargo(no, order);
+  const packed = packedOf(no);
+  const v = Paket.verdict({ no, order, shopError, pieces, missing, localCount: files.length, scan, sorunlu: sorunluOf(no), packed, cargo });
+  const cod = cargo.type === 'cod';
+  return lastPackInfo = {
+    ok: true, no, at: Date.now(), scanned: !!(scan && scan.scanned), scanKey: v.scan ? v.scan.key : null,
+    order: order ? { name: order.name, city: cityText(order.ilce, order.il) || order.city, createdAt: order.createdAt,
+      total: order.total, financial: order.financial, fulfillment: order.fulfillment, paid: order.financial === 'PAID', cod, shipping: order.shipping, gateways: order.gateways, edited: order.edited } : null,
+    note: order ? order.note : '', pieces, others, cargo, packed, verdict: v, action: Paket.actionOf(v, cargo),
+    admin: order ? shopAdminOrder(order.gid) : null, shopError,
+  };
+}
+async function packScan(text) {
+  const code = Kod.parseCode(text);
+  if (!code) return { error: 'Bu kod tanınmadı. Baskının altındaki kodu yeniden okutun ya da sipariş numarasını yazıp Enter\'a basın. Kargo firmasının takip barkodu burada kullanılmaz.' };
+  if (code.color) return { color: code.color, frame: Paket.frameOf(code.color) };
+  return packInfo(code.no, code);
+}
+// Fisi hazirlar ve yazdirir. { ok } | { preview: true } (onizleme penceresi acildi) | { error }
+async function packLabel(no, info) {
+  const k = config.data.kargo || {};
+  const c = info.cargo || {};
+  const title = `#${no} ${(info.order && info.order.name) || ''}`.trim();
+  let job;
+  if (c.type === 'cod') {
+    if (!k.codUrl || !k.codKey) return { error: 'Kapıda ödeme etiket sunucusu ayarlanmamış (Tercihler › Kargo fişleri).' };
+    const r = await K.codLabels(k, [c.id]);
+    kargoCache = null;
+    if (!r.html || !(r.etiketler || []).length) return { error: ((r.hatalar || [])[0] || [])[1] || 'Kapıda ödeme fişi hazırlanamadı.' };
+    job = { kind: 'cod', title: `Kapıda ödeme (DHL) · #${no}`, items: [{ keys: ['cod:' + no], title, html: r.html, count: 1 }], errors: [], note: r.deneme ? 'DENEME modu: fiş “ÖRNEK” yazılı, DHL\'e kaydedilmedi.' : '' };
+  } else if (c.type === 'geliver') {
+    const s = await K.geliverShipment(k.geliverToken, c.id);
+    // retry: kargo az once satin alindiysa etiketin olusmasi birkac saniye surebilir (cagiran yeniden dener)
+    if (!s.pdfUrl) return { error: 'Geliver bu gönderi için etiket vermedi (kargo satın alınmamış olabilir)', retry: true };
+    job = { kind: 'geliver', title: `Geliver · #${no}`, items: [{ key: 'geliver:' + c.id, title, pdf: await fetchPdf(s.pdfUrl) }], errors: [] };
+  } else return { error: 'Bu sipariş için kargo kaydı yok.' };
+  // Etiket yazicisi secilmediyse fis baska yaziciya gitmesin: onizleme penceresi acilir, yazici bir kez secilir
+  if (!k.printer || (config.data.pack || {}).preview) { openLabelWindow(job); return { preview: true }; }
+  return autoPrintJob(job, k.printer);
+}
+let packBusy = false;
+async function packDone(no, opts = {}) {
+  no = Number(no);
+  if (packBusy) return { error: 'Önceki paket işlemi sürüyor.' };
+  packBusy = true;
+  try {
+    // Ekran acik kalmis olabilir: fis basilmadan hemen once siparis yeniden sorulur (az once sorulduysa o yanit kullanilir)
+    const fresh = lastPackInfo && lastPackInfo.no === no && Date.now() - lastPackInfo.at < 5000 && !lastPackInfo.shopError ? lastPackInfo : null;
+    const info = fresh || await packInfo(no, null);
+    const stops = info.verdict.stops.filter((x) => !(opts.reprint && x.code === 'paketlendi'));
+    if (stops.length) return { error: `${stops[0].title}. ${stops[0].text}`, info };
+    const c = info.cargo || {};
+    let label = c.labelAt ? 'already' : 'none';
+    if (!opts.noLabel && c.type && (opts.reprint || !c.labelAt)) {
+      const r = await packLabel(no, info);
+      if (r.preview) return { preview: true, info };
+      if (!r.ok) return { error: r.error || 'Fiş yazdırılamadı', stage: 'label', retry: !!r.retry, info };
+      label = 'printed';
+    }
+    if (!info.packed) {
+      setPacked(no, true);
+      log('ok', `#${no} paketlendi` + (label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
+    } else log('ok', `#${no} kargo fişi yeniden yazdırıldı.`);
+    packListCache = null;
+    send('refresh'); send('kargo-updated');
+    return { ok: true, label, packed: packedOf(no) };
+  } catch (e) { log('error', `#${no} paketlenemedi: ${e.message}`); return { error: e.message }; }
+  finally { packBusy = false; lastPackInfo = null; }
+}
+ipcMain.handle('pack-scan', async (_e, text) => { try { return await packScan(text); } catch (e) { log('error', 'Paketleme: ' + e.message); return { error: e.message }; } });
+ipcMain.handle('pack-done', (_e, no, opts) => packDone(no, opts || {}));
+ipcMain.handle('pack-undo', (_e, no) => {
+  no = Number(no);
+  if (!packedOf(no)) return { ok: true };
+  setPacked(no, false); packListCache = null;
+  log('ok', `#${no} “paketlendi” işareti kaldırıldı.`);
+  send('refresh');
+  return { ok: true };
+});
+
+// Paketleme listeleri: basilmis ama paketlenmemis (masada bekleyen baskilar), paketlenmis ama kargoya verilmemis (raf), bugun paketlenenler.
+// "Paketlenecek" listesi yalnizca bu ozellik kurulduktan sonra basilanlari sayar; onceki baskilar listeyi doldurmasin.
+let packListCache = null;
+// Listedeki siparislerin guncel durumu yalnizca o siparisler icin sorulur (son 14 gunun tum siparisleri degil).
+// Kargoya verilen ya da iptal edilen siparis bir daha sorulmaz.
+const briefs = new Map();   // no -> { at, o | null (Shopify'da yok) }
+let briefsBusy = null;
+const briefFinal = (o) => !!o && (o.cancelled || o.fulfillment === 'FULFILLED');
+async function ensureBriefs(nos, force) {
+  const c = config.data;
+  if (!c.shop || !c.clientId || !c.clientSecret) return;
+  if (briefsBusy) { try { await briefsBusy; } catch { /* */ } }
+  const now = Date.now();
+  const need = nos.filter((n) => { const b = briefs.get(n); return !b || (!briefFinal(b.o) && now - b.at > (force ? 5000 : 120000)); });
+  if (!need.length) return;
+  briefsBusy = (async () => {
+    const rows = await fetchOrderBriefs(c, need);
+    const t = Date.now(), seen = new Set();
+    for (const o of rows) { briefs.set(o.no, { at: t, o }); seen.add(o.no); }
+    for (const n of need) if (!seen.has(n)) briefs.set(n, { at: t, o: null });
+    if (briefs.size > 4000) for (const k of [...briefs.keys()].slice(0, 1500)) briefs.delete(k);
+  })();
+  try { await briefsBusy; } catch { /* cevrimdisi: eldeki bilgiyle devam */ } finally { briefsBusy = null; }
+}
+async function packList(force) {
+  if (!force && packListCache && Date.now() - packListCache.at < 8000) return packListCache.data;
+  if (!state.data.packSince) { state.data.packSince = Date.now(); state.save(); }
+  const since = state.data.packSince;
+  const d0 = new Date(); d0.setHours(0, 0, 0, 0); const t0 = d0.getTime();
+  const packed = state.data.packed || {}, by = state.data.packedBy || {};
+  const root = downloadDir();
+  const local = new Map();
+  try {
+    if (root && fs.existsSync(root)) {
+      const idx = F.sheetIndex(root, state.data.printed);
+      for (const g of F.listOrders(root, 14)) for (const f of g.files) {
+        const no = f.info && f.info.order; if (!no) continue;
+        const sh = idx.get(f.name) || [];
+        const printed = f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt);
+        const cur = local.get(no) || { all: true, at: 0, files: [] };
+        cur.all = cur.all && printed; if (printed) cur.at = Math.max(cur.at, ...sh.map((x) => x.printedAt));
+        cur.files.push({ size: f.info.size || '', color: f.info.color || '', qty: f.info.qty || 1, frame: Paket.frameOf(f.info.color) });
+        local.set(no, cur);
+      }
+    }
+  } catch { /* */ }
+  // Sorulacak siparisler: paketlenmeyi bekleyenler + paketlenip henuz kargoya verilmemis gorunenler
+  const gone = { ...(state.data.packedGone || {}) };   // no -> kargoya verildigi / iptal edildigi anlasilan paketler (bir daha sorulmaz)
+  const cand = new Set();
+  for (const [no, l] of local) if (l.all && l.at && l.at >= since && !packed[no]) cand.add(no);
+  for (const k of Object.keys(packed)) if (!gone[k]) cand.add(Number(k));
+  await ensureBriefs([...cand], force);
+  const big = new Map(((detailCache && detailCache.data.orders) || (statsCache && statsCache.data.orders) || []).map((o) => [o.no, o]));
+  const orderOf = (no) => { const b = briefs.get(no); return (b && b.o) || big.get(no) || null; };
+  let goneChanged = false;
+  for (const k of Object.keys(packed)) if (!gone[k] && briefFinal(orderOf(Number(k)))) { gone[k] = Date.now(); goneChanged = true; }
+  if (goneChanged) { state.data.packedGone = gone; state.save(); }
+  const row = (no, extra) => {
+    const o = orderOf(no) || {};
+    const items = (big.get(no) || {}).items || [];
+    const cod = (o.gateways || []).concat(o.shipping || '').some((x) => isCodText(x));
+    const l = local.get(no);
+    return { no, name: o.name || '', city: o.city || '', cod, known: !!o.no, cancelled: !!o.cancelled, note: !!o.note, sorunlu: !!sorunluOf(no),
+      qty: items.reduce((a, x) => a + (Number(x.qty) || 1), 0) || (l ? l.files.reduce((a, f) => a + f.qty, 0) : 0),
+      frames: l ? l.files.map((f) => ({ size: f.size, label: f.frame.label, cls: f.frame.cls, black: f.frame.black, qty: f.qty })) : [], ...extra };
+  };
+  const waiting = [], shelf = [], today = [];
+  for (const [no, l] of local) {
+    if (!l.all || !l.at || l.at < since || packed[no]) continue;
+    if (briefFinal(orderOf(no))) continue;
+    waiting.push(row(no, { at: l.at, hold: holdOf(no) || '' }));
+  }
+  for (const [k, at] of Object.entries(packed)) {
+    const no = Number(k);
+    if (at >= t0) today.push(row(no, { at, by: by[k] || '', shipped: !!gone[k] && !(orderOf(no) || {}).cancelled }));
+    // Shopify'da olmayan siparis (baska kanal) icin "kargoya verildi" bilgisi gelmez: 3 gun sonra raftan duser
+    const unknown = briefs.has(no) && !orderOf(no);
+    if (!gone[k] && !(unknown && Date.now() - at > 3 * 864e5)) shelf.push(row(no, { at, by: by[k] || '', old: at < t0 }));
+  }
+  waiting.sort((a, b) => a.at - b.at || a.no - b.no); shelf.sort((a, b) => a.at - b.at || a.no - b.no); today.sort((a, b) => b.at - a.at || b.no - a.no);
+  const data = { waiting, shelf, today, since, counts: { waiting: waiting.length, shelf: shelf.length, shelfOld: shelf.filter((x) => x.old).length, today: today.length,
+    shelfCod: shelf.filter((x) => x.cod).length, shelfStd: shelf.filter((x) => !x.cod).length } };
+  packListCache = { at: Date.now(), data };
+  return data;
+}
+ipcMain.handle('pack-list', async (_e, force) => { try { return await packList(!!force); } catch (e) { return { error: e.message, waiting: [], shelf: [], today: [], counts: {} }; } });
+
+// Renk kartlari: siyah disindaki cercevelerin rafina yapistirilir. Paketleme ekrani o renkte cerceve isteyince
+// karttaki barkod okutulur; yanlis raftan cerceve alinirsa fis cikmaz.
+ipcMain.handle('pack-cards', async () => {
+  try {
+    const seen = new Set(['BEYAZ', 'NATUREL']);
+    try { for (const g of F.listOrders(downloadDir(), 30)) for (const f of g.files) { const key = Kod.colorKey(f.info && f.info.color); if (key && Kod.colorCode(key) && key !== 'SIYAH' && key !== 'CERCEVESIZ') seen.add(key); } } catch { /* */ }
+    const cards = [...seen].map((key) => ({ key, label: Paket.frameOf(key).label || key, code: Kod.colorCode(key) })).filter((x) => x.code);
+    const esc = (t) => String(t).replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const html = `<!doctype html><html><head><meta charset="utf-8"><style>
+@page{size:100mm 100mm;margin:0}*{box-sizing:border-box;margin:0}html,body{background:#fff;color:#000;font-family:Arial,Helvetica,sans-serif}
+section{width:100mm;height:100mm;padding:5mm;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center;page-break-after:always;break-after:page}
+section:last-child{page-break-after:auto;break-after:auto}
+small{font-size:3.4mm;letter-spacing:.3mm}h1{font-size:15mm;line-height:1;letter-spacing:.5mm;border:1mm solid #000;padding:3mm 4mm;width:100%}
+.b{display:flex;flex-direction:column;align-items:center;gap:1.2mm}.b span{font-size:3.6mm;letter-spacing:.8mm}p{font-size:3mm;line-height:1.35}
+</style></head><body>${cards.map((x) => `<section><small>TUHALF · ÇERÇEVE RENGİ</small><h1>${esc(x.label.toLocaleUpperCase('tr'))}</h1>
+<div class="b">${Kod.barsSvg(x.code, { moduleMm: 0.7, heightMm: 22 })}<span>${x.code}</span></div>
+<p>Bu kartı ${esc(x.label)} çerçevelerin durduğu rafa yapıştırın.<br>Paketleme ekranı renk onayı isteyince barkodu okutun.</p></section>`).join('')}</body></html>`;
+    openLabelWindow({ kind: 'cards', title: `Renk kartları · ${cards.length} adet`, items: [{ keys: [], title: cards.map((x) => x.label).join(', '), html, count: cards.length }], errors: [], note: 'Kargo firmasına hiçbir şey gönderilmez; kartlar etiket yazıcısından çıkar.' });
+    return { ok: true, count: cards.length };
+  } catch (e) { return { error: e.message }; }
+});
 
 // Ayarlari disa/ice aktar (ofisteki diger bilgisayarlar icin; gizli anahtarlar dahil)
 ipcMain.handle('settings-export', async () => {

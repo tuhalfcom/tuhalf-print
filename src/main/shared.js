@@ -32,9 +32,9 @@ function write(root, data) {
 }
 
 // Saf birlestirme (test edilebilir). L: bu bilgisayarin yerel durumu. S: ortak dosya.
-// L = { downloaded:[id], printed:{abs:at}, printedOff:{abs:at}, labels:{key:at}, arranged:{name:n}, arrangedAt }
+// L = { downloaded:[id], printed:{abs:at}, printedOff:{abs:at}, labels:{key:at}, packed:{no:at}, packedOff:{no:at}, arranged:{name:n}, arrangedAt }
 function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
-  const S = { v: 1, downloaded: {}, printed: {}, labels: {}, arranged: null, stations: {}, ...JSON.parse(JSON.stringify(S0 || {})) };
+  const S = { v: 1, downloaded: {}, printed: {}, labels: {}, packed: {}, arranged: null, stations: {}, ...JSON.parse(JSON.stringify(S0 || {})) };
   // indirilen siparisler: birlesim
   for (const id of L.downloaded || []) if (!S.downloaded[id]) S.downloaded[id] = now;
   for (const [id, at] of Object.entries(S.downloaded)) if (now - at > 150 * DAY) delete S.downloaded[id];
@@ -52,6 +52,11 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   for (const [k, at] of Object.entries(L.labels || {})) putL(k, true, Number(at) || now);
   for (const [k, at] of Object.entries(L.labelsOff || {})) putL(k, false, Number(at) || now);
   for (const [k, e] of Object.entries(S.labels)) if (now - e.at > 90 * DAY) delete S.labels[k];
+  // paketlenen siparisler (siparis no -> zaman): hangi bilgisayarda paketlendiyse digerleri de gorur
+  const putP = (k, on, at) => { const cur = S.packed[k]; if (!cur || cur.at < at) S.packed[k] = { on, at, by: station }; };
+  for (const [k, at] of Object.entries(L.packed || {})) putP(k, true, Number(at) || now);
+  for (const [k, at] of Object.entries(L.packedOff || {})) putP(k, false, Number(at) || now);
+  for (const [k, e] of Object.entries(S.packed)) if (now - e.at > 90 * DAY) delete S.packed[k];
   // dizilen dosyalar: en son hazirlayan bilgisayarin listesi gecerli
   if (L.arrangedAt && (!S.arranged || S.arranged.at < L.arrangedAt)) S.arranged = { map: L.arranged || {}, at: L.arrangedAt, by: station };
   S.stations[station] = { seen: now, roles: roles || {}, version: version || '' };
@@ -62,6 +67,7 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
     downloaded: Object.keys(S.downloaded),
     printed: {}, printedOff: {}, printedBy: {},
     labels: {}, labelsOff: {}, labelsBy: {},
+    packed: {}, packedOff: {}, packedBy: {},
     arranged: S.arranged ? S.arranged.map : (L.arranged || {}),
     arrangedAt: S.arranged ? S.arranged.at : (L.arrangedAt || 0),
   };
@@ -70,6 +76,7 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
     if (e.on) { out.printed[abs] = e.at; out.printedBy[abs] = e.by; } else if (now - e.at < 30 * DAY) out.printedOff[abs] = e.at;
   }
   for (const [k, e] of Object.entries(S.labels)) { if (e.on === false) { if (now - e.at < 30 * DAY) out.labelsOff[k] = e.at; } else { out.labels[k] = e.at; out.labelsBy[k] = e.by; } }
+  for (const [k, e] of Object.entries(S.packed)) { if (e.on === false) { if (now - e.at < 30 * DAY) out.packedOff[k] = e.at; } else { out.packed[k] = e.at; out.packedBy[k] = e.by; } }
   return { S, L: out };
 }
 

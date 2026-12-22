@@ -99,6 +99,14 @@ async function geliverShipment(token, id, fetchFn = fetch) {
   const j = await getJson(`${GELIVER_API}/shipments/${encodeURIComponent(id)}`, { Authorization: 'Bearer ' + token }, fetchFn);
   return mapShipment(j.data || {});
 }
+// Tek bir Shopify siparisinin gonderileri (paketleme: liste cekmeden, o anki durum).
+// Geliver'de "orderNumber" = Shopify siparis kimligi. Filtre yok sayilirsa baska siparislere bakilmasin diye yeniden suzulur.
+async function geliverForOrder(token, shopifyOrderId, fetchFn = fetch) {
+  const id = String(shopifyOrderId || '').replace(/\D/g, '');
+  if (!token || !id) return [];
+  const j = await getJson(`${GELIVER_API}/shipments?orderNumber=${encodeURIComponent(id)}&limit=10&page=1`, { Authorization: 'Bearer ' + token }, fetchFn);
+  return (j.data || []).filter((s) => String((s.order || {}).orderNumber) === id).map(mapShipment);
+}
 // Teklifi kabul et = etiketi satin al (bakiyeden duser)
 async function geliverBuy(token, offerID, fetchFn = fetch) {
   const r = await fetchFn(`${GELIVER_API}/transactions`, {
@@ -314,4 +322,4 @@ async function updateGeliverAddress(token, shipmentId, address, fetchFn = fetch)
   throw new Error('Geliver adresi güncellemedi (' + errs.join(' · ') + '). Adresi Geliver panelinde gönderinin içinden düzeltebilirsiniz.');
 }
 
-module.exports = { geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };
+module.exports = { geliverForOrder, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };

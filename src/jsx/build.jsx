@@ -15,7 +15,7 @@
     var white = new SolidColor(); white.rgb.red = 255; white.rgb.green = 255; white.rgb.blue = 255;
     app.backgroundColor = white;
 
-    function prepareSource(it) {
+    function prepareSource(it, warns) {
         var doc = open(File(it.src));
         if (doc.mode !== DocumentMode.RGB) doc.changeMode(ChangeMode.RGB);
         if (doc.bitsPerChannel !== BitsPerChannelType.EIGHT) doc.bitsPerChannel = BitsPerChannelType.EIGHT;
@@ -27,14 +27,39 @@
         var method = ResampleMethod.PRESERVEDETAILS || ResampleMethod.BICUBIC;
         doc.resizeImage(UnitValue(nw, 'px'), UnitValue(nh, 'px'), DPI, method);
         if (nw !== tw || nh !== th) doc.resizeCanvas(UnitValue(tw, 'px'), UnitValue(th, 'px'), AnchorPosition.MIDDLECENTER);
+        if (it.strip) addStrip(doc, it, th, warns);       // dondurmeden once: serit tasarimin kendi alt kenarinda kalir
         if (it.rotated) doc.rotateCanvas(90);
         return doc;
     }
 
+    // Baski alti kodu: tasarimin alt kenarina (cercevenin ic payinin altinda kalacak yere) barkod + siparis no seridi.
+    // Serit eklenemezse tasarim seritsiz dizilir; sayfa hazirlama bu yuzden durmaz.
+    function addStrip(doc, it, th, warns) {
+        var sd = null, lay = null;
+        try {
+            sd = open(File(it.strip.file));
+            if (sd.mode !== DocumentMode.RGB) sd.changeMode(ChangeMode.RGB);
+            var stripH = sd.height.as('px');
+            sd.selection.selectAll(); sd.selection.copy();
+            sd.close(SaveOptions.DONOTSAVECHANGES); sd = null;
+            app.activeDocument = doc;
+            lay = doc.paste();
+            var sb = lay.bounds;
+            lay.translate(UnitValue(px(it.strip.leftMm) - sb[0].as('px'), 'px'), UnitValue(th - px(it.strip.bottomMm) - stripH - sb[1].as('px'), 'px'));
+            doc.flatten();
+        } catch (eS) {
+            if (warns) warns.push(it.name + ': kod eklenemedi (' + eS.message + ')');
+            try { if (sd) sd.close(SaveOptions.DONOTSAVECHANGES); } catch (eS2) {}
+            try { app.activeDocument = doc; } catch (eS3) {}
+            try { if (lay) lay.remove(); } catch (eS4) {}     // yanlis yere yapisan serit tasarimin ustunde kalmasin
+            try { doc.flatten(); } catch (eS5) {}
+        }
+    }
+
     // Ayni kaynak (or. tesekkur karti) tekrar tekrar acilmasin: hazirlanmis kopyayi sakla
     var cache = {};
-    function sourceFor(it) {
-        if (!it.card) return { doc: prepareSource(it), keep: false };
+    function sourceFor(it, warns) {
+        if (!it.card) return { doc: prepareSource(it, warns), keep: false };
         var key = it.src + '|' + it.wMm + '|' + it.hMm + '|' + (it.rotated ? 1 : 0);
         if (!cache[key]) cache[key] = prepareSource(it);
         return { doc: cache[key], keep: true };
@@ -45,14 +70,14 @@
 
     try {
         for (var s = 0; s < job.sheets.length; s++) {
-            var sh = job.sheets[s], errs = [];
+            var sh = job.sheets[s], errs = [], warns = [];
             var sheet = app.documents.add(UnitValue(px(sh.widthMm), 'px'), UnitValue(px(sh.lengthMm), 'px'), DPI, sh.title,
                 NewDocumentMode.RGB, DocumentFill.WHITE);
             for (var k = 0; k < sh.items.length; k++) {
                 var it = sh.items[k];
                 writeText(job.progressPath, doneCount + '|' + total + '|' + sh.title + ': ' + it.name);
                 try {
-                    var so = sourceFor(it), src = so.doc;
+                    var so = sourceFor(it, warns), src = so.doc;
                     app.activeDocument = src;
                     src.selection.selectAll(); src.selection.copy();
                     if (!so.keep) src.close(SaveOptions.DONOTSAVECHANGES);
@@ -73,7 +98,8 @@
             // Sayfa Photoshop'ta acik kalir: operator kontrol eder, baskiyi uygulamadaki Print ile verir
             if (!job.keepOpen) sheet.close(SaveOptions.DONOTSAVECHANGES);
             results.push('{"title":' + q(sh.title) + ',"ok":' + (errs.length ? 'false' : 'true') + ',"errors":[' +
-                (function () { var o = []; for (var z = 0; z < errs.length; z++) o.push(q(errs[z])); return o.join(','); })() + ']}');
+                (function () { var o = []; for (var z = 0; z < errs.length; z++) o.push(q(errs[z])); return o.join(','); })() + '],"warnings":[' +
+                (function () { var o = []; for (var z = 0; z < warns.length; z++) o.push(q(warns[z])); return o.join(','); })() + ']}');
         }
     } catch (e) {
         fatal = e.message;
