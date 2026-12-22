@@ -234,6 +234,7 @@ async function loadSheets() {
     : `<div class="empty-state"><span class="es-ic">✓</span><b>Basılacak sayfa yok</b><span>${PLAN && PLAN.sheets.length ? `Baskı sırasında ${PLAN.sheets.length} sayfa hazırlanmayı bekliyor.` : 'Yeni siparişler gelince Baskı sırasında dizilir.'}</span>${PLAN && PLAN.sheets.length ? '<button class="btn primary" data-view="plan">Baskı sırasını aç</button>' : ''}</div>`);
 }
 let SHEET_TAB = 'todo';
+var KGO_HOLD = false;   // ana ekrandan belirli bir sekmeyle gelinince Kargo fişleri 'Tüm siparişler'e dönmesin
 // Sayfadaki siparisler: tasarim basilinca fisi hemen pesine basmak icin her siparisin fis dugmesi
 function sheetOrders(m) {
   if (!m) return '';
@@ -356,10 +357,11 @@ function openDrawer(open) {
 
 // ---------- Olaylar ----------
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-open],[data-print],[data-show],[data-pick],[data-mark],[data-ps],[data-view],[data-goto],[data-scroll],[data-url],[data-kprint],[data-kunmark],[data-import],[data-prefs],[data-gsync],[data-codok],[data-gbuy],[data-glogin],[data-kgo],.order,.ord-file');
+  const t = ev.target.closest('[data-open],[data-print],[data-show],[data-pick],[data-mark],[data-ps],[data-view],[data-goto],[data-scroll],[data-url],[data-kprint],[data-kunmark],[data-import],[data-prefs],[data-gsync],[data-codok],[data-gbuy],[data-glogin],[data-kgo],[data-copy],.order,.ord-file');
   if (!t) return;
   if (t.dataset.import) return doImport();
-  if (t.dataset.kgo) { KFILTER = t.dataset.kgo; KPAGE = 1; }
+  if (t.dataset.kgo) { KFILTER = t.dataset.kgo === 'offer' ? 'geliver' : t.dataset.kgo; KPAGE = 1; KGO_HOLD = true; }
+  if (t.dataset.copy) { try { await navigator.clipboard.writeText(t.dataset.copy); toast(`#${t.dataset.copy} kopyalandı · DHL sayfasında “Sipariş Numarası ile Sorgulama”ya yapıştırın`); } catch { /* */ } }
   if (t.dataset.codok) {
     t.disabled = true; t.textContent = 'Denetleniyor…';
     const r = await window.api.codAddrOk(t.dataset.codok);
@@ -393,7 +395,7 @@ document.addEventListener('click', async (ev) => {
       const row = KG && (KG.geliver || []).find((x) => x.id === id);
       if (row && row.pdfUrl) { const o = await window.api.labelsOpen('geliver', [id]); if (o && o.error) toast(o.error, true); return; }
     }
-    toast('Etiket birazdan hazır olur; “Yazdırılacaklar”dan yazdırın.');
+    toast('Etiket birazdan hazır olur; Kargo fişleri listesinden yazdırın.');
     return;
   }
   if (t.id === 'btnKargoTest' || t.closest('#btnKargoTest')) { const r = await window.api.labelsOpen('test'); if (r && r.error) toast(r.error, true); return; }
@@ -445,6 +447,7 @@ function setView(v) {
   document.querySelector('.main').scrollTop = 0;
   if (v === 'home') renderHome();
   if (v === 'orders') loadOrdersPage(false, true);
+  if (v === 'kargo') { if (!KGO_HOLD) { KFILTER = 'all'; KSEL.clear(); KPAGE = 1; } KGO_HOLD = false; }
   if (v === 'kargo' || v === 'adres') loadKargo(false);
   if (v === 'sorunlu') loadSorunlu(true);
   if (v === 'pack') openPack();
@@ -631,7 +634,7 @@ $('#btnOrdRefresh').onclick = async () => {
   } finally { b.disabled = false; b.classList.remove('busy'); b.lastChild.textContent = label; }
 };
 // ---------- Kargo fisleri ----------
-let KG = null, KFILTER = 'todo';
+let KG = null, KFILTER = 'all';   // all | cod | geliver — Kargo fişleri her açılışta 'Tüm siparişler' ile başlar
 // Sayfalama: sayfa basina 10/25/50/100 siparis (secim hatirlanir)
 let KPAGE = 1, KSIZE = 25;
 try { KSIZE = Number(localStorage.getItem('kargoPageSize')) || 25; } catch { /* */ }
@@ -671,12 +674,10 @@ function inRange(t) {
 const codTodo = (o) => o.gonderim !== 'FULFILLED' && !o.sorun && !o.printedAt;
 const gelTodo = (s) => s.kind === 'ready' && !s.printedAt && s.status !== 'LABEL_PRINTED';
 function allKRows() {
-  const cod = (KG.cod || []).filter((o) => inRange(o.tarih) && (o.gonderim !== 'FULFILLED' || KFILTER === 'all')).map((o) => ({ ...o, type: 'cod', date: o.tarih, nm: o.ad }));
+  const cod = (KG.cod || []).filter((o) => inRange(o.tarih)).map((o) => ({ ...o, type: 'cod', date: o.tarih, nm: o.ad }));
   const gel = (KG.geliver || []).filter((r) => inRange(r.createdAt)).map((r) => ({ ...r, type: 'geliver', date: r.createdAt, nm: r.name }));
   let rows = cod.concat(gel);
-  if (KFILTER === 'todo') rows = rows.filter((r) => (r.type === 'cod' ? codTodo(r) : gelTodo(r)));
-  else if (KFILTER === 'offer') rows = rows.filter((r) => r.type === 'geliver' && r.kind === 'offer');
-  else if (KFILTER === 'cod') rows = rows.filter((r) => r.type === 'cod');
+  if (KFILTER === 'cod') rows = rows.filter((r) => r.type === 'cod');
   else if (KFILTER === 'geliver') rows = rows.filter((r) => r.type === 'geliver');
   return rows.sort((a, b) => (Number(b.no) || 0) - (Number(a.no) || 0) || String(b.date).localeCompare(String(a.date)));
 }
@@ -712,13 +713,18 @@ function balanceHtml() {
   const low = KG.balance <= lim;
   return `<div class="ks-item bal${low ? ' low' : ''}" title="Ortalama HepsiJet kargo ${money(avg)} (KDV dahil) · güncellendi ${fmtTime(KG.at)}"><small>Geliver bakiyesi</small><b>${money(KG.balance)}</b><span class="ks-sub">≈${Math.floor(KG.balance / avg)} kargo</span>${low ? `<span class="bal-link warn" data-url="https://app.geliver.io/payment">⚠ Bakiye ekle</span>` : ''}</div>`;
 }
+// Ust sekmeler: Tum siparisler | Kapida odeme | Geliver (sayi = yazdirilacak fis)
 function renderSummaryStrip(c) {
+  const tab = (f, label, n, sub) => `<button class="ks-tab ${f}${KFILTER === f ? ' on' : ''}" data-kf="${f}"><span>${label}</span>${n ? `<b>${n}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</button>`;
   $('#kargoSum').innerHTML = `
-    <button class="ks-item cod${KFILTER === 'cod' ? ' on' : ''}" data-kf="cod"><small>Kapıda ödeme · DHL</small><b>${c.todoCod}</b><span class="ks-sub">yazdırılacak</span></button>
-    <button class="ks-item gel${KFILTER === 'geliver' ? ' on' : ''}" data-kf="geliver"><small>Standart kargo · Geliver</small><b>${c.todoGel}</b><span class="ks-sub">yazdırılacak${c.offers ? ` · ${c.offers} teklif bekliyor` : ''}</span></button>
+    <div class="ks-tabs">${tab('all', 'Tüm siparişler', c.todoCod + c.todoGel)}${tab('cod', 'Kapıda ödeme · DHL', c.todoCod)}${tab('geliver', 'Standart kargo · Geliver', c.todoGel, c.offers ? c.offers + ' teklif bekliyor' : '')}</div>
     ${c.errs ? `<button class="ks-item err" data-view="adres"><small>Adres hatası</small><b>${c.errs}</b><span class="ks-sub">fişi alınamıyor</span></button>` : ''}
     <span class="grow"></span>${balanceHtml()}`;
 }
+const KPRINT_IC = '<svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>';
+// Satirin en sagindaki kargo fisi dugmesi: basilmamissa renkli, basildiysa sakin gri, sorunluysa kirmizi
+const kBtn = (key, done, sr, title) => `<button class="btn kfis${done ? ' done' : ''}${sr ? ' sor' : ''}" data-kprint="${esc(key)}" title="${esc(title)}">${KPRINT_IC}<span>${done ? 'Tekrar yazdır' : 'Kargo fişi'}</span></button>`;
+const DHL_TAKIP = 'https://www.dhlecommerce.com.tr/gonderitakip';
 function renderKargo() {
   if (!KG) return;
   const c = setCounts();
@@ -732,7 +738,6 @@ function renderKargo() {
   if (KG.geliverError && k.geliverToken) notes.push('Geliver: ' + KG.geliverError);
   if (KG.codTest) notes.push('Etiket sunucusu DENEME modunda: kapıda ödeme fişleri “ÖRNEK” yazılı çıkar, DHL\'e kaydedilmez.');
   $('#kargoNote').classList.toggle('hidden', !notes.length); $('#kargoNote').textContent = notes.join(' · ');
-  for (const b of $('#kargoFilter').children) b.classList.toggle('active', b.dataset.f === KFILTER);
   const rows = allKRows();
   for (const key of [...KSEL]) if (!rows.some((r) => kKey(r) === key)) KSEL.delete(key);
   const pg = pageRows(rows);
@@ -747,7 +752,8 @@ function renderKargo() {
         : r.printedAt ? `<span class="chip printed">Yazdırıldı ${fmtTime(r.printedAt)}${r.printedBy ? ' · ' + esc(r.printedBy) : ''}</span>`
         : r.etiketli ? '<span class="chip ready">DHL\'e kayıtlı</span>'
         : r.gonderim === 'FULFILLED' ? '<span class="chip pending">Gönderildi</span>' : '<span class="chip unprinted">Yazdırılmadı</span>';
-      if (can) act = `<button class="btn small kbtn cod${sr ? ' danger' : ''}" data-kprint="${esc(key)}">${r.printedAt || r.etiketli ? 'Kapıda ödeme · Tekrar yazdır' : 'Kapıda ödeme · Fişi yazdır'}</button>`;
+      if (can) act = kBtn(key, !!(r.printedAt || r.etiketli), sr, 'Kapıda ödeme · DHL fişi');
+      if (r.etiketli || r.gonderim === 'FULFILLED') extra += `<button class="btn ghost small" data-url="${DHL_TAKIP}" data-copy="${esc(r.no)}" title="DHL eCommerce gönderi takip sayfasını açar; sipariş numarası panoya kopyalanır">Takip</button>`;
       if (r.printedAt) extra += `<button class="btn ghost small" data-kunmark="cod:${esc(r.no)}" title="Yazdırılmadı olarak işaretle">↺</button>`;
       if (r.admin) extra += `<button class="btn ghost small" data-url="${esc(r.admin)}" title="Shopify'da aç">Shopify</button>`;
     } else {
@@ -756,8 +762,8 @@ function renderKargo() {
         : ready ? `<span class="chip unprinted">Yazdırılmadı</span><div class="sub">${esc(r.statusText)}</div>`
         : r.kind === 'offer' ? offerStatus(r)
         : `<span class="chip pending">${esc(r.statusText)}</span>`;
-      if (can) act = `<button class="btn small kbtn gel${sr ? ' danger' : ''}" data-kprint="${esc(key)}" title="Önizleyip yazdırır (ücret yok)">${ready && !r.printedAt ? 'Geliver · Fişi yazdır' : 'Geliver · Tekrar yazdır'}</button>`;
-      else if (r.kind === 'offer' && r.pay && r.pay.paid && !r.pay.hold && r.hepsijet) act = `<button class="btn small buy" data-gbuy="${esc(r.id)}" title="HepsiJet teklifini kabul edip etiketi satın alır (Geliver bakiyesinden düşer)">HepsiJet ile al · ${money(r.hepsijet.total)}</button>`;
+      if (can) act = kBtn(key, !(ready && !r.printedAt), sr, 'Geliver fişi · önizleyip yazdırır (ücret yok)');
+      else if (r.kind === 'offer' && r.pay && r.pay.paid && !r.pay.hold && r.hepsijet) act = `<button class="btn kfis buyk" data-gbuy="${esc(r.id)}" title="HepsiJet teklifini kabul edip etiketi satın alır (Geliver bakiyesinden düşer)"><span>HepsiJet ile al · ${money(r.hepsijet.total)}</span></button>`;
       if (r.printedAt) extra += `<button class="btn ghost small" data-kunmark="geliver:${esc(r.id)}" title="Yazdırılmadı olarak işaretle">↺</button>`;
       if (r.kind === 'offer') extra += `<button class="btn ghost small" data-url="https://app.geliver.io/shipments?statusFilter=GOT_OFFERS">Geliver</button>`;
       if (r.trackingUrl) extra += `<button class="btn ghost small" data-url="${esc(r.trackingUrl)}">Takip</button>`;
@@ -774,13 +780,13 @@ function renderKargo() {
       <td class="no"><div class="no-wrap">${r.no ? eyeBtn(r.no) : ''}<span>#${esc(r.no || '?')}</span>${r.no ? multiBadge(r.no) : ''}</div></td><td>${fmtD(r.date)}</td>
       <td>${esc(r.nm) || '—'}${r.no ? noteHtml(r.no) : ''}</td>
       <td class="addr">${esc(r.adres || r.address || '')}${place ? `<div class="sub">${esc(place)}</div>` : ''}</td>
-      <td>${ship}</td><td>${st}</td><td class="act-c"><div class="act">${act}${extra}</div></td></tr>`;
-  }).join('') || `<tr><td colspan="8" class="muted">${KFILTER === 'todo' ? 'Yazdırılacak kargo fişi yok.' : 'Gösterilecek gönderi yok.'}</td></tr>`;
+      <td>${ship}</td><td>${st}</td><td class="act-c"><div class="act">${extra}${act}</div></td></tr>`;
+  }).join('') || `<tr><td colspan="8" class="muted">Bu tarih aralığında gösterilecek sipariş yok.</td></tr>`;
   $('#btnKargoPrint').disabled = !KSEL.size;
   $('#btnKargoPrint').lastChild.textContent = KSEL.size ? `Seçilenleri yazdır (${KSEL.size})` : 'Seçilenleri yazdır';
   $('#kargoDays').value = String(k.range || k.days || 14);
   $('#kargoInfo').textContent = KG.at ? `Güncellendi ${fmtTime(KG.at)}` : '';
-  const bulk = KFILTER === 'offer' ? (KG.geliver || []).filter((x) => inRange(x.createdAt) && x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet) : [];
+  const bulk = KFILTER !== 'cod' ? (KG.geliver || []).filter((x) => inRange(x.createdAt) && x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet) : [];
   $('#btnBulkBuy').classList.toggle('hidden', bulk.length < 2);
   if (bulk.length >= 2) $('#btnBulkBuy').textContent = `Ödenmişlerin hepsini HepsiJet ile al (${bulk.length} · ${money(bulk.reduce((a, x) => a + x.hepsijet.total, 0))})`;
   watchAlerts();
@@ -815,9 +821,8 @@ async function loadKargo(force) {
   if (r.error) { toast(r.error, true); return; }
   KG = r; renderKargo(); renderHome();
 }
-$('#kargoSum').onclick = (e) => { const b = e.target.closest('[data-kf]'); if (!b) return; KFILTER = KFILTER === b.dataset.kf ? 'todo' : b.dataset.kf; KSEL.clear(); KPAGE = 1; renderKargo(); };
+$('#kargoSum').onclick = (e) => { const b = e.target.closest('[data-kf]'); if (!b) return; KFILTER = b.dataset.kf; KSEL.clear(); KPAGE = 1; renderKargo(); };
 $('#kargoDays').onchange = async (e) => { const v = e.target.value; KPAGE = 1; await window.api.kargoDays(v); if (CFG) CFG.kargo = { ...(CFG.kargo || {}), range: v, days: ({ today: 1, yesterday: 2 })[v] || Number(v) || 14 }; KSEL.clear(); renderKargo(); loadKargo(true); };
-$('#kargoFilter').onclick = (e) => { const b = e.target.closest('button[data-f]'); if (!b) return; KFILTER = b.dataset.f; KSEL.clear(); KPAGE = 1; renderKargo(); };
 async function refreshKargoBtn(b) {
   const label = b.lastChild.textContent;
   b.disabled = true; b.lastChild.textContent = 'Yenileniyor…';
