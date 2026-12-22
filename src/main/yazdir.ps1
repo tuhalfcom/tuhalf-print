@@ -47,7 +47,8 @@ public static class TpSpool {
   # Surucu serbest olcuyu almadiysa: Windows'a gecici kagit formu tanit
   $form = $null
   if (-not (Test-Page $pg)) {
-    if ([TpSpool]::Add($j.printer, 'Tuhalf Rulo', [int]($j.widthMm * 1000), [int]($j.lengthMm * 1000))) {
+    $added = [TpSpool]::Add($j.printer, 'Tuhalf Rulo', [int]($j.widthMm * 1000), [int]($j.lengthMm * 1000)); $res.form = $added
+    if ($added) {
       $form = 'Tuhalf Rulo'
       $ps2 = New-Object System.Drawing.Printing.PrinterSettings; $ps2.PrinterName = $j.printer
       foreach ($z in $ps2.PaperSizes) { if ($z.PaperName -eq $form) { $doc.DefaultPageSettings.PaperSize = $z; $pg = Measure-Page; $res.yol = 'form' } }

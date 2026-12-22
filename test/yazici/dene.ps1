@@ -30,10 +30,20 @@ foreach ($k in @(($base + @{ check = $true; items = @() }), $job, ($base.Clone()
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\job$i.json" -Out "$d\sonuc$i.json"
   Write-Host "$i) $($sw.Elapsed.TotalSeconds) sn" (Get-Content "$d\sonuc$i.json")
 }
-foreach ($n in (Get-Printer).Name) {
-  $k = $base.Clone(); $k.printer = $n; $k.check = $true; $k.items = @(); [IO.File]::WriteAllText("$d\k.json", ($k | ConvertTo-Json -Depth 6))
-  powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\k.json" -Out "$d\k2.json"; Write-Host "9) $n" (Get-Content "$d\k2.json")
-}
+foreach ($n in 'Microsoft Print to PDF','T MS Publisher Imagesetter') { foreach ($z in @(609.6,706),@(400,600),@(250,300),@(297,420)) {
+  $k = $base.Clone(); $k.printer = $n; $k.check = $true; $k.items = @(); $k.widthMm = $z[0]; $k.lengthMm = $z[1]; [IO.File]::WriteAllText("$d\k.json", ($k | ConvertTo-Json -Depth 6))
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\k.json" -Out "$d\k2.json"; Write-Host "9) $n $z" (Get-Content "$d\k2.json")
+} }
+# Cizim: A3'e kucultulmus ayni sayfa duzeni
+$m = $base + @{ toFile = "$d\sayfa.pdf"; items = @(
+  @{ src = "$d\a.png"; xMm = 3; yMm = 3; wMm = 150; hMm = 210; rotated = $false; strip = $st },
+  @{ src = "$d\b.png"; xMm = 3; yMm = 214; wMm = 150; hMm = 210; rotated = $true; strip = $st }) }
+$m.widthMm = 297; $m.lengthMm = 420; [IO.File]::WriteAllText("$d\m.json", ($m | ConvertTo-Json -Depth 6))
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\m.json" -Out "$d\m2.json"; Write-Host "8) cizim" (Get-Content "$d\m2.json")
+# Buyuk sayfa: serbest olcuyu kabul eden surucu, gercek boyut ve gercek cozunurluk
+$job.printer = 'T Generic / Text Only'; $job.toFile = "$d\buyuk.prn"; [IO.File]::WriteAllText("$d\b.json", ($job | ConvertTo-Json -Depth 6))
+$sw = [Diagnostics.Stopwatch]::StartNew(); powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\b.json" -Out "$d\b2.json"; Write-Host "7) buyuk $($sw.Elapsed.TotalSeconds)" (Get-Content "$d\b2.json")
+Start-Sleep 4
 pip install pymupdf 2>&1 | Out-Null
-if (Test-Path "$d\sayfa.pdf") { python -c "import fitz,base64;p=fitz.open(r'out/sayfa.pdf');print('9) boyut',[x*25.4/72 for x in p[0].rect[2:]],len(p));b=p[0].get_pixmap(dpi=18).tobytes('png');print('PNG64',base64.b64encode(b).decode())" }
+if (Test-Path "$d\sayfa.pdf") { python -c "import fitz,base64;p=fitz.open(r'out/sayfa.pdf');print('9) boyut',[x*25.4/72 for x in p[0].rect[2:]],len(p));b=p[0].get_pixmap(dpi=30).tobytes('png');print('PNG64',base64.b64encode(b).decode())" }
 Start-Sleep 5; Get-ChildItem out | Format-Table Name, Length | Out-String | Write-Host
