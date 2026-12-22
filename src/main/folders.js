@@ -147,13 +147,26 @@ function listSheets(root) {
   return out;
 }
 
+// Sayfa hazirlandiktan sonra tasarimi yenilenen siparisler (sayfadaki resim eski kaldi)
+function fileTimes(root) {
+  const m = new Map();
+  for (const f of listDayFolders(root)) for (const d of workDirs(f.path)) for (const x of [...listImages(path.join(d, '_Dizildi')), ...listImages(d)]) m.set(x.name, x.mtime);
+  return m;
+}
+function staleOrders(meta, times) {
+  if (!meta || !meta.created) return [];
+  return [...new Set((meta.items || []).filter((i) => !i.card && (times.get(i.fileName) || 0) > meta.created).map((i) => Number(i.order)))];
+}
+
 // dosyaAdi -> [{ sheet, path, printedAt }]  (hangi sayfada, basildi mi)
 function sheetIndex(root, printed) {
-  const idx = new Map();
+  const idx = new Map(), times = fileTimes(root);
   for (const s of listSheets(root)) {
     if (!s.meta || !Array.isArray(s.meta.items)) continue;
     for (const it of s.meta.items) {
       if (!it.fileName || it.card) continue;
+      // Eski hali basilmis, tasarim sonra yenilenmis: yeni dosya basilmis sayilmaz
+      if ((printed || {})[s.path] && s.meta.created && (times.get(it.fileName) || 0) > s.meta.created) continue;
       if (!idx.has(it.fileName)) idx.set(it.fileName, []);
       const arr = idx.get(it.fileName);
       if (!arr.some((x) => x.path === s.path)) arr.push({ sheet: s.name, folder: s.folder, path: s.path, printedAt: (printed || {})[s.path] || null });
@@ -212,4 +225,4 @@ async function undoSheet(root, sheet, arranged, skip, remove) {
   return { ok: true, restored: need.size, missing: [] };
 }
 
-module.exports = { filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+module.exports = { fileTimes, staleOrders, filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

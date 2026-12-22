@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText } = require('./downloader');
+const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
@@ -137,7 +137,7 @@ function applySorunlu(liste) {
   const a = JSON.stringify(Object.keys(old).sort().map((k) => [k, old[k].not])), b2 = JSON.stringify(Object.keys(liste).sort().map((k) => [k, liste[k].not]));
   if (a === b2) return;
   for (const k of Object.keys(liste)) if (!old[k]) { log('warn', `#${k} sorunlu olarak işaretlendi${liste[k].by ? ' (' + liste[k].by + ')' : ''}${liste[k].not ? ': ' + liste[k].not : ''} — baskı ve kargo durduruldu.`); notify(`#${k} sorunlu sipariş`, liste[k].not || 'Baskı ve kargo durduruldu'); }
-  for (const k of Object.keys(old)) if (!liste[k]) log('ok', `#${k} sorunu çözüldü, baskı sırasına geri döndü.`);
+  for (const k of Object.keys(old)) if (!liste[k]) log('ok', `#${k} sorunu çözüldü, dizilecek tasarımlara geri döndü.`);
   state.data.sorunlu = liste; state.save();
   plan.memo = null; kargoCache = null;
   send('refresh'); send('kargo-updated');
@@ -181,7 +181,7 @@ function updatePay(list) {
     const before = holdReason(pay[p.no]);
     pay[p.no] = { cancelled: p.cancelled, financial: p.financial, gateways: p.gateways, shipping: p.shipping, at: now };
     const after = holdReason(pay[p.no]);
-    if (before && !after) log('ok', `#${p.no} ödemesi onaylandı, baskı sırasına alındı.`);
+    if (before && !after) log('ok', `#${p.no} ödemesi onaylandı, dizilecek tasarımlara alındı.`);
   }
   for (const k of Object.keys(pay)) if (now - pay[k].at > 120 * 864e5) delete pay[k];
   state.data.pay = pay; state.save();
@@ -212,12 +212,54 @@ async function purgeCancelled() {
     for (const [no, n] of gone) {
       const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => !i.card && Number(i.order) === no));
       const todo = on.filter((s) => !printed[s.path]).map((s) => s.name), done = on.filter((s) => printed[s.path]).map((s) => s.name);
-      const extra = (todo.length ? ` ${todo.join(', ')} sayfasında duruyor: Hazır sayfalar'dan yeniden dizin.` : '') + (done.length ? ` ${done.join(', ')} ile basılmıştı: baskıyı ayırın.` : '');
+      const extra = (todo.length ? ` ${todo.join(', ')} sayfasında duruyor: “Baskı al” ekranından yeniden dizin.` : '') + (done.length ? ` ${done.join(', ')} ile basılmıştı: baskıyı ayırın.` : '');
       log('warn', `#${no} iptal edildi, ${n} baskı dosyası silindi.${extra}`);
       notify(`#${no} iptal edildi`, `Baskı dosyası silindi.${extra}`);
     }
   } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); send('refresh'); }
 }
+// ---------- Teeinblue'da duzeltilen tasarimi yenile ----------
+// links: { order, stem, url }. force: degismis mi diye sormadan yeniden indir (kullanici istedi).
+let freshenBusy = null, freshenOldAt = 0;
+function freshen(links, force) {
+  const run = async () => {
+    const root = downloadDir(), changed = [];
+    if (!links || !links.length || !root || !fs.existsSync(root)) return changed;
+    const list = await findStale(root, links, force);
+    if (!list.length) return changed;
+    if (purging || status.job || !Shared.lock(root, 'sayfa-hazirlama', stationName()).ok) { if (force) throw new Error('Sayfa hazırlanıyor, bitince tekrar deneyin.'); return changed; }
+    purging = true;
+    try {
+      syncShared();
+      const arranged = { ...(state.data.arranged || {}) }, refreshed = { ...(state.data.refreshed || {}) }, printed = state.data.printed || {};
+      const sheets = F.listSheets(root);
+      for (const l of list) {
+        const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => i.fileName === l.local.name));
+        const todo = on.filter((s) => !printed[s.path]).map((s) => s.name), done = on.filter((s) => printed[s.path]).map((s) => s.name);
+        try {
+          if (!(await replaceDesign(l, { trash, requeue: !todo.length }))) continue;
+          if (!todo.length) delete arranged[l.local.name];
+          refreshed[l.order] = Date.now(); changed.push(l);
+          const msg = done.length && !todo.length ? `Eski hali ${done.join(', ')} ile basılmıştı: o baskıyı ayırın, yenisi dizilecek tasarımlara eklendi.`
+            : todo.length ? `${todo.join(', ')} sayfasında eski hali duruyor: “Baskı al” ekranından yeniden dizin.` : 'Eski dosya kaldırıldı.';
+          log('warn', `#${l.order} tasarımı Teeinblue'da güncellendi, yeni dosya indi. ${msg}${sorunluOf(l.order) ? ' Sipariş hâlâ sorunlu listesinde: düzeldiyse “Sorun çözüldü”ye basın.' : ''}`);
+          notify(`#${l.order} tasarımı güncellendi`, msg + (sorunluOf(l.order) ? ' Düzeldiyse “Sorun çözüldü”ye basın.' : ''));
+        } catch (e) { log('warn', `#${l.order} için yeni tasarım alınamadı, eski dosyayı basmayın; tekrar denenecek (${e.message}).`); if (force) throw e; }
+      }
+      for (const k of Object.keys(refreshed)) if (Date.now() - refreshed[k] > 30 * 864e5) delete refreshed[k];
+      state.data.arranged = arranged; state.data.refreshed = refreshed;
+      if (changed.length) state.data.arrangedAt = Date.now();
+      state.save(); syncShared();
+    } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); if (changed.length) { send('refresh'); phoneSoon(); } }
+    return changed;
+  };
+  const p = (freshenBusy || Promise.resolve()).catch(() => {}).then(run);
+  freshenBusy = p.catch(() => {});
+  return p;
+}
+const linksOf = (nos) => { const s = new Set(nos.map(Number)); return (state.data.links || []).filter((l) => s.has(l.order)); };
+// Dizmeden / basmadan hemen once son bir bakis (internet yavassa isi en fazla 20 sn bekletir)
+const freshenSoon = (nos) => Promise.race([freshen(linksOf(nos)), new Promise((r) => setTimeout(r, 20000))]).catch(() => {});
 // Siradaki ve basilmamis sayfalardaki siparislerin guncel durumunu Shopify'dan sor (iptal / odeme)
 async function refreshHeld(skip) {
   const root = downloadDir();
@@ -271,9 +313,16 @@ async function checkNow(opts = {}) {
     updatePay(r.payments);
     try { await refreshHeld(new Set((r.payments || []).map((p) => p.no))); } catch (e) { log('warn', 'Ödeme durumu kontrol edilemedi: ' + e.message); }
     state.set({ downloaded: Array.from(done).slice(-8000) });
+    if (r.links) {
+      state.data.links = r.links; state.save();
+      // Son 24 saatin siparisleri her kontrolde, daha eskiler saatte bir
+      const all = Date.now() - freshenOldAt > 3600e3; if (all) freshenOldAt = Date.now();
+      try { r.updated = await freshen(r.links.filter((l) => all || Date.now() - l.at < 864e5)); } catch (e) { log('warn', 'Güncellenen tasarımlar kontrol edilemedi: ' + e.message); }
+    }
+    if (r.force.length) { const u = await freshen(r.force, true); r.updated = u; r.same = r.force.length - u.length; }
     syncShared();
     if (redo) {
-      log('ok', `Yeniden indirme bitti: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
+      log('ok', `Yeniden indirme bitti: ${r.files.length + ((r.updated || []).length)} dosya indi` + (r.same ? `, ${r.same} dosya zaten güncel` : '') + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
       if (r.files.length) send('refresh');
     } else
     log(r.files.length ? 'ok' : 'info', r.files.length ? `${r.files.length} dosya indi → ${r.folderName}` : 'Yeni baskı dosyası yok.');
@@ -435,7 +484,7 @@ async function relaySheets(list) {
       if ((state.data.printed || {})[s.path]) continue;
       try {
         const r = await F.undoSheet(root, s, arranged, isCancelled, trash);
-        if (r.ok) { ok++; log('ok', `${s.name} bozuldu, ${r.restored} dosya baskı sırasına geri döndü.`); }
+        if (r.ok) { ok++; log('ok', `${s.name} bozuldu, ${r.restored} dosya yeniden dizilecek.`); }
         else { failed.push(s.name); log('warn', `${s.name} yeniden dizilemedi: kaynak dosya bulunamadı (${r.missing.join(', ') || 'sayfa bilgisi yok'}).`); }
       } catch (e) { failed.push(s.name); log('error', `${s.name} yeniden dizilemedi: ${e.message}`); }
     }
@@ -449,7 +498,7 @@ ipcMain.handle('sheet-relay', async (_e, p) => {
     const s = F.listSheets(downloadDir()).find((x) => x.path === p);
     if (!s) return { error: 'Sayfa bulunamadı.' };
     const c = await ask({ type: 'question', title: 'Sayfayı yeniden diz', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', 'Yeniden diz'],
-      message: `${s.name} bozulup tasarımları baskı sırasına geri konsun mu? İptal edilen siparişler geri konmaz.`, detail: RELAY_NOTE });
+      message: `${s.name} bozulup tasarımları yeniden dizilsin mi? İptal edilen siparişler geri konmaz.`, detail: RELAY_NOTE });
     if (c.response !== 1) return { canceled: true };
     return await relaySheets([s]);
   } catch (e) { return { error: e.message }; }
@@ -468,13 +517,14 @@ ipcMain.handle('printer-mode', async (_e, mode) => {
     const fits = (i) => !i.card && ((i.wMm <= W && i.hMm <= L) || (i.hMm <= W && i.wMm <= L));
     const list = F.listSheets(downloadDir()).filter((s) => s.meta && !(state.data.printed || {})[s.path] && (s.meta.printer || 'a') !== mode && (s.meta.items || []).some(fits));
     if (!list.length) return { ok: true };
-    const c = await ask({ type: 'question', title: 'Hazır sayfalar da taşınsın mı?', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Olduğu gibi kalsın', `${p.name} için yeniden diz`],
+    const c = await ask({ type: 'question', title: 'Hazırlanmış sayfalar da taşınsın mı?', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Olduğu gibi kalsın', `${p.name} için yeniden diz`],
       message: `Diğer yazıcı için hazırlanmış ${list.length} basılmamış sayfa var. Bozulup ${p.name} için yeniden dizilsin mi?`, detail: list.map((s) => s.name).join(', ') + '\n\n' + RELAY_NOTE });
     return c.response === 1 ? await relaySheets(list) : { ok: true };
   } catch (e) { return { error: e.message }; }
 });
 
 async function buildSheets(force) {
+  if (!status.job) await freshenSoon(plan(force).sheets.flatMap((s) => s.items.map((i) => i.order)));
   if (purging) throw new Error('Baskı dosyaları düzenleniyor, birkaç saniye sonra tekrar deneyin.');
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
   const root = downloadDir();
@@ -560,6 +610,17 @@ function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd
 function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
 async function printSheets(paths) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
+  await freshenSoon(paths.flatMap((p) => ((sheetMeta(p) || {}).items || []).map((i) => i.order)));
+  if (status.job) throw new Error('Başka bir işlem sürüyor.');
+  // Tasarimi sonradan duzeltilen siparis varsa sayfadaki resim eskidir: basilmaz
+  const times = F.fileTimes(downloadDir());
+  const eski = paths.map((p) => ({ p, nos: (state.data.printed || {})[p] ? [] : F.staleOrders(sheetMeta(p), times) })).filter((x) => x.nos.length);
+  if (eski.length) {
+    paths = paths.filter((p) => !eski.some((x) => x.p === p));
+    const c = await ask({ type: 'warning', title: 'Tasarımı güncellenen sipariş var', noLink: true, defaultId: 0, cancelId: 0, buttons: paths.length ? ['Vazgeç', `Diğer ${paths.length} sayfayı bas`] : ['Tamam'],
+      message: eski.map((x) => `${path.basename(x.p, '.psd')}: ${x.nos.map((n) => '#' + n).join(', ')}`).join('\n') + '\nBu sayfada tasarımın eski hali var, basılmayacak.', detail: 'Sayfa kartındaki “Yeni tasarımla yeniden diz”e basın, sonra sayfaları tekrar hazırlayın.' });
+    if (!paths.length || c.response !== 1) return { canceled: true, files: [] };
+  }
   // Sayfa hazirlandiktan sonra iptal edilen / odemesi geri cekilen siparis varsa o sayfa basilmaz
   paths = paths.filter((p) => {
     let meta = null;
@@ -697,13 +758,13 @@ ipcMain.handle('sheets', async () => {
   const thumbs = new Map();
   for (const g of F.listOrders(downloadDir(), 30)) for (const f of g.files) thumbs.set(f.name, f.path);
   const cardThumb = config.data.card && config.data.card.file && fs.existsSync(config.data.card.file) ? await thumb(config.data.card.file) : null;
-  const list = F.listSheets(downloadDir()).slice(0, 40);
+  const list = F.listSheets(downloadDir()).slice(0, 40), times = F.fileTimes(downloadDir());
   const items = [];
   const out = list.map((s) => {
     const meta = s.meta ? { ...s.meta, items: (s.meta.items || []).map((i) => ({ ...i })) } : null;
     if (meta) for (const i of meta.items) { if (i.card) i.thumb = cardThumb; else items.push(i); }
     const cancelled = [...new Set(((meta && meta.items) || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => Number(i.order)))];
-    return { ...s, meta, cancelled, printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
+    return { ...s, meta, cancelled, stale: (state.data.printed || {})[s.path] ? [] : F.staleOrders(meta, times), printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
   });
   await thumbAll(items, (i) => thumbs.get(i.fileName));
   return out;
@@ -794,7 +855,7 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
   for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
   const list = Array.from(rows.values()).sort((a, b) => b.no - a.no);
-  for (const r of list) { const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; }
+  for (const r of list) { r.refreshedAt = (state.data.refreshed || {})[r.no] || null; const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; }
   packListCache = null;
   return { rows: list, error, pii, fetchedAt: detailCache ? detailCache.at : null };
 });
@@ -876,7 +937,7 @@ async function phoneSnapshot() {
     const kapida = (o.gateways || []).concat(o.shipping || '').some((x) => /cash on delivery|\bcod\b|kap[ıi]da/i.test(x));
     const baski = holdReason(o) ? 'tutuldu' : !l ? 'dosyayok' : l.all ? 'basildi' : l.arranged ? 'dizildi' : 'bekliyor';
     const dosyalar = l ? l.files.slice(0, 8).map((f) => ({ olcu: f.olcu, renk: f.renk, adet: f.adet, path: f.path })) : [];
-    return { not: o.note || '', il: o.il || '', ilce: o.ilce || '', yontem: (o.gateways || []).join(', '), urunler: (o.items || []).slice(0, 10).map((x) => ({ ad: [x.title, x.variant].filter(Boolean).join(' / '), adet: x.qty })), dosyalar, no: o.no, ad: o.name, sehir: o.city, tarih: Date.parse(o.createdAt) || null, tutar: o.total, odeme: o.financial === 'PAID' ? 'Ödendi' : (o.gateways || []).join(', ') || o.financial, odendi: o.financial === 'PAID', kapida, urun: (o.items || []).reduce((a, x) => a + (Number(x.qty) || 1), 0), baski, paket: (state.data.packed || {})[o.no] || null, iptal: !!o.cancelled };
+    return { yenilendi: !!(state.data.refreshed || {})[o.no], not: o.note || '', il: o.il || '', ilce: o.ilce || '', yontem: (o.gateways || []).join(', '), urunler: (o.items || []).slice(0, 10).map((x) => ({ ad: [x.title, x.variant].filter(Boolean).join(' / '), adet: x.qty })), dosyalar, no: o.no, ad: o.name, sehir: o.city, tarih: Date.parse(o.createdAt) || null, tutar: o.total, odeme: o.financial === 'PAID' ? 'Ödendi' : (o.gateways || []).join(', ') || o.financial, odendi: o.financial === 'PAID', kapida, urun: (o.items || []).reduce((a, x) => a + (Number(x.qty) || 1), 0), baski, paket: (state.data.packed || {})[o.no] || null, iptal: !!o.cancelled };
   });
   out.olaylar = logs.slice(-12).reverse().map((e) => ({ t: e.t, seviye: e.level, mesaj: e.msg }));
   return out;
@@ -1744,6 +1805,15 @@ ipcMain.handle('open-in-ps', async (_e, p) => {
   if (!p || !fs.existsSync(p)) return { error: 'Dosya bulunamadı.' };
   const m = /\.psd$/i.test(p) ? sheetMeta(p) : null;
   const iptal = m ? [...new Set((m.items || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => '#' + i.order))] : [];
+  if (m && !(state.data.printed || {})[p]) {
+    await freshenSoon((m.items || []).map((i) => i.order));
+    const eski = F.staleOrders(m, F.fileTimes(downloadDir()));
+    if (eski.length) {
+      const c = await ask({ type: 'warning', title: 'Tasarımı güncellenen sipariş var', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de aç'],
+        message: `${path.basename(p, '.psd')} sayfasında ${eski.map((n) => '#' + n).join(', ')} tasarımının eski hali var.`, detail: 'Basmadan önce sayfa kartındaki “Yeni tasarımla yeniden diz”e basın.' });
+      if (c.response !== 1) return { canceled: true };
+    }
+  }
   if (iptal.length) {
     const c = await ask({ type: 'warning', title: 'İptal edilen sipariş var', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de aç'],
       message: `${path.basename(p, '.psd')} sayfasında iptal edilen sipariş var: ${iptal.join(', ')}`, detail: 'Basmadan önce o tasarımı çıkarın ya da sayfa kartından “İptali çıkar, yeniden diz”e basın.' });

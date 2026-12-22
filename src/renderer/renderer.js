@@ -239,7 +239,7 @@ async function loadSheets() {
     return head + sheetCard(s);
   }).join('') || (SHEET_TAB === 'done'
     ? '<div class="empty-state"><span class="es-ic">⟲</span><b>Henüz basılan sayfa yok</b><span>Basılan sayfalar burada gün gün listelenir; yanlış işaretleneni “Basılmadı” yapabilirsiniz.</span></div>'
-    : `<div class="empty-state"><span class="es-ic">✓</span><b>Basılacak sayfa yok</b><span>${PLAN && PLAN.sheets.length ? `Baskı sırasında ${PLAN.sheets.length} sayfa hazırlanmayı bekliyor.` : 'Yeni siparişler gelince Baskı sırasında dizilir.'}</span>${PLAN && PLAN.sheets.length ? '<button class="btn primary" data-view="plan">Baskı sırasını aç</button>' : ''}</div>`);
+    : `<div class="empty-state"><span class="es-ic">✓</span><b>Basılacak sayfa yok</b><span>${PLAN && PLAN.sheets.length ? `${PLAN.sheets.length} sayfa dizilmeyi bekliyor.` : 'Yeni siparişler gelince “Tasarımları diz” ekranında dizilir.'}</span>${PLAN && PLAN.sheets.length ? '<button class="btn primary" data-view="plan">Tasarımları dizmeye git</button>' : ''}</div>`);
 }
 document.addEventListener('click', async (e) => {
   const t = e.target.closest('[data-pmode],[data-relay]');
@@ -249,7 +249,7 @@ document.addEventListener('click', async (e) => {
   t.disabled = false;
   if (r && r.error) toast(r.error, true);
   else if (r && r.failed && r.failed.length) toast(`Yeniden dizilemeyen sayfa: ${r.failed.join(', ')}`, true);
-  else if (r && r.count) toast(`${r.count} sayfanın tasarımları baskı sırasına döndü. “Sayfaları hazırla”ya basın.`);
+  else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Sayfaları hazırla”ya basın.`);
   refreshAll();
 });
 let SHEET_TAB = 'todo';
@@ -286,6 +286,7 @@ function sheetCard(s) {
       <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card).length} baskı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
       ${bad.length ? `<div class="od-warn sor small"><b>Sorunlu sipariş var: ${bad.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın; Photoshop'ta o tasarımı çıkarın ya da sorun çözülünce basın.</span></div>` : ''}
       ${!s.printedAt && s.cancelled && s.cancelled.length ? `<div class="od-warn sor small"><b>İptal edilen sipariş var: ${s.cancelled.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">İptali çıkar, yeniden diz</button></div>` : ''}
+      ${s.stale && s.stale.length ? `<div class="od-warn sor small"><b>Tasarımı güncellenen sipariş var: ${s.stale.map((n) => '#' + n).join(', ')}</b><span>Bu sayfada eski hali duruyor, basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">Yeni tasarımla yeniden diz</button></div>` : ''}
       ${sheetOrders(m)}
       <div class="sheet-actions">
         <button class="btn print small${s.printedAt ? ' done' : ''}" data-print="${esc(s.path)}"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>${s.printedAt ? 'Tekrar bas' : 'Print'}</button>
@@ -439,6 +440,7 @@ document.addEventListener('click', async (ev) => {
 async function doPrint(paths) {
   const r = await window.api.print(paths);
   if (r.error) return toast(r.error, true);
+  if (r.canceled) return;
   const ok = r.files.filter((f) => f.ok).length;
   toast(ok === paths.length ? `${ok} sayfa yazıcıya gönderildi` : `${ok}/${paths.length} sayfa gönderildi, hatalar etkinlikte`, ok !== paths.length);
 }
@@ -483,6 +485,8 @@ let SOR = {};
 const sorOf = (no) => SOR[Number(no)] || null;
 function setSorCount() { const n = Object.keys(SOR).length; for (const el of document.querySelectorAll('[data-count="sorunlu"]')) { el.textContent = n; el.classList.toggle('hidden', !n); } }
 async function loadSorunlu(force) { try { SOR = (await window.api.sorunluList(!!force)) || {}; } catch { /* */ } setSorCount(); if (VIEW === 'sorunlu') renderSorunlu(); return SOR; }
+const redoMsg = (r) => { const n = ((r.files || []).length) + ((r.updated || []).length);
+  return r.error ? r.error : r.busy ? 'Kontrol sürüyor, birazdan tekrar deneyin' : n ? `${n} dosya indi` : r.same ? 'Dosya zaten güncel, tasarım değişmemiş' : 'Baskı linki yok' + (r.pending && r.pending.length ? ' · ' + r.pending.join(', ') : ''); };
 function renderSorunlu() {
   const byNo = new Map((ORD.rows || []).map((o) => [Number(o.no), o]));
   const list = Object.entries(SOR).map(([no, v]) => ({ no: Number(no), ...v })).sort((a, b) => (b.at || 0) - (a.at || 0));
@@ -494,7 +498,7 @@ function renderSorunlu() {
       <td>${esc(o.name || '—')}${o.city ? `<div class="sub">${esc(o.city)}</div>` : ''}</td>
       <td><b>${esc(x.not || '—')}</b></td>
       <td>${esc(x.by || '—')}<div class="sub">${fmtD(x.at)}</div></td>
-      <td><span class="chip err">Durduruldu</span><div class="sub">${esc(ps)} · baskı sırasından çıkarıldı, fiş uyarılı</div></td>
+      <td>${o.refreshedAt > (x.at || 0) ? `<span class="chip printed">Yeni tasarım indi ${fmtTime(o.refreshedAt)}</span><div class="sub">Düzeldiyse “Sorun çözüldü”ye basın</div>` : ''}<span class="chip err">Durduruldu</span><div class="sub">${esc(ps)} · dizilecek tasarımlardan çıkarıldı, fiş uyarılı</div></td>
       <td><div class="act"><button class="btn small" data-odredo-s="${x.no}" title="Müşteri tasarımı değiştirdiyse yeni dosyayı indirir">Dosyayı yeniden indir</button><button class="btn primary small" data-sorok="${x.no}">Sorun çözüldü</button></div></td></tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">✓ Sorunlu sipariş yok.</td></tr>';
 }
@@ -514,11 +518,11 @@ $('#sorRows').onclick = async (e) => {
     ok.disabled = true;
     const r = await window.api.sorunluSet(Number(ok.dataset.sorok), '', true);
     if (r.error) { ok.disabled = false; return toast(r.error, true); }
-    SOR = r.liste || {}; toast(`#${ok.dataset.sorok} baskı sırasına geri alındı`); setSorCount(); renderSorunlu(); refreshAll();
+    SOR = r.liste || {}; toast(`#${ok.dataset.sorok} dizilecek tasarımlara geri alındı`); setSorCount(); renderSorunlu(); refreshAll();
   } else if (redo) {
     redo.disabled = true; redo.textContent = 'İndiriliyor…';
     const r = await window.api.redownloadOne(redo.dataset.odredoS);
-    toast(r.error ? r.error : r.files && r.files.length ? `${r.files.length} dosya yeniden indi` : 'Yeni dosya yok (tasarım değişmemiş olabilir)', !!r.error);
+    toast(redoMsg(r), !!r.error);
     redo.disabled = false; redo.textContent = 'Dosyayı yeniden indir';
   }
 };
@@ -1019,8 +1023,8 @@ function renderHome() {
   const pkc = (PKL && PKL.counts) || {};
   const steps = [
     { n: 1, ic: IC.down, c: 'c-blue', title: 'Siparişler indi', big: newFiles, unit: 'yeni dosya', sub: `Son 7 günde ${totalFiles} dosya. Program her ${CFG ? CFG.intervalMin : '?'} dakikada bir kendisi kontrol eder.`, btn: ['Siparişlere git', 'orders'], todo: false },
-    { n: 2, ic: IC.grid, c: 'c-violet', title: 'Sayfaları hazırla', big: p.sheets.length, unit: 'sayfa', sub: p.placed ? `${p.placed} baskı dizilmeyi bekliyor.` : 'Dizilecek baskı yok.', btn: ['Baskı sırasını aç', 'plan'], todo: p.sheets.length > 0 },
-    { n: 3, ic: IC.print, c: 'c-green', title: 'Sayfaları bas', big: unprintedSheets, unit: 'sayfa', sub: unprintedSheets ? 'Photoshop’ta kontrol edip Print ile basın.' : 'Bekleyen baskı sayfası yok.', btn: ['Hazır sayfalara git', 'sheets'], todo: unprintedSheets > 0 },
+    { n: 2, ic: IC.grid, c: 'c-violet', title: 'Tasarımları diz', big: p.sheets.length, unit: 'sayfa', sub: p.placed ? `${p.placed} baskı dizilmeyi bekliyor.` : 'Dizilecek baskı yok.', btn: ['Tasarımları dizmeye git', 'plan'], todo: p.sheets.length > 0 },
+    { n: 3, ic: IC.print, c: 'c-green', title: 'Baskı al', big: unprintedSheets, unit: 'sayfa', sub: unprintedSheets ? 'Photoshop’ta kontrol edip Print ile basın.' : 'Bekleyen baskı sayfası yok.', btn: ['Baskı almaya git', 'sheets'], todo: unprintedSheets > 0 },
     kodOn
       ? { n: 4, ic: IC.box, c: 'c-orange', title: 'Paketle', big: pkc.waiting == null ? '–' : pkc.waiting, unit: 'sipariş', sub: 'Baskıdaki kodu okutun; kargo fişi o anda çıkar. Fişleri önceden yazdırmayın.', btn: ['Paketlemeyi aç', 'pack'], todo: pkc.waiting > 0 }
       : { n: 4, ic: IC.box, c: 'c-orange', title: 'Kargo fişlerini yazdır', big: KG ? todoCod + todoGel : '–', unit: 'fiş', sub: KG ? `Kapıda ödeme ${todoCod} · Geliver ${todoGel}` : 'Kargo bağlantısı kurulunca görünür.', btn: ['Kargo fişlerine git', 'kargo'], todo: todoCod + todoGel > 0 },
@@ -1041,8 +1045,8 @@ function renderHome() {
   let nx;
   if (missing.length) nx = { t: 'Kurulumu tamamlayın', s: 'Eksik bağlantılar var; ayar dosyasını içe aktarmak en kolayı.', b: 'Ayar dosyasını içe aktar…', a: 'data-import="1"', c: 'blue' };
   else if (errs) nx = { t: `${errs} siparişte adres hatası var`, s: 'Kargo fişi alınamıyor. Shopify’da düzeltip “Geliver’e aktar” ya da Yenile.', b: 'Adres hatalarını aç', a: 'data-view="adres"', c: 'red' };
-  else if (unprintedSheets) nx = { t: `${unprintedSheets} hazır sayfa basılmayı bekliyor`, s: 'Photoshop’ta kontrol edip yazdırın.', b: 'Hazır sayfalara git', a: 'data-view="sheets"', c: 'green' };
-  else if (p.sheets.length) nx = { t: `${p.sheets.length} sayfa hazırlanmayı bekliyor`, s: `${p.placed} baskı rulo sayfalarına dizilecek.`, b: 'Baskı sırasını aç', a: 'data-view="plan"', c: 'violet' };
+  else if (unprintedSheets) nx = { t: `${unprintedSheets} hazır sayfa basılmayı bekliyor`, s: 'Photoshop’ta kontrol edip yazdırın.', b: 'Baskı almaya git', a: 'data-view="sheets"', c: 'green' };
+  else if (p.sheets.length) nx = { t: `${p.sheets.length} sayfa hazırlanmayı bekliyor`, s: `${p.placed} baskı rulo sayfalarına dizilecek.`, b: 'Tasarımları dizmeye git', a: 'data-view="plan"', c: 'violet' };
   else if (kodOn && pkc.waiting) nx = { t: `${pkc.waiting} sipariş paketlenmeyi bekliyor`, s: 'Baskısı alındı. Paketleme ekranında kodu okutun; fiş orada çıkar.', b: 'Paketlemeyi aç', a: 'data-view="pack"', c: 'green' };
   else if (!kodOn && KG && todoCod + todoGel) nx = { t: `${todoCod + todoGel} kargo fişi yazdırılacak`, s: `Kapıda ödeme ${todoCod} · Geliver ${todoGel}`, b: 'Kargo fişlerine git', a: 'data-view="kargo"', c: 'orange' };
   else if (pkc.waiting) nx = { t: `${pkc.waiting} sipariş paketlenmeyi bekliyor`, s: 'Baskısı alındı. Paketleme ekranında sipariş numarasını yazın ya da fişteki barkodu okutun.', b: 'Paketlemeyi aç', a: 'data-view="pack"', c: 'green' };
@@ -1273,14 +1277,14 @@ $('#odBody').addEventListener('click', async (e) => {
   if (b.dataset.odsorok) {
     const r = await window.api.sorunluSet(Number(b.dataset.odsorok), '', true);
     if (r.error) return toast(r.error, true);
-    SOR = r.liste || {}; setSorCount(); toast('Sorun çözüldü; baskı sırasına geri alındı'); openOrder(b.dataset.odsorok); refreshAll(); return;
+    SOR = r.liste || {}; setSorCount(); toast('Sorun çözüldü; dizilecek tasarımlara geri alındı'); openOrder(b.dataset.odsorok); refreshAll(); return;
   }
   if (b.dataset.odfocus) { const el = $('#odArt' + b.dataset.odfocus); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); return; }
   if (b.dataset.odclose) { closeOrder(); return; }
   if (b.dataset.odredo) {
     b.disabled = true; b.textContent = 'İndiriliyor…';
     const r = await window.api.redownloadOne(b.dataset.odredo);
-    toast(r.error ? r.error : r.busy ? 'Kontrol sürüyor, birazdan tekrar deneyin' : r.files && r.files.length ? `${r.files.length} dosya indi` : 'Dosya zaten var ya da baskı linki yok' + (r.pending && r.pending.length ? ' · ' + r.pending.join(', ') : ''), !!r.error);
+    toast(redoMsg(r), !!r.error);
     openOrder(b.dataset.odredo); refreshAll(); return;
   }
   if (b.dataset.odlabel) {
@@ -1305,7 +1309,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ================= Hizli arama (Ctrl+K) =================
-const PAGES = [['home', 'Bugün'], ['plan', 'Baskı sırası'], ['sheets', 'Hazır sayfalar'], ['orders', 'Siparişler'], ['kargo', 'Kargo fişleri'], ['adres', 'Adres hataları'], ['pack', 'Paketleme']];
+const PAGES = [['home', 'Bugün'], ['plan', 'Tasarımları diz'], ['sheets', 'Baskı al'], ['orders', 'Siparişler'], ['kargo', 'Kargo fişleri'], ['adres', 'Adres hataları'], ['pack', 'Paketleme']];
 let PAL = [], PAL_I = 0;
 async function openPalette() {
   $('#palBg').classList.remove('hidden'); $('#palInput').value = ''; $('#palInput').focus();

@@ -1,16 +1,17 @@
 'use strict';
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { sizeAndColor, buildName } = require('./naming');
-const { orderDayFolderName, sizeDirName, workDirs } = require('./folders');
+const { orderDayFolderName, sizeDirName, workDirs, listOrders } = require('./folders');
 
 const QUERY = `query($cursor: String, $search: String) {
   orders(first: 50, after: $cursor, query: $search, sortKey: CREATED_AT) {
     pageInfo { hasNextPage endCursor }
     nodes {
-      id name createdAt cancelledAt edited displayFinancialStatus paymentGatewayNames shippingLine { title }
+      id name createdAt cancelledAt edited displayFinancialStatus displayFulfillmentStatus paymentGatewayNames shippingLine { title }
       lineItems(first: 50) { nodes { id title quantity currentQuantity variantTitle customAttributes { key value } } }
     }
   }
@@ -62,6 +63,7 @@ async function downloadFile(url, dir, baseName) {
   let lastErr;
   for (let i = 1; i <= 3; i++) {
     try {
+      const start = new Date();
       const res = await fetch(url, { signal: AbortSignal.timeout(5 * 60000) });   // buyuk dosya: 5 dk
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       if (!ext) {
@@ -71,6 +73,8 @@ async function downloadFile(url, dir, baseName) {
       await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
       let target = path.join(dir, baseName + ext);
       for (let n = 2; fs.existsSync(target); n++) target = path.join(dir, `${baseName}-Kopya${n}${ext}`);
+      // Dosya zamani = indirmenin basladigi an: tasarim sonradan Teeinblue'da duzeltilirse karsilastirilir
+      try { fs.utimesSync(tmp, start, start); } catch { /* */ }
       fs.renameSync(tmp, target);
       return path.basename(target);
     } catch (e) {
@@ -141,7 +145,7 @@ async function runDownload(cfg, done, log) {
 
   // Klasor: siparisin GELDIGI gun (indirildigi an degil). Ornek: 15.11 23:50'de gelen siparis 15-11-..-SIPARISLER
   const usedFolders = new Set();
-  const result = { checked: orders.length, files: [], pending: [], errors: [], folder: null, folderName: '' };
+  const result = { checked: orders.length, files: [], pending: [], errors: [], folder: null, folderName: '', force: [], links: null };
 
   // Yeniden indirme modu: bu numaradan itibaren daha once indirilmis siparisler de tekrar indirilir
   const redo = Number(cfg.redownloadFrom) > 0 ? Number(cfg.redownloadFrom) : 0;
@@ -186,7 +190,10 @@ async function runDownload(cfg, done, log) {
         i++;
         const baseName = buildName(orderNo, it, i, items.length);
         // Yeniden indirmede ayni dosya zaten bu klasorde (veya _Dizildi'de) varsa kopya olusturma
-        if (redo && existsAny(cfg.downloadDir, baseName)) { result.skipped = (result.skipped || 0) + 1; continue; }
+        if (redo && existsAny(cfg.downloadDir, baseName)) {
+          // Tek siparis icin istendi: eldeki dosya guncel tasarimla degistirilir
+          if (cfg.redownloadOnly) { result.force.push({ order: orderNo, stem: baseName, url: it.url }); continue; }
+          result.skipped = (result.skipped || 0) + 1; continue; }
         const sub = sizeDirName(it.size);
         const dst = sub ? path.join(outDir, sub) : outDir;
         if (sub) fs.mkdirSync(dst, { recursive: true });
@@ -201,8 +208,65 @@ async function runDownload(cfg, done, log) {
       log('error', `#${orderNo} indirilemedi, sonra tekrar denenecek (${e.message})`);
     }
   }
+  if (!redo) result.links = designLinks(orders, done, cfg.colorWords);
   result.folderName = [...usedFolders].join(', ');
   return result;
+}
+
+// ---------- Teeinblue'da sonradan duzeltilen tasarimlar ----------
+// Teeinblue duzeltmede baski linkini degistirmez, ayni linkin arkasindaki resmi yeniler; Shopify'a da haber vermez.
+// Bu yuzden henuz gonderilmemis son siparislerin linkleri tutulur ve dosyanin sunucudaki degisme zamanina bakilir.
+function designLinks(orders, done, colorWords, days = 5) {
+  const out = [];
+  for (const o of orders) {
+    if (o.cancelledAt || !done.has(o.id) || o.displayFulfillmentStatus === 'FULFILLED' || Date.now() - Date.parse(o.createdAt) > days * 864e5) continue;
+    const no = parseInt(String(o.name).replace(/\D/g, ''), 10);
+    const { items } = printItems(o.lineItems.nodes, colorWords);
+    items.forEach((it, i) => out.push({ order: no, at: Date.parse(o.createdAt), stem: buildName(no, it, i + 1, items.length), url: it.url }));
+  }
+  return out;
+}
+const fresh = (url) => url + (url.includes('?') ? '&' : '?') + '_t=' + Date.now();   // ara bellekteki eski resim gelmesin
+// Yereldeki dosyasi sunucudakinden eski olan tasarimlar
+async function findStale(root, links, force) {
+  const local = new Map();
+  for (const g of listOrders(root, 30)) for (const f of g.files) {
+    const stem = f.name.slice(0, f.name.length - path.extname(f.name).length);
+    if (!local.has(stem) || f.status === 'pending') local.set(stem, { name: f.name, path: f.path, mtime: f.mtime, done: f.status === 'arranged' });
+  }
+  const list = links.map((l) => ({ ...l, local: local.get(l.stem) })).filter((l) => l.local), out = [];
+  if (force) return list;
+  let i = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (i < list.length) {
+      const l = list[i++];
+      try {
+        const r = await fetch(fresh(l.url), { method: 'HEAD', signal: AbortSignal.timeout(8000) });
+        const lm = Date.parse(r.headers.get('last-modified') || ''), date = Date.parse(r.headers.get('date') || '');
+        if (!r.ok || !lm) continue;
+        let skew = date ? Date.now() - date : 0;   // bilgisayarin saati yanlis olabilir
+        if (Math.abs(skew) < 5000) skew = 0;
+        if (lm + skew > l.local.mtime) out.push(l);
+      } catch { /* ulasilamadi: sonraki kontrolde bakilir */ }
+    }
+  }));
+  return out;
+}
+const md5 = async (f) => crypto.createHash('md5').update(await fs.promises.readFile(f)).digest('hex');
+// Yeni dosyayi indirir, eskisini kaldirir. requeue: dosya _Dizildi'deyse baski icin yeniden siraya konur.
+// true: degisti, false: icerik ayni. Yeni dosya tam inmeden eskisine dokunulmaz.
+async function replaceDesign(l, { trash, requeue }) {
+  const dir = path.dirname(l.local.path);
+  const tmp = path.join(dir, await downloadFile(fresh(l.url), dir, '.yeni-' + l.stem));
+  try {
+    if ((await md5(tmp)) === (await md5(l.local.path))) {
+      const t = fs.statSync(tmp).mtime; fs.utimesSync(l.local.path, t, t); fs.rmSync(tmp);
+      return false;
+    }
+    await trash(l.local.path);
+    fs.renameSync(tmp, path.join(l.local.done && requeue ? path.dirname(dir) : dir, l.stem + path.extname(tmp)));
+    return true;
+  } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } throw e; }
 }
 
 // Duzenlenen siparis: beklenen dosya adlari yerelde yoksa eski dosyalar baski sirasindan cikarilir (_Duzenlendi) ve yenileri indirilir
@@ -243,7 +307,7 @@ async function syncEdited(cfg, o, orderNo, result, log) {
       result.files.push(file); result.folder = outDir;
     } catch (e) { result.errors.push(`#${orderNo}: ${e.message}`); return; }
   }
-  log('warn', `#${orderNo} Shopify'da düzenlenmiş; baskı dosyası güncellendi (${items.map((x) => [x.size, x.color].filter(Boolean).join(' ')).join(', ')}).${moved ? ' Eski dosya baskı sırasından çıkarıldı.' : ''}${printedOld ? ' DİKKAT: eski ölçü sayfaya dizilmişti, basılmadıysa sayfayı kontrol edin.' : ''}`);
+  log('warn', `#${orderNo} Shopify'da düzenlenmiş; baskı dosyası güncellendi (${items.map((x) => [x.size, x.color].filter(Boolean).join(' ')).join(', ')}).${moved ? ' Eski dosya dizilecek tasarımlardan çıkarıldı.' : ''}${printedOld ? ' DİKKAT: eski ölçü sayfaya dizilmişti, basılmadıysa sayfayı kontrol edin.' : ''}`);
 }
 
 // ---------- Odeme durumu / baski bekletme ----------
@@ -450,4 +514,4 @@ async function fetchOrderBriefs(cfg, nos) {
   }).filter((o) => want.has(o.no));
 }
 
-module.exports = { printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };
+module.exports = { designLinks, findStale, replaceDesign, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };

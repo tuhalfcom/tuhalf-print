@@ -267,7 +267,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
         if (!body.includes('shippingAddress')) data.forEach((o) => delete o.shippingAddress);
         res.end(JSON.stringify({ data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: data } } })); return;
       }
-      if (req.url.startsWith('/f/')) { res.setHeader('content-type', 'image/png'); res.end(PNG); return; }
+      if (req.url.startsWith('/f/')) { res.setHeader('content-type', 'image/png'); const e = (global.EDITED || {})[req.url.split('?')[0]]; res.setHeader('last-modified', new Date(e ? e.at : Date.now() - 1800e3).toUTCString()); res.end(req.method === 'HEAD' ? '' : e ? e.body : PNG); return; }
       res.statusCode = 404; res.end();
     });
   });
@@ -304,6 +304,29 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   const r4 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});
   await t('Yeniden indir: #2267 ve sonrasi tekrar iner, oncekiler inmez (yeni bilgisayar)', () =>
     assert.deepStrictEqual(r4.files.sort(), ['2267-15x21-Cercevesiz-Urun-2.png', '2267-21x30-Beyaz-Urun-1-2Adet.png']));
+  await t('Teeinblue duzeltmesi: ayni linkte yenilenen resim bulunur, eskisi degisir', async () => {
+    const D = require('../src/main/downloader');
+    const links = D.designLinks([...orders].map((o) => JSON.parse(JSON.stringify(o).replace(/URL/g, conf._baseUrl + '/f'))), done, conf.colorWords);
+    assert.deepStrictEqual(links.map((l) => l.stem).sort(), ['2266-30x42-Siyah', '2267-15x21-Cercevesiz-Urun-2', '2267-21x30-Beyaz-Urun-1-2Adet']);
+    assert.strictEqual((await D.findStale(dl, links)).length, 0);
+    const f = F.listOrders(dl, 30).flatMap((g) => g.files).find((x) => x.name === '2266-30x42-Siyah.png').path;
+    F.moveToArranged(f);
+    global.EDITED = { '/f/a.png': { at: Date.now() + 5000, body: 'yeni-tasarim' } };
+    const st = await D.findStale(dl, links);
+    assert.deepStrictEqual(st.map((l) => [l.order, l.local.done]), [[2266, true]]);
+    const meta = { created: Date.now() - 1000, items: [{ fileName: '2266-30x42-Siyah.png', order: 2266 }] };
+    assert.deepStrictEqual(F.staleOrders({ ...meta, created: Date.now() + 1000 }, F.fileTimes(dl)), []);
+    // Cop kutusu hata verirse eski dosya durur, gecici dosya kalmaz
+    await assert.rejects(D.replaceDesign(st[0], { trash: async () => { throw new Error('kilitli'); } }));
+    assert.deepStrictEqual(fs.readdirSync(path.dirname(st[0].local.path)), ['2266-30x42-Siyah.png']);
+    assert.strictEqual(await D.replaceDesign(st[0], { trash: async (p) => fs.rmSync(p), requeue: true }), true);
+    assert.strictEqual(fs.readFileSync(f, 'utf8'), 'yeni-tasarim');   // basilmis eski hali: yenisi siraya dondu
+    assert.deepStrictEqual(F.staleOrders(meta, F.fileTimes(dl)), [2266]);
+    // Icerik ayniysa dokunulmaz
+    const again = (await D.findStale(dl, links, true)).find((l) => l.order === 2266);
+    assert.strictEqual(await D.replaceDesign(again, { trash: async () => { throw new Error('dokunmamali'); } }), false);
+    global.EDITED = {};
+  });
   await t('musteri notu: not + sepet ozellikleri, sistem alanlari haric', () => {
     const { orderNote } = require('../src/main/downloader');
     assert.strictEqual(orderNote({ note: ' Hediye paketi olsun ', customAttributes: [{ key: '_teeinblue', value: 'x' }, { key: 'Hediye notu', value: 'İyi ki doğdun' }, { key: 'utm_source', value: 'ig' }, { key: 'Bos', value: ' ' }] }), 'Hediye paketi olsun');
