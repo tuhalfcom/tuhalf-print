@@ -361,7 +361,7 @@ document.addEventListener('click', async (ev) => {
   if (!t) return;
   if (t.dataset.import) return doImport();
   if (t.dataset.kgo) { KFILTER = t.dataset.kgo === 'offer' ? 'geliver' : t.dataset.kgo; KPAGE = 1; KGO_HOLD = true; }
-  if (t.dataset.copy) { try { await navigator.clipboard.writeText(t.dataset.copy); toast(`#${t.dataset.copy} kopyalandı · DHL sayfasında “Sipariş Numarası ile Sorgulama”ya yapıştırın`); } catch { /* */ } }
+  if (t.dataset.copy) { try { await navigator.clipboard.writeText(t.dataset.copy); toast(`${t.dataset.copy} kopyalandı · ${t.dataset.copyhint || 'takip sayfasındaki kutuya yapıştırın'}`); } catch { /* */ } }
   if (t.dataset.codok) {
     t.disabled = true; t.textContent = 'Denetleniyor…';
     const r = await window.api.codAddrOk(t.dataset.codok);
@@ -725,6 +725,7 @@ const KPRINT_IC = '<svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y
 // Satirin en sagindaki kargo fisi dugmesi: basilmamissa renkli, basildiysa sakin gri, sorunluysa kirmizi
 const kBtn = (key, done, sr, title) => `<button class="btn kfis${done ? ' done' : ''}${sr ? ' sor' : ''}" data-kprint="${esc(key)}" title="${esc(title)}">${KPRINT_IC}<span>${done ? 'Tekrar yazdır' : 'Kargo fişi'}</span></button>`;
 const DHL_TAKIP = 'https://www.dhlecommerce.com.tr/gonderitakip';
+const GELIVER_TAKIP = 'https://geliver.io/takip';
 function renderKargo() {
   if (!KG) return;
   const c = setCounts();
@@ -753,7 +754,7 @@ function renderKargo() {
         : r.etiketli ? '<span class="chip ready">DHL\'e kayıtlı</span>'
         : r.gonderim === 'FULFILLED' ? '<span class="chip pending">Gönderildi</span>' : '<span class="chip unprinted">Yazdırılmadı</span>';
       if (can) act = kBtn(key, !!(r.printedAt || r.etiketli), sr, 'Kapıda ödeme · DHL fişi');
-      if (r.etiketli || r.gonderim === 'FULFILLED') extra += `<button class="btn ghost small" data-url="${DHL_TAKIP}" data-copy="${esc(r.no)}" title="DHL eCommerce gönderi takip sayfasını açar; sipariş numarası panoya kopyalanır">Takip</button>`;
+      if (r.etiketli || r.gonderim === 'FULFILLED') extra += `<button class="btn ghost small" data-url="${DHL_TAKIP}" data-copy="${esc(r.no)}" data-copyhint="DHL sayfasında “Sipariş Numarası ile Sorgulama”ya yapıştırın" title="DHL eCommerce gönderi takip sayfasını açar; sipariş numarası panoya kopyalanır">Takip</button>`;
       if (r.printedAt) extra += `<button class="btn ghost small" data-kunmark="cod:${esc(r.no)}" title="Yazdırılmadı olarak işaretle">↺</button>`;
       if (r.admin) extra += `<button class="btn ghost small" data-url="${esc(r.admin)}" title="Shopify'da aç">Shopify</button>`;
     } else {
@@ -766,7 +767,7 @@ function renderKargo() {
       else if (r.kind === 'offer' && r.pay && r.pay.paid && !r.pay.hold && r.hepsijet) act = `<button class="btn kfis buyk" data-gbuy="${esc(r.id)}" title="HepsiJet teklifini kabul edip etiketi satın alır (Geliver bakiyesinden düşer)"><span>HepsiJet ile al · ${money(r.hepsijet.total)}</span></button>`;
       if (r.printedAt) extra += `<button class="btn ghost small" data-kunmark="geliver:${esc(r.id)}" title="Yazdırılmadı olarak işaretle">↺</button>`;
       if (r.kind === 'offer') extra += `<button class="btn ghost small" data-url="https://app.geliver.io/shipments?statusFilter=GOT_OFFERS">Geliver</button>`;
-      if (r.trackingUrl) extra += `<button class="btn ghost small" data-url="${esc(r.trackingUrl)}">Takip</button>`;
+      if (r.tracking) extra += `<button class="btn ghost small" data-url="${GELIVER_TAKIP}" data-copy="${esc(r.tracking)}" data-copyhint="Geliver takip sayfasındaki “Takip Numarası” kutusuna yapıştırın" title="Geliver gönderi takip sayfasını açar; takip numarası panoya kopyalanır">Takip</button>`;
     }
     if (sr) st = `<span class="chip err">Sorunlu</span><div class="sub warn-text">${esc(sr.not || 'Müşteri değişiklik istedi')} — fişi basmayın</div>` + st;
     if (r.packedAt || packedAtOf(r.no)) st += `<div class="pk-chipline"><span class="chip packed">Paketlendi ${fmtD(r.packedAt || packedAtOf(r.no))}</span></div>`;
