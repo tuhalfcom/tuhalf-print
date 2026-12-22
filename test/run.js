@@ -634,6 +634,32 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.ok(fs.existsSync(p2));
     fs.rmSync(rt, { recursive: true, force: true });
   });
+  await t('pazartesi otomatik baski: zaman, aralik ve siparis secimi', () => {
+    const Y = require('../src/main/yazdir');
+    const mon = (h, m) => new Date(2026, 11, 28, h, m);
+    assert.strictEqual(Y.due(mon(6, 29), '06:30', 0), false); assert.strictEqual(Y.due(mon(6, 30), '06:30', 0), true);
+    assert.strictEqual(Y.due(mon(8, 31), '06:30', 0), false); assert.strictEqual(Y.due(new Date(2026, 11, 29, 6, 35), '06:30', 0), false);
+    assert.strictEqual(Y.due(mon(6, 40), '06:30', mon(6, 30).getTime()), false); assert.strictEqual(Y.due(mon(6, 40), '', 0), false);
+    const w = Y.weekend(mon(6, 30));
+    assert.strictEqual(w.from, new Date(2026, 11, 26, 12, 0).getTime()); assert.strictEqual(w.to, mon(0, 0).getTime());
+    const O = (no, d, x = {}) => ({ no, createdAt: d.toISOString(), note: '', ...x });
+    const sun = new Date(2026, 11, 27, 15, 0);
+    const r = Y.eligible([O(1, new Date(2026, 11, 26, 11, 59)), O(2, new Date(2026, 11, 26, 12, 0)), O(3, sun, { note: 'hediye' }), O(4, sun, { cancelled: true }),
+      O(5, sun, { kotu: true }), O(6, mon(0, 1)), O(7, sun, { fulfillment: 'FULFILLED' }), O(8, sun)], { ...w, hold: (o) => o.kotu });
+    assert.deepStrictEqual([...r.ok], [2, 8]); assert.deepStrictEqual(r.out, { iptal: 1, not: 1, tutulan: 1 });
+  });
+  await t('dogrudan basilan sayfa: PSD olmadan listelenir, bozulunca listeden cikar', async () => {
+    const rt = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tp-direct-')), day = path.join(rt, '27-12-26-SIPARISLER');
+    fs.mkdirSync(path.join(day, '_Sayfalar'), { recursive: true }); fs.mkdirSync(path.join(day, '50x70', '_Dizildi'), { recursive: true });
+    fs.writeFileSync(path.join(day, '50x70', '_Dizildi', '3300-50x70-Siyah.png'), 'x');
+    const js = path.join(day, '_Sayfalar', 'Sayfa-01-4600S.json');
+    fs.writeFileSync(js, JSON.stringify({ direct: true, items: [{ fileName: '3300-50x70-Siyah.png', order: 3300 }] }));
+    fs.writeFileSync(path.join(day, '_Sayfalar', 'Sayfa-02-4600S.json'), JSON.stringify({ items: [] }));   // bozulmus eski sayfa
+    const l = F.listSheets(rt); assert.deepStrictEqual(l.map((s) => s.name), ['Sayfa-01-4600S']);
+    assert.strictEqual((await F.undoSheet(rt, l[0], {}, () => false, async () => { throw new Error('PSD yok'); })).ok, true);
+    assert.strictEqual(F.listSheets(rt).length, 0); assert.ok(fs.existsSync(path.join(day, '50x70', '3300-50x70-Siyah.png')));
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

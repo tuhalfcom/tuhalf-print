@@ -980,3 +980,4 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .kod-tip.on { border-color: var(--line); box-shadow: inset 3px 0 0 var(--ok); }
 .kod-tip.on .kod-dot { background: var(--ok); }
 @media (max-width: 1180px) { .pk-body { grid-template-columns: minmax(0, 1fr) 310px; } .pk-piece { width: 170px; } }
+.auto-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }

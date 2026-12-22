@@ -44,6 +44,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job
 $job.printer = 'T Generic / Text Only'; $job.toFile = "$d\buyuk.prn"; [IO.File]::WriteAllText("$d\b.json", ($job | ConvertTo-Json -Depth 6))
 $sw = [Diagnostics.Stopwatch]::StartNew(); powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\b.json" -Out "$d\b2.json"; Write-Host "7) buyuk $($sw.Elapsed.TotalSeconds)" (Get-Content "$d\b2.json")
 Start-Sleep 4
+node -e "const Y=require('./src/main/yazdir');const j=JSON.parse(require('fs').readFileSync('out/m.json','utf8').replace(/^\uFEFF/,''));(async()=>{console.log('6) program', JSON.stringify(await Y.run({...j,check:true})));console.log('6) olcu', JSON.stringify(await Y.run({...j,check:true,widthMm:1117.6})));console.log('6) yok', JSON.stringify(await Y.run({...j,check:true,printer:'Olmayan Yazıcı'})));})()"
+# Kuyruk: duraklatilmis yaziciya giden is zaman asiminda geri cekilir
+Add-Printer -Name 'T Kuyruk' -DriverName 'Generic / Text Only' -PortName 'LPT1:'
+$job.printer = 'T Kuyruk'; $job.Remove('toFile'); $job.timeoutMin = 0.5; [IO.File]::WriteAllText("$d\q.json", ($job | ConvertTo-Json -Depth 6))
+(Get-CimInstance Win32_Printer -Filter "Name='T Kuyruk'") | Invoke-CimMethod -MethodName Pause | Out-Null
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\q.json" -Out "$d\q2.json"; Write-Host "5) kuyruk" (Get-Content "$d\q2.json") "kalan is:" @(Get-PrintJob -PrinterName 'T Kuyruk').Count
 pip install pymupdf 2>&1 | Out-Null
 if (Test-Path "$d\sayfa.pdf") { python -c "import fitz,base64;p=fitz.open(r'out/sayfa.pdf');print('9) boyut',[x*25.4/72 for x in p[0].rect[2:]],len(p));b=p[0].get_pixmap(dpi=30).tobytes('png');print('PNG64',base64.b64encode(b).decode())" }
 Start-Sleep 5; Get-ChildItem out | Format-Table Name, Length | Out-String | Write-Host
