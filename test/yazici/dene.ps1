@@ -5,6 +5,9 @@ Get-Printer | Format-Table Name, DriverName | Out-String | Write-Host
 if (-not (Get-Printer -Name 'Microsoft Print to PDF' -ErrorAction SilentlyContinue)) {
   Enable-WindowsOptionalFeature -Online -FeatureName Printing-PrintToPDFServices-Features -NoRestart | Out-String | Write-Host
 }
+foreach ($d in 'Microsoft PS Class Driver','MS Publisher Color Printer','MS Publisher Imagesetter','Microsoft XPS Document Writer v4','Microsoft PCL6 Class Driver','Generic / Text Only','Microsoft enhanced Point and Print compatibility driver') {
+  try { Add-PrinterDriver -Name $d; Add-Printer -Name "T $d" -DriverName $d -PortName 'FILE:' ; Write-Host "SURUCU VAR $d" } catch { Write-Host "SURUCU YOK $d $($_.Exception.Message)" }
+}
 Add-Type -AssemblyName System.Drawing
 function Img($p, $w, $h, $col) {
   $b = New-Object System.Drawing.Bitmap $w, $h; $g = [System.Drawing.Graphics]::FromImage($b)
@@ -27,4 +30,10 @@ foreach ($k in @(($base + @{ check = $true; items = @() }), $job, ($base.Clone()
   powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\job$i.json" -Out "$d\sonuc$i.json"
   Write-Host "$i) $($sw.Elapsed.TotalSeconds) sn" (Get-Content "$d\sonuc$i.json")
 }
+foreach ($n in (Get-Printer).Name) {
+  $k = $base.Clone(); $k.printer = $n; $k.check = $true; $k.items = @(); [IO.File]::WriteAllText("$d\k.json", ($k | ConvertTo-Json -Depth 6))
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File src\main\yazdir.ps1 -Job "$d\k.json" -Out "$d\k2.json"; Write-Host "9) $n" (Get-Content "$d\k2.json")
+}
+pip install pymupdf 2>&1 | Out-Null
+if (Test-Path "$d\sayfa.pdf") { python -c "import fitz,base64;p=fitz.open(r'out/sayfa.pdf');print('9) boyut',[x*25.4/72 for x in p[0].rect[2:]],len(p));b=p[0].get_pixmap(dpi=18).tobytes('png');print('PNG64',base64.b64encode(b).decode())" }
 Start-Sleep 5; Get-ChildItem out | Format-Table Name, Length | Out-String | Write-Host
