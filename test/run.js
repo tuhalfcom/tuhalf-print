@@ -586,6 +586,31 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(await K.shipmentIndex().forOrder('', 3207, 'x', f), []);            // anahtar yok: sorgu yapilmaz
     await assert.rejects(K.shipmentIndex().forOrder('tok', 1, '2', async () => new Response('{}', { status: 500 })), /HTTP 500/);
   });
+  await t('iptal edilen siparisin tum dosyalari bulunur; bozulan sayfa siraya doner', async () => {
+    const rt = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tp-iptal-'));
+    const day = path.join(rt, '22-12-26-SIPARISLER');
+    const put = (...p) => { const f = path.join(day, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); return f; };
+    put('30x42', '3001-30x42-Siyah.png'); put('50x70', '_Dizildi', '3001-50x70-Siyah-Urun-2.png'); put('_Duzenlendi', '3001-21x30-Siyah.png');
+    put('50x70', '_Dizildi', '3002-50x70-Siyah.png'); put('50x70', '3003-50x70-Siyah-3Adet.png');
+    const psd = put('_Sayfalar', 'Sayfa-01-4600S.psd');
+    const items = ['3001-50x70-Siyah-Urun-2.png', '3002-50x70-Siyah.png', '3003-50x70-Siyah-3Adet.png'].map((n) => ({ fileName: n, order: parseInt(n, 10) }));
+    fs.writeFileSync(psd.replace('.psd', '.json'), JSON.stringify({ items }));
+    const gone = (no) => no === 3001;
+    assert.strictEqual(F.filesOfOrders(rt, gone).length, 3);
+    const arr = { '3003-50x70-Siyah-3Adet.png': 2 };
+    const r = await F.undoSheet(rt, F.listSheets(rt)[0], arr, gone, async (p) => fs.rmSync(p));
+    assert.deepStrictEqual([r.ok, r.restored], [true, 2]);
+    assert.ok(fs.existsSync(path.join(day, '50x70', '3002-50x70-Siyah.png')));
+    assert.ok(fs.existsSync(path.join(day, '50x70', '_Dizildi', '3001-50x70-Siyah-Urun-2.png')));   // iptal: siraya donmez
+    assert.strictEqual(arr['3003-50x70-Siyah-3Adet.png'], 1);
+    assert.strictEqual(F.listSheets(rt).length, 0); assert.strictEqual(F.nextSheetNo(path.dirname(psd)), 2);
+    // Kaynagi olmayan sayfa bozulmaz
+    const p2 = put('_Sayfalar', 'Sayfa-02-4600S.psd');
+    fs.writeFileSync(p2.replace('.psd', '.json'), JSON.stringify({ items: [{ fileName: '3009-50x70-Siyah.png', order: 3009 }] }));
+    assert.strictEqual((await F.undoSheet(rt, F.listSheets(rt)[0], arr, gone, async (p) => fs.rmSync(p))).ok, false);
+    assert.ok(fs.existsSync(p2));
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

@@ -180,17 +180,25 @@ async function loadPlan() {
   $('#heldBox').classList.toggle('hidden', !pay.length);
   $('#heldTitle').textContent = `Ödeme bekleniyor (${pay.length})`;
   $('#heldList').innerHTML = pay.map((h) => `<span class="tag hold" title="${esc(h.reason)}">${esc(h.name)} · ${esc(h.reason)}</span>`).join('');
+  const two = (p.allPrinters || []).length > 1;
+  $('#pMode').classList.toggle('hidden', !two);
+  if (two) {
+    $('#pModeSeg').innerHTML = [{ id: 'both', name: 'İki yazıcıya dağıt' }, ...p.allPrinters.map((x) => ({ id: x.id, name: `Sadece ${x.name}` }))]
+      .map((x) => `<button data-pmode="${x.id}" class="${p.mode === x.id ? 'active' : ''}">${esc(x.name)}</button>`).join('');
+    $('#pModeNote').textContent = p.mode === 'both' ? 'Tasarımlar ebadına göre ayrılır.' : `Tüm ebatlar ${p.printers[0].name} için diziliyor.`;
+  }
   $('#btnBuild').disabled = !p.sheets.length || !!STATUS.job;
   $('#btnBuild').lastChild.textContent = p.sheets.length ? `Sayfaları hazırla (${p.sheets.length})` : 'Sayfaları hazırla';
   const fmt = (n) => String(n).replace('.', ',');
   $('#rollInfo').textContent = (p.printers || []).map((x) => `${x.name}: ${fmt(x.width)} mm${x.sizes.length ? ' (' + x.sizes.join(', ') + ')' : ''}`).join(' · ');
   const fills = p.sheets.map(fillOf);
   if (fills.length) $('#planSummary').textContent += ` · ortalama doluluk %${Math.round(fills.reduce((a, b) => a + b, 0) / fills.length)}`;
+  if (p.skipped.length) $('#planSummary').textContent += ` · ${p.skipped.length} baskı ruloya sığmıyor`;
   let html = '', n = 0;
   for (const pr of p.printers || [{ id: 'a', name: prName('a') }]) {
     const list = p.sheets.filter((s) => (s.printer || 'a') === pr.id);
     if (!list.length) continue;
-    html += `<div class="pr-head"><span class="pr-dot pr-${esc(pr.id)}"></span><b>${esc(pr.name)}</b><span class="muted small">${list.length} sayfa · ${list.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0)} baskı${pr.sizes && pr.sizes.length ? ' · ' + esc(pr.sizes.join(', ')) : ' · diğer ebatlar'}</span></div>`;
+    html += `<div class="pr-head"><span class="pr-dot pr-${esc(pr.id)}"></span><b>${esc(pr.name)}</b><span class="muted small">${list.length} sayfa · ${list.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0)} baskı${pr.sizes && pr.sizes.length ? ' · ' + esc(pr.sizes.join(', ')) : p.mode === 'both' ? ' · diğer ebatlar' : ' · tüm ebatlar'}</span></div>`;
     html += list.map((s) => {
       n++;
       const designs = s.items.filter((i) => !i.card).length, f = fillOf(s);
@@ -233,6 +241,17 @@ async function loadSheets() {
     ? '<div class="empty-state"><span class="es-ic">⟲</span><b>Henüz basılan sayfa yok</b><span>Basılan sayfalar burada gün gün listelenir; yanlış işaretleneni “Basılmadı” yapabilirsiniz.</span></div>'
     : `<div class="empty-state"><span class="es-ic">✓</span><b>Basılacak sayfa yok</b><span>${PLAN && PLAN.sheets.length ? `Baskı sırasında ${PLAN.sheets.length} sayfa hazırlanmayı bekliyor.` : 'Yeni siparişler gelince Baskı sırasında dizilir.'}</span>${PLAN && PLAN.sheets.length ? '<button class="btn primary" data-view="plan">Baskı sırasını aç</button>' : ''}</div>`);
 }
+document.addEventListener('click', async (e) => {
+  const t = e.target.closest('[data-pmode],[data-relay]');
+  if (!t || t.classList.contains('active')) return;
+  t.disabled = true;
+  const r = t.dataset.relay ? await window.api.sheetRelay(t.dataset.relay) : await window.api.printerMode(t.dataset.pmode);
+  t.disabled = false;
+  if (r && r.error) toast(r.error, true);
+  else if (r && r.failed && r.failed.length) toast(`Yeniden dizilemeyen sayfa: ${r.failed.join(', ')}`, true);
+  else if (r && r.count) toast(`${r.count} sayfanın tasarımları baskı sırasına döndü. “Sayfaları hazırla”ya basın.`);
+  refreshAll();
+});
 let SHEET_TAB = 'todo';
 var KGO_HOLD = false;   // ana ekrandan belirli bir sekmeyle gelinince Kargo fişleri 'Tüm siparişler'e dönmesin
 // Sayfadaki siparisler: tasarim basilinca fisi hemen pesine basmak icin her siparisin fis dugmesi
@@ -266,6 +285,7 @@ function sheetCard(s) {
       <div class="sheet-info"><b>${esc(s.name)}</b>${chip}</div>
       <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card).length} baskı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
       ${bad.length ? `<div class="od-warn sor small"><b>Sorunlu sipariş var: ${bad.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın; Photoshop'ta o tasarımı çıkarın ya da sorun çözülünce basın.</span></div>` : ''}
+      ${!s.printedAt && s.cancelled && s.cancelled.length ? `<div class="od-warn sor small"><b>İptal edilen sipariş var: ${s.cancelled.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">İptali çıkar, yeniden diz</button></div>` : ''}
       ${sheetOrders(m)}
       <div class="sheet-actions">
         <button class="btn print small${s.printedAt ? ' done' : ''}" data-print="${esc(s.path)}"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>${s.printedAt ? 'Tekrar bas' : 'Print'}</button>
@@ -403,7 +423,7 @@ document.addEventListener('click', async (ev) => {
   if (t.dataset.view) return setView(t.dataset.view);
   if (t.dataset.goto) return gotoPref(t.dataset.goto);
   if (t.dataset.scroll) { $('#orders').scrollTo({ top: 0, behavior: 'smooth' }); return; }
-  if (t.dataset.ps) { const r = await window.api.openInPhotoshop(t.dataset.ps); if (r && r.error) toast(r.error, true); else toast('Photoshop\'ta açılıyor…'); return; }
+  if (t.dataset.ps) { const r = await window.api.openInPhotoshop(t.dataset.ps); if (r && r.canceled) return; if (r && r.error) toast(r.error, true); else toast('Photoshop\'ta açılıyor…'); return; }
   if (t.dataset.mark) { await window.api.markPrinted(t.dataset.mark, !!t.dataset.on); return refreshAll(); }
   if (t.dataset.open) return window.api.openPath(t.dataset.open);
   if (t.dataset.show) return window.api.showItem(t.dataset.show);

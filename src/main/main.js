@@ -49,7 +49,8 @@ function defaults() {
     // Paketleme: kod okutulunca fisi sormadan yazdir; siyah disi cercevede renk onayi iste
     pack: { autoPrint: true, colorConfirm: true, preview: false },
     // Iki yazici: buyuk ebatlar (50x70, 70x100) 44 inc rulolu buyuk yaziciya, kalan her sey kucuk yaziciya
-    printers: { a: { name: 'Canon 2600S' }, b: { name: 'Canon 4600S', enabled: true, sizes: '50x70, 70x100', rollWidthMm: 1117.6, maxLengthMm: 1050 } },
+    // mode: both = ebadina gore dagit, a / b = hepsini tek yaziciya diz (or. digerinin rulosu bitti)
+    printers: { mode: 'both', a: { name: 'Canon 2600S' }, b: { name: 'Canon 4600S', enabled: true, sizes: '50x70, 70x100', rollWidthMm: 1117.6, maxLengthMm: 1050 } },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14 },
     photoshopPath: '', schema: 4,
@@ -173,8 +174,10 @@ function updatePay(list) {
   if (!list || !list.length) return;
   const pay = { ...(state.data.pay || {}) };
   const now = Date.now();
+  let cancelled = false;
   for (const p of list) {
     if (!p.no) continue;
+    if (p.cancelled && !(pay[p.no] || {}).cancelled) cancelled = true;
     const before = holdReason(pay[p.no]);
     pay[p.no] = { cancelled: p.cancelled, financial: p.financial, gateways: p.gateways, shipping: p.shipping, at: now };
     const after = holdReason(pay[p.no]);
@@ -182,13 +185,46 @@ function updatePay(list) {
   }
   for (const k of Object.keys(pay)) if (now - pay[k].at > 120 * 864e5) delete pay[k];
   state.data.pay = pay; state.save();
+  if (cancelled) setTimeout(() => purgeCancelled().catch(() => {}), 0);
 }
-// Bekletilen siparislerin guncel durumunu Shopify'dan tekrar sor
+// ---------- Iptal edilen siparislerin baski dosyalarini sil ----------
+// Dosya klasorde kalirsa Bridge / Photoshop'tan yanlislikla basilabilir. Geri Donusum Kutusu'na gonderilir;
+// ag klasorunde cop kutusu yoksa dogrudan silinir.
+const isCancelled = (no) => !!((state.data.pay || {})[Number(no)] || {}).cancelled;
+async function trash(p) { try { await shell.trashItem(p); } catch { /* cop kutusu yok */ } if (fs.existsSync(p)) fs.rmSync(p); }
+let purging = false;
+async function purgeCancelled() {
+  const root = downloadDir();
+  if (purging || status.job || !root || !fs.existsSync(root)) return;   // sayfa hazirlanirken dokunma, sonraki kontrolde silinir
+  const files = F.filesOfOrders(root, isCancelled);
+  if (!files.length) return;
+  if (!Shared.lock(root, 'sayfa-hazirlama', stationName()).ok) return;
+  purging = true;
+  try {
+    syncShared();
+    const arranged = { ...(state.data.arranged || {}) }, gone = new Map();
+    for (const f of files) {
+      try { await trash(f.path); delete arranged[f.name]; gone.set(f.order, (gone.get(f.order) || 0) + 1); }
+      catch (e) { log('warn', `#${f.order} iptal edildi ama ${f.name} silinemedi (dosya açık olabilir), tekrar denenecek: ${e.message}`); }
+    }
+    state.data.arranged = arranged; state.data.arrangedAt = Date.now(); state.save(); syncShared();
+    const sheets = F.listSheets(root), printed = state.data.printed || {};
+    for (const [no, n] of gone) {
+      const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => !i.card && Number(i.order) === no));
+      const todo = on.filter((s) => !printed[s.path]).map((s) => s.name), done = on.filter((s) => printed[s.path]).map((s) => s.name);
+      const extra = (todo.length ? ` ${todo.join(', ')} sayfasında duruyor: Hazır sayfalar'dan yeniden dizin.` : '') + (done.length ? ` ${done.join(', ')} ile basılmıştı: baskıyı ayırın.` : '');
+      log('warn', `#${no} iptal edildi, ${n} baskı dosyası silindi.${extra}`);
+      notify(`#${no} iptal edildi`, `Baskı dosyası silindi.${extra}`);
+    }
+  } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); send('refresh'); }
+}
+// Siradaki ve basilmamis sayfalardaki siparislerin guncel durumunu Shopify'dan sor (iptal / odeme)
 async function refreshHeld(skip) {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return;
   const nos = new Set();
-  for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (holdOf(it.order) && !(skip && skip.has(it.order))) nos.add(it.order);
+  for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (it.order && !(skip && skip.has(it.order))) nos.add(it.order);
+  for (const s of F.listSheets(root).slice(0, 40)) if (!(state.data.printed || {})[s.path]) for (const i of (s.meta && s.meta.items) || []) { const no = Number(i.order); if (!i.card && no && !(skip && skip.has(no))) nos.add(no); }
   if (nos.size) updatePay(await fetchPayStatuses(config.data, Array.from(nos)));
 }
 
@@ -252,6 +288,7 @@ async function checkNow(opts = {}) {
     status.lastError = e.message; log('error', e.message);
     return { error: e.message };
   } finally {
+    purgeCancelled().catch((e) => log('warn', 'İptal edilen siparişlerin dosyaları silinemedi: ' + e.message));
     if (status.runId === runId) { status.running = false; status.lastCheck = Date.now(); schedule(); pushStatus(); }
   }
 }
@@ -330,7 +367,10 @@ function printerList() {
   if (P.b && P.b.enabled !== false && +P.b.rollWidthMm > 0) out.push({ id: 'b', name: P.b.name || 'Canon 4600S', width: +P.b.rollWidthMm, maxLength: +P.b.maxLengthMm || 1050, sizes: String(P.b.sizes || '').split(/[,;]+/).map(normSize).filter(Boolean) });
   return out;
 }
-function printerFor(size) { const n = normSize(size), list = printerList(); return list.find((p) => p.sizes.includes(n)) || list[0]; }
+// Baski sirasindaki secim: iki yaziciya dagit ya da tek yazicida kal
+function printerMode() { const m = (config.data.printers || {}).mode; return printerList().length > 1 && (m === 'a' || m === 'b') ? m : 'both'; }
+function activePrinters() { const m = printerMode(), l = printerList(); return m === 'both' ? l : l.filter((p) => p.id === m); }
+function printerFor(size) { const n = normSize(size), list = activePrinters(); return list.find((p) => p.sizes.includes(n)) || list[0]; }
 const printerTag = (p) => ((p && p.name) || '').replace(/^canon\s*/i, '').replace(/[^\w.]+/g, '') || (p && p.id) || 'A';
 
 // Doluluk: yazici son tasarimdan sonra keser, sayfanin kullanilan boyuna gore hesaplanir
@@ -348,7 +388,7 @@ function plan() {
   const { bad, newestFolder } = all;
   const held = [], items = [];
   for (const it of all.items) { const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
-  const printers = printerList();
+  const printers = activePrinters();
   const base = packCfg();
   const memoKey = JSON.stringify([items.map((i) => i.id + ':' + i.w + 'x' + i.h + (i.lockPortrait ? 'L' : '')), base, printers]);
   let groups;
@@ -362,7 +402,7 @@ function plan() {
   }
   const sheets = [], skipped = [];
   for (const { p, res } of groups) {
-    skipped.push(...res.skipped.map((i) => `${i.name} (${p.name} rulosuna sığmıyor)`));
+    skipped.push(...res.skipped.map((i) => `${i.name} — ${p.name} rulosuna sığmıyor${printerMode() !== 'both' ? ', diğer yazıcı seçilene kadar bekler' : ''}`));
     for (const s of res.sheets) sheets.push({
       printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
       items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
@@ -375,11 +415,67 @@ function plan() {
   return {
     sheets, skipped, waiting: [], waitingFiles: [], bad, newestFolder,
     printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
+    mode: printerMode(), allPrinters: printerList().map((p) => ({ id: p.id, name: p.name })),
     held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
 
+// Hazir sayfalari bozup tasarimlarini yeniden siraya koyar (iptal cikarma / yazici degisikligi)
+async function relaySheets(list) {
+  if (status.job || purging) throw new Error('Başka bir işlem sürüyor.');
+  const root = downloadDir();
+  const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
+  if (!lk.ok) throw new Error(`Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor. Bitince tekrar deneyin.`);
+  try {
+    purging = true;
+    syncShared();
+    const arranged = { ...(state.data.arranged || {}) };
+    let ok = 0; const failed = [];
+    for (const s of list) {
+      if ((state.data.printed || {})[s.path]) continue;
+      try {
+        const r = await F.undoSheet(root, s, arranged, isCancelled, trash);
+        if (r.ok) { ok++; log('ok', `${s.name} bozuldu, ${r.restored} dosya baskı sırasına geri döndü.`); }
+        else { failed.push(s.name); log('warn', `${s.name} yeniden dizilemedi: kaynak dosya bulunamadı (${r.missing.join(', ') || 'sayfa bilgisi yok'}).`); }
+      } catch (e) { failed.push(s.name); log('error', `${s.name} yeniden dizilemedi: ${e.message}`); }
+    }
+    state.data.arranged = arranged; state.data.arrangedAt = Date.now(); state.save(); syncShared();
+    return { ok: true, count: ok, failed };
+  } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); send('refresh'); }
+}
+const RELAY_NOTE = "Bu sayfalar Photoshop'ta açıksa kapatın, eskisini basmayın. Elle bastığınız sayfa varsa önce “Basıldı işaretle” yapın; yoksa tasarımları ikinci kez basılır.";
+ipcMain.handle('sheet-relay', async (_e, p) => {
+  try {
+    const s = F.listSheets(downloadDir()).find((x) => x.path === p);
+    if (!s) return { error: 'Sayfa bulunamadı.' };
+    const c = await ask({ type: 'question', title: 'Sayfayı yeniden diz', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', 'Yeniden diz'],
+      message: `${s.name} bozulup tasarımları baskı sırasına geri konsun mu? İptal edilen siparişler geri konmaz.`, detail: RELAY_NOTE });
+    if (c.response !== 1) return { canceled: true };
+    return await relaySheets([s]);
+  } catch (e) { return { error: e.message }; }
+});
+ipcMain.handle('printer-mode', async (_e, mode) => {
+  try {
+    if (!['both', 'a', 'b'].includes(mode)) return { error: 'Geçersiz seçim.' };
+    if (status.job) return { error: 'Sayfalar hazırlanırken yazıcı seçimi değiştirilemez.' };
+    config.set({ printers: { mode } });
+    const p = activePrinters()[0];
+    log('info', mode === 'both' ? 'Tasarımlar ebadına göre iki yazıcıya dağıtılıyor.' : `Tüm tasarımlar ${p.name} yazıcısına diziliyor.`);
+    send('refresh');
+    if (mode === 'both') return { ok: true };
+    // Diger yazici icin hazirlanmis, basilmamis sayfalar: bu yaziciya sigan tasarimi varsa yeniden dizmeyi oner
+    const m = 2 * (Number(config.data.print.marginMm) || 0), W = p.width - m, L = p.maxLength - m;
+    const fits = (i) => !i.card && ((i.wMm <= W && i.hMm <= L) || (i.hMm <= W && i.wMm <= L));
+    const list = F.listSheets(downloadDir()).filter((s) => s.meta && !(state.data.printed || {})[s.path] && (s.meta.printer || 'a') !== mode && (s.meta.items || []).some(fits));
+    if (!list.length) return { ok: true };
+    const c = await ask({ type: 'question', title: 'Hazır sayfalar da taşınsın mı?', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Olduğu gibi kalsın', `${p.name} için yeniden diz`],
+      message: `Diğer yazıcı için hazırlanmış ${list.length} basılmamış sayfa var. Bozulup ${p.name} için yeniden dizilsin mi?`, detail: list.map((s) => s.name).join(', ') + '\n\n' + RELAY_NOTE });
+    return c.response === 1 ? await relaySheets(list) : { ok: true };
+  } catch (e) { return { error: e.message }; }
+});
+
 async function buildSheets(force) {
+  if (purging) throw new Error('Baskı dosyaları düzenleniyor, birkaç saniye sonra tekrar deneyin.');
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
   const root = downloadDir();
   const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
@@ -606,7 +702,8 @@ ipcMain.handle('sheets', async () => {
   const out = list.map((s) => {
     const meta = s.meta ? { ...s.meta, items: (s.meta.items || []).map((i) => ({ ...i })) } : null;
     if (meta) for (const i of meta.items) { if (i.card) i.thumb = cardThumb; else items.push(i); }
-    return { ...s, meta, printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
+    const cancelled = [...new Set(((meta && meta.items) || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => Number(i.order)))];
+    return { ...s, meta, cancelled, printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
   });
   await thumbAll(items, (i) => thumbs.get(i.fileName));
   return out;
@@ -1646,6 +1743,12 @@ ipcMain.handle('reset-files', async () => {
 ipcMain.handle('open-in-ps', async (_e, p) => {
   if (!p || !fs.existsSync(p)) return { error: 'Dosya bulunamadı.' };
   const m = /\.psd$/i.test(p) ? sheetMeta(p) : null;
+  const iptal = m ? [...new Set((m.items || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => '#' + i.order))] : [];
+  if (iptal.length) {
+    const c = await ask({ type: 'warning', title: 'İptal edilen sipariş var', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de aç'],
+      message: `${path.basename(p, '.psd')} sayfasında iptal edilen sipariş var: ${iptal.join(', ')}`, detail: 'Basmadan önce o tasarımı çıkarın ya da sayfa kartından “İptali çıkar, yeniden diz”e basın.' });
+    if (c.response !== 1) return { canceled: true };
+  }
   const minFill = Number(config.data.print.minFill) || 0;
   if (m && minFill && fillOfMeta(m) < minFill) {
     const c = await ask({ type: 'warning', title: 'Sayfa tam dolu değil', noLink: true, defaultId: 0, cancelId: 0, buttons: ['İptal', 'Yine de aç'],

@@ -59,6 +59,7 @@
           <div class="page-titles"><h1>Baskı sırası</h1><p>Her tasarım hemen bir sayfaya yerleşir; ebadına göre doğru yazıcıya ayrılır. <span id="rollInfo"></span></p></div>
           <div class="page-actions"><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
         </header>
+      <div class="pmode hidden" id="pMode"><b>Yazıcı</b><div class="seg" id="pModeSeg"></div><span class="muted small" id="pModeNote"></span></div>
       <div class="infobar" id="planSummary">—</div>
         <div class="kod-tip hidden" id="kodTip"></div>
         <div class="artboards" id="plan"></div>
@@ -300,7 +301,7 @@
         </details>
       </div>
       <h4 id="set-print">Baskı</h4>
-      <p class="muted small">Tasarımlar ebadına göre iki yazıcıya ayrılır. Büyük yazıcıya yazılan ebatlar orada, kalan tüm ebatlar küçük yazıcıda basılır.</p>
+      <p class="muted small">Tasarımlar ebadına göre iki yazıcıya ayrılır. Büyük yazıcıya yazılan ebatlar orada, kalan tüm ebatlar küçük yazıcıda basılır. Bir yazıcının rulosu bittiyse Baskı sırası ekranının üstünden tek yazıcı seçin.</p>
       <div class="printer-box">
         <b>Küçük yazıcı</b>
         <div class="row2">

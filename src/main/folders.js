@@ -177,4 +177,39 @@ function moveToArranged(file) {
   fs.renameSync(file, target);
 }
 
-module.exports = { orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+// Iptal edilen siparislerin baski dosyalari: siradaki, _Dizildi ve _Duzenlendi icindekiler
+function filesOfOrders(root, match) {
+  const out = [];
+  for (const f of listDayFolders(root)) {
+    const dirs = workDirs(f.path).flatMap((d) => [d, path.join(d, '_Dizildi')]).concat(path.join(f.path, '_Duzenlendi'));
+    for (const d of dirs) for (const x of listImages(d)) if (x.info && match(x.info.order)) out.push({ order: x.info.order, name: x.name, path: x.path });
+  }
+  return out;
+}
+
+// Hazirlanmis (basilmamis) sayfayi bozar: tasarimlari baski sirasina geri koyar, PSD'yi kaldirir.
+// skip(no): geri konmayacak siparis (iptal). arranged yerinde guncellenir. .json durur: ayni sayfa numarasi tekrar kullanilmaz.
+async function undoSheet(root, sheet, arranged, skip, remove) {
+  const need = new Map();
+  for (const it of (sheet.meta && sheet.meta.items) || []) {
+    if (it.card || !it.fileName || skip(Number(it.order))) continue;
+    need.set(it.fileName, (need.get(it.fileName) || 0) + 1);
+  }
+  const where = new Map();
+  for (const f of listDayFolders(root)) for (const d of workDirs(f.path)) {
+    for (const x of listImages(path.join(d, '_Dizildi'))) if (need.has(x.name) && !where.has(x.name)) where.set(x.name, { path: x.path, done: true });
+    for (const x of listImages(d)) if (need.has(x.name)) where.set(x.name, { path: x.path, done: false });
+  }
+  const missing = [...need.keys()].filter((n) => !where.has(n));
+  if (missing.length || !sheet.meta) return { ok: false, missing };
+  await remove(sheet.path);
+  for (const [name, n] of need) {
+    const w = where.get(name), info = parseName(name);
+    const left = (w.done ? (info && info.qty) || 1 : arranged[name] || 0) - n;
+    if (w.done) fs.renameSync(w.path, path.join(path.dirname(path.dirname(w.path)), name));
+    if (left > 0) arranged[name] = left; else delete arranged[name];
+  }
+  return { ok: true, restored: need.size, missing: [] };
+}
+
+module.exports = { filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

@@ -798,6 +798,8 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .btn.kbtn.danger, .btn.danger { border-color: rgba(242,89,108,.6) !important; color: #ffb3bd !important; background: rgba(242,89,108,.08) !important; }
 .pr-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 6px 0 -4px; }
 .pr-head b { font-size: 14px; }
+.pmode { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 14px; }
+.pmode b { font-size: 13px; }
 .pr-dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; vertical-align: 0; background: #6aa0ff; }
 .pr-dot.pr-b { background: #b48cff; }
 .sheet-card.is-printed { border-color: rgba(62,207,142,.5); }
