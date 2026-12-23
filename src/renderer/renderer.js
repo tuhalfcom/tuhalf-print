@@ -171,6 +171,9 @@ async function loadPlan() {
   const p = await window.api.plan(true);
   PLAN = p;
   for (const el of document.querySelectorAll('[data-count="plan"]')) { el.textContent = p.sheets.length; el.classList.toggle('hidden', !p.sheets.length); }
+  $('#shipBox').classList.toggle('hidden', !p.shipped.length);
+  $('#shipTitle').textContent = `Kargoya verilmiş ${p.shipped.length} sipariş`;
+  $('#shipList').innerHTML = p.shipped.map((n) => `<button class="btn small" data-lay="${n}">#${n}</button>`).join('');
   const sor = (p.held || []).filter((h) => h.sorunlu), pay = (p.held || []).filter((h) => !h.sorunlu);
   $('#planSummary').textContent = (p.count ? `${p.placed} baskı → ${p.sheets.length} sayfa` : 'Dizilecek dosya yok')
     + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '');
@@ -252,6 +255,19 @@ document.addEventListener('click', async (e) => {
   else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Sayfaları hazırla”ya basın.`);
   refreshAll();
 });
+$('#handForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const r = await window.api.handPrinted($('#handNos').value);
+  if (r.error) return toast(r.error, true);
+  const l = (a) => a.map((n) => '#' + n).join(', '), on = Object.entries(r.onSheet), msg = [];
+  if (r.ok.length) msg.push(`Basıldı işaretlendi: ${l(r.ok)}`);
+  for (const [n, s] of on) msg.push(`#${n} hazır sayfada (${s.join(', ')}): “Baskı al” ekranından işaretleyin`);
+  if (r.missing.length) msg.push(`Dosyası bulunamadı: ${l(r.missing)}`);
+  toast(msg.join(' · '), !!(on.length || r.missing.length));
+  $('#handNos').value = [...on.map(([n]) => n), ...r.missing].join(', ');
+  refreshAll();
+};
+$('#shipList').onclick = async (e) => { const b = e.target.closest('[data-lay]'); if (b) { await window.api.layAnyway(b.dataset.lay); toast(`#${b.dataset.lay} dizilecek tasarımlara alındı`); refreshAll(); } };
 let SHEET_TAB = 'todo';
 var KGO_HOLD = false;   // ana ekrandan belirli bir sekmeyle gelinince Kargo fişleri 'Tüm siparişler'e dönmesin
 // Sayfadaki siparisler: tasarim basilinca fisi hemen pesine basmak icin her siparisin fis dugmesi
@@ -289,7 +305,7 @@ function sheetCard(s) {
       ${s.stale && s.stale.length ? `<div class="od-warn sor small"><b>Tasarımı güncellenen sipariş var: ${s.stale.map((n) => '#' + n).join(', ')}</b><span>Bu sayfada eski hali duruyor, basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">Yeni tasarımla yeniden diz</button></div>` : ''}
       ${sheetOrders(m)}
       <div class="sheet-actions">
-        ${m && m.direct ? (s.printedAt ? '<span class="muted small">Photoshop olmadan basıldı</span>' : `<button class="btn small" data-relay="${esc(s.path)}">Yeniden diz</button>`) : `
+        ${m && m.direct ? (s.printedAt ? '<span class="muted small">' + (m.manual ? 'Elle basıldı' : 'Photoshop olmadan basıldı') + '</span>' : `<button class="btn small" data-relay="${esc(s.path)}">Yeniden diz</button>`) : `
         <button class="btn print small${s.printedAt ? ' done' : ''}" data-print="${esc(s.path)}"><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg>${s.printedAt ? 'Tekrar bas' : 'Print'}</button>
         <button class="btn small ps" data-ps="${esc(s.path)}" title="PSD dosyasını Photoshop'ta aç">Photoshop'ta aç</button>
         <button class="btn ghost small" data-show="${esc(s.path)}" title="Klasörde göster">Klasörde göster</button>`}
@@ -1109,10 +1125,10 @@ $('#btnRedownload').onclick = async () => {
   if (!(n > 0)) return toast('Sipariş numarası girin (ör. 2266).', true);
   const b = $('#btnRedownload'); b.disabled = true; b.textContent = 'İndiriliyor…';
   try {
-    const r = await window.api.redownload(n);
+    const r = await window.api.redownload(n, $('#redoUnshipped').checked);
     if (r && r.busy) toast('Şu an kontrol yapılıyor, birazdan tekrar deneyin.', true);
     else if (r && r.error) toast(r.error, true);
-    else { toast(`#${n} ve sonrası: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} zaten vardı` : '')); refreshAll(); }
+    else { toast(`#${n} ve sonrası: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} zaten vardı` : '') + (r.shipped ? `, ${r.shipped} gönderilmiş sipariş atlandı` : '')); refreshAll(); }
   } finally { b.disabled = false; b.textContent = 'Yeniden indir'; }
 };
 $('#btnPrintAll').onclick = () => doPrint(SHEETS.filter((s) => !s.printedAt).map((s) => s.path).reverse());

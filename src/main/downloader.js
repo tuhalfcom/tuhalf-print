@@ -155,7 +155,8 @@ async function runDownload(cfg, done, log) {
   for (const o of orders) {
     const orderNo = parseInt(String(o.name).replace(/\D/g, ''), 10);
     if (o.cancelledAt) continue;
-    if (redo) { if (orderNo < redo) continue; if (cfg.redownloadOnly && orderNo !== Number(cfg.redownloadOnly)) continue; }
+    if (redo) { if (orderNo < redo) continue; if (cfg.redownloadOnly && orderNo !== Number(cfg.redownloadOnly)) continue;
+      if (cfg.redownloadUnshipped && o.displayFulfillmentStatus === 'FULFILLED') { result.shipped = (result.shipped || 0) + 1; continue; } }
     else {
       if (done.has(o.id)) {
         // Indirildikten sonra Shopify'da duzenlendiyse (olcu/renk/urun degisikligi) dosyalari guncelle
@@ -317,6 +318,7 @@ function payInfo(o) {
     no: parseInt(String(o.name).replace(/\D/g, ''), 10), cancelled: !!o.cancelledAt,
     financial: o.displayFinancialStatus || o.financial || '', gateways: o.paymentGatewayNames || o.gateways || [],
     shipping: (o.shippingLine && o.shippingLine.title) || o.shipping || '',
+    shipped: (o.displayFulfillmentStatus || o.fulfillment) === 'FULFILLED',
   };
 }
 // Basilmamasi gereken siparis icin sebep, yoksa null.
@@ -333,7 +335,7 @@ function holdReason(p) {
 }
 // Belirli siparislerin guncel odeme durumunu getirir (bekletilenler yeniden kontrol edilir)
 const STATUS_QUERY = `query($search: String) {
-  orders(first: 100, query: $search) { nodes { name cancelledAt displayFinancialStatus paymentGatewayNames shippingLine { title } } }
+  orders(first: 100, query: $search) { nodes { name cancelledAt displayFulfillmentStatus displayFinancialStatus paymentGatewayNames shippingLine { title } } }
 }`;
 async function fetchPayStatuses(cfg, nos) {
   if (!nos.length || !cfg.shop || !cfg.clientId || !cfg.clientSecret) return [];

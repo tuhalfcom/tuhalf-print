@@ -827,6 +827,10 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .sor-add input, .od-sorform input { height: 36px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; outline: none; }
 .sor-add input:focus, .od-sorform input:focus { border-color: var(--accent); }
 .sor-add .btn { height: 36px; }
+.hand-add { align-items: center; margin: 18px 0; }
+.hand-add b { font-size: 13px; }
+.hand-add input { width: 320px; }
+.ship-list { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
 .ks-item.bal.low .bal-link { color: var(--bad) !important; }
 
 /* =====================================================================

@@ -182,7 +182,7 @@ function updatePay(list) {
     if (!p.no) continue;
     if (p.cancelled && !(pay[p.no] || {}).cancelled) cancelled = true;
     const before = holdReason(pay[p.no]);
-    pay[p.no] = { cancelled: p.cancelled, financial: p.financial, gateways: p.gateways, shipping: p.shipping, at: now };
+    pay[p.no] = { cancelled: p.cancelled, financial: p.financial, gateways: p.gateways, shipping: p.shipping, shipped: p.shipped !== undefined ? p.shipped : p.fulfillment !== undefined ? p.fulfillment === 'FULFILLED' : !!(pay[p.no] || {}).shipped, at: now };
     const after = holdReason(pay[p.no]);
     if (before && !after) log('ok', `#${p.no} ödemesi onaylandı, dizilecek tasarımlara alındı.`);
   }
@@ -309,7 +309,7 @@ async function checkNow(opts = {}) {
       return { files: [], pending: [], skippedRole: true };
     }
     log('info', redo ? `#${redo} ve sonraki siparişler yeniden indiriliyor…` : 'Yeni siparişler kontrol ediliyor…');
-    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
+    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
       : { ...config.data, ignoreBefore: state.data.resetAt || 0 };
     const r = await runDownload(cfg, done, log);
     retryIn = r.retryInMs || 0;   // yeni siparisin dosyasi hazir olunca beklemeden tekrar bak
@@ -442,11 +442,14 @@ const toSheet = (p, s) => ({
     sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
 });
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
+// Shopify'da gonderildi gorunen siparis tekrar dizilmez (kullanici "yine de diz" demediyse)
+const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped && !(state.data.forceLay || {})[Number(no)];
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
   const held = [], items = [];
-  for (const it of all.items) { const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
+  const shipped = new Set();
+  for (const it of all.items) { if (isShipped(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; } const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
   const printers = activePrinters();
   const base = packCfg();
   const memoKey = JSON.stringify([items.map((i) => i.id + ':' + i.w + 'x' + i.h + (i.lockPortrait ? 'L' : '')), base, printers]);
@@ -469,7 +472,7 @@ function plan() {
     sheets, skipped, waiting: [], waitingFiles: [], bad, newestFolder,
     printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
     mode: printerMode(), allPrinters: printerList().map((p) => ({ id: p.id, name: p.name })),
-    held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
+    shipped: [...shipped].sort((a, b) => b - a), held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
 
@@ -728,6 +731,17 @@ const directJob = (s, device, extra) => {
   return { printer: device, title: s.title, dpi: Number(config.data.print.dpi) || 300, widthMm: s.widthMm, lengthMm: len,
     items: s.items.map((i) => ({ src: i.file, xMm: i.xMm, yMm: i.yMm, wMm: i.rotated ? i.hMm : i.wMm, hMm: i.rotated ? i.wMm : i.hMm, rotated: !!i.rotated, strip: i.strip || null })), ...extra };
 };
+// PSD'siz basilan sayfayi kaydeder: sayfa bilgisi, dosyalarin _Dizildi'ye tasinmasi, basildi isareti
+function recordPrinted(s, extra) {
+  const now = Date.now();
+  fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, direct: true, ...(extra || {}), printer: s.printer, printerName: s.printerName, fill: s.fill, widthMm: s.widthMm, lengthMm: s.lengthMm,
+    created: now, items: s.items.map(({ file, strip: _st, ...rest }) => rest), errors: [] }, null, 2));
+  const arranged = { ...(state.data.arranged || {}) }, files = new Map();
+  for (const it of s.items) if (!it.card) { arranged[it.fileName] = (arranged[it.fileName] || 0) + 1; files.set(it.fileName, it.file); }
+  for (const [name, file] of files) { const info = parseName(name); if (!info || arranged[name] >= info.qty) { try { F.moveToArranged(file); delete arranged[name]; } catch (e) { log('warn', `${name} taşınamadı: ${e.message}`); } } }
+  state.data.arranged = arranged; state.data.arrangedAt = now;
+  state.data.printed = { ...(state.data.printed || {}), [s.out]: now }; state.save(); syncShared();
+}
 // Sayfalari sirayla basar; her sayfa biter bitmez kaydedilir. Ilk hatada durur.
 async function printDirect(sheets, folder, device, stop) {
   const root = downloadDir();
@@ -749,14 +763,7 @@ async function printDirect(sheets, folder, device, stop) {
       const r = await Yazdir.run(directJob(s, device));
       if (!r.ok) { error = `${s.title}: ${r.error}`; break; }
       sent++;
-      const now = Date.now();
-      fs.writeFileSync(s.out.replace(/\.psd$/i, '.json'), JSON.stringify({ title: s.title, direct: true, printer: s.printer, printerName: s.printerName, fill: s.fill, widthMm: s.widthMm, lengthMm: s.lengthMm,
-        created: now, items: s.items.map(({ file, strip: _st, ...rest }) => rest), errors: [] }, null, 2));
-      const arranged = { ...(state.data.arranged || {}) }, files = new Map();
-      for (const it of s.items) if (!it.card) { arranged[it.fileName] = (arranged[it.fileName] || 0) + 1; files.set(it.fileName, it.file); }
-      for (const [name, file] of files) { const info = parseName(name); if (!info || arranged[name] >= info.qty) { try { F.moveToArranged(file); delete arranged[name]; } catch (e) { log('warn', `${name} taşınamadı: ${e.message}`); } } }
-      state.data.arranged = arranged; state.data.arrangedAt = now;
-      state.data.printed = { ...(state.data.printed || {}), [s.out]: now }; state.save(); syncShared();
+      recordPrinted(s);
       log('ok', `Doğrudan yazdırıldı: ${s.title} (${[...new Set(s.items.filter((i) => !i.card).map((i) => '#' + i.order))].join(', ')})`);
     }
   } finally {
@@ -1985,13 +1992,51 @@ ipcMain.handle('open-in-ps', async (_e, p) => {
   log('info', `${path.basename(p)} Photoshop'ta açılıyor…`);
   return { ok: true };
 });
-ipcMain.handle('redownload', (_e, from) => {
+ipcMain.handle('redownload', (_e, from, unshipped) => {
   const n = parseInt(from, 10);
   if (!(n > 0)) return { error: 'Geçerli bir sipariş numarası girin.' };
-  return checkNow({ redownloadFrom: n });
+  return checkNow({ redownloadFrom: n, unshipped: !!unshipped });
 });
 ipcMain.handle('build', async (_e, force) => { try { return await buildSheets(force); } catch (e) { log('error', e.message); return { error: e.message }; } });
 ipcMain.handle('print', async (_e, paths) => { try { return await printSheets(paths); } catch (e) { log('error', e.message); return { error: e.message }; } });
+ipcMain.handle('lay-anyway', (_e, no) => { state.data.forceLay = { ...(state.data.forceLay || {}), [Number(no)]: Date.now() }; state.save(); send('refresh'); return true; });
+// Program disinda (Bridge / Photoshop) basilan siparisler: dosyalari siradan cikar, "Elle" adli basilmis sayfa olarak kaydedilir
+ipcMain.handle('hand-printed', (_e, text) => {
+  const nos = [...new Set((String(text || '').match(/\d+/g) || []).map(Number))];
+  if (!nos.length) return { error: 'Sipariş numarası yazın (ör. 3231, 3238).' };
+  if (status.job || purging) return { error: 'Başka bir işlem sürüyor, birazdan tekrar deneyin.' };
+  const root = downloadDir(), lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
+  if (!lk.ok) return { error: `Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor.` };
+  try {
+    syncShared();
+    const all = F.pendingItems(root, config.data.print.portraitLocked, state.data.arranged || {});
+    const items = all.items.filter((i) => nos.includes(i.order)), ok = new Set();
+    if (items.length) {
+      const outDir = path.join(all.newestFolder, '_Sayfalar'); fs.mkdirSync(outDir, { recursive: true });
+      let no = F.nextSheetNo(outDir);
+      for (const p of printerList()) {
+        const its = items.filter((i) => (printerList().find((x) => x.sizes && x.sizes.map(normSize).includes(normSize(i.size))) || printerList()[0]).id === p.id);
+        if (!its.length) continue;
+        for (const x of packAll(its, { ...packCfg(), card: null, width: p.width, maxLength: p.maxLength }, { force: true }).sheets) {
+          const s = toSheet(p, x); s.fill = sheetFill(s); s.title = `Sayfa-${F.pad(no++)}-Elle`; s.out = path.join(outDir, s.title + '.psd');
+          recordPrinted(s, { manual: true });
+          for (const i of s.items) ok.add(i.order);
+        }
+      }
+    }
+    // Hazir ama basilmamis bir sayfada duran siparis: o sayfa "Baski al" ekranindan isaretlenir
+    const onSheet = {}, missing = [];
+    const printed = state.data.printed || {}, sheets = F.listSheets(root);
+    for (const n of nos) if (!ok.has(n)) {
+      const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => !i.card && Number(i.order) === n));
+      if (on.some((s) => printed[s.path])) ok.add(n); else if (on.length) onSheet[n] = on.map((s) => s.name); else missing.push(n);
+    }
+    if (ok.size) log('ok', `Elle basıldı olarak işaretlendi: ${[...ok].map((n) => '#' + n).join(', ')}`);
+    send('refresh');
+    return { ok: [...ok], onSheet, missing };
+  } catch (e) { return { error: e.message }; }
+  finally { Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
+});
 ipcMain.handle('mark-printed', (_e, p, on) => {
   syncShared();
   const printed = { ...(state.data.printed || {}) };

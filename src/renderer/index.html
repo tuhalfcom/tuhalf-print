@@ -63,9 +63,18 @@
       <div class="infobar" id="planSummary">—</div>
         <div class="kod-tip hidden" id="kodTip"></div>
         <div class="artboards" id="plan"></div>
+        <form class="sor-add hand-add" id="handForm" autocomplete="off">
+          <b>Elle bastığınız sipariş var mı?</b>
+          <input id="handNos" placeholder="Sipariş numaraları (ör. 3231, 3238)" />
+          <button class="btn" type="submit">Basıldı işaretle</button>
+        </form>
         <div class="waiting held sor hidden" id="sorBox">
           <div class="waiting-head"><b id="sorTitle">Sorunlu siparişler</b><span class="muted small">Müşteri değişiklik istediği için baskıdan çıkarıldı. Sorun çözülünce “Sorunlu siparişler” ekranından geri alın.</span></div>
           <div class="waiting-list" id="sorList"></div>
+        </div>
+        <div class="waiting hidden" id="shipBox">
+          <div class="waiting-head"><b id="shipTitle"></b><span class="muted small">Shopify'da kargoya verilmiş göründükleri için dizilmez. Basılmamış olan varsa numarasına basın, dizilecek tasarımlara girer.</span></div>
+          <div class="ship-list" id="shipList"></div>
         </div>
         <div class="waiting held hidden" id="heldBox">
           <div class="waiting-head">
@@ -407,6 +416,7 @@
           <label>Bu siparişten itibaren<input id="redoFrom" type="number" min="1" placeholder="ör. 2266" /></label>
           <button type="button" class="btn" id="btnRedownload">Yeniden indir</button>
         </div>
+        <label class="check"><input type="checkbox" id="redoUnshipped" checked /> Sadece gönderilmemiş siparişler</label>
       </div>
       <div class="reset-box danger">
         <b>Dosyaları resetle</b>

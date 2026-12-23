@@ -301,6 +301,10 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   const r3 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});
   await t('Yeniden indir: dosya zaten varsa kopya olusturmaz', () => { assert.strictEqual(r3.files.length, 0); assert.strictEqual(r3.skipped, 2); });
   for (const wd of F.workDirs(r.folder)) for (const f of fs.readdirSync(wd)) if (f.startsWith('2267')) fs.rmSync(path.join(wd, f));
+  orders.forEach((o) => { if (/2267/.test(o.name)) o.displayFulfillmentStatus = 'FULFILLED'; });
+  const rs = await runDownload({ ...conf, redownloadFrom: 2267, redownloadUnshipped: true }, done, () => {});
+  await t('Yeniden indir: sadece gonderilmemis secilince kargoya verilmis siparis inmez', () => { assert.deepStrictEqual(rs.files, []); assert.strictEqual(rs.shipped, 1); assert.strictEqual(rs.payments.find((p) => p.no === 2267).shipped, true); });
+  orders.forEach((o) => { delete o.displayFulfillmentStatus; });
   const r4 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});
   await t('Yeniden indir: #2267 ve sonrasi tekrar iner, oncekiler inmez (yeni bilgisayar)', () =>
     assert.deepStrictEqual(r4.files.sort(), ['2267-15x21-Cercevesiz-Urun-2.png', '2267-21x30-Beyaz-Urun-1-2Adet.png']));
