@@ -22,6 +22,7 @@ const Shared = require('./shared');
 const Kod = require('./kod');
 const Paket = require('./paket');
 const Yazdir = require('./yazdir');
+const { labelPdf } = require('./etiket');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ICON = path.join(ROOT, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -55,7 +56,7 @@ function defaults() {
     // Pazartesi sabahi hafta sonu siparislerinin dolu sayfalarini kendiliginden bas (varsayilan kapali)
     autoPrint: { enabled: false, time: '06:30', printer: 'b', max: 5, deviceA: '', deviceB: '' },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
-    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14 },
+    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
     photoshopPath: '', schema: 4,
     station: '', roles: { download: true }, sound: true,
   };
@@ -442,8 +443,8 @@ const toSheet = (p, s) => ({
     sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
 });
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
-// Shopify'da gonderildi gorunen siparis tekrar dizilmez (kullanici "yine de diz" demediyse)
-const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped && !(state.data.forceLay || {})[Number(no)];
+// Shopify'da "gonderildi" = basildi, paketlendi, gonderildi: siparisin isi bitmistir, tekrar dizilmez
+const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped;
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
@@ -1080,8 +1081,8 @@ async function phoneSnapshot() {
     out.kargo = {
       geliverAlinacak: k.geliver.filter((r) => r.kind === 'offer' && !(r.pay && r.pay.hold)).length,
       havaleBekleyen: k.geliver.filter((r) => r.kind === 'offer' && r.pay && r.pay.hold).length,
-      geliverYazdirilacak: k.geliver.filter((r) => r.kind === 'ready' && !r.printedAt).length,
-      kapidaYazdirilacak: k.cod.filter((r) => !r.printedAt && !r.etiketli && !r.sorun).length,
+      geliverYazdirilacak: k.geliver.filter((r) => r.kind === 'ready' && !r.printedAt && !r.shipped).length,
+      kapidaYazdirilacak: k.cod.filter((r) => !r.printedAt && !r.etiketli && !r.sorun && r.gonderim !== 'FULFILLED').length,
       adresHatasi: k.errors.length, bakiye: k.balance, dusukBakiye: k.lowBalance,
       bugunFis: Object.values(state.data.labelsPrinted || {}).filter((t) => t >= t0).length,
       hata: [k.geliverError, k.codError].filter(Boolean).join(' · '),
@@ -1162,6 +1163,7 @@ ipcMain.handle('phone-enable', (_e, on) => { config.set({ phone: { ...(config.da
 
 // ---------- Kargo fisleri ----------
 let kargoCache = null; // { at, data }
+let lastKargo = null;  // son okunan liste: fis penceresi yeni listeyi beklemeden bundan acilir
 const shopAdminOrder = (gid) => {
   const id = String(gid || '').replace(/\D/g, '');
   const store = String(config.data.shop || '').replace(/\.myshopify\.com.*$/, '').replace(/^https?:\/\//, '');
@@ -1216,10 +1218,29 @@ ipcMain.handle('geliver-login', () => {
       setTimeout(() => { if (gelLoginWin && !gelLoginWin.isDestroyed()) gelLoginWin.close(); }, 800);
     }
   }, 1500);
-  gelLoginWin.on('closed', () => { clearInterval(timer); gelLoginWin = null; kargoCache = null; send('kargo-updated'); });
+  gelLoginWin.on('closed', () => { clearInterval(timer); gelLoginWin = null; kargoCache = null; if (bal.at) bal.at = 1; send('kargo-updated'); });
   return true;
 });
 let lastBalErr = 0;
+// Bakiye arka planda okunur (Geliver panelini acmak 5-25 sn surebilir); kargo listesi onu beklemez
+let bal = { at: 0, value: null, error: null, login: false, busy: false };
+function refreshBalance(k, orgId) {
+  if (bal.busy) return; bal.busy = true;
+  (async () => {
+    const before = JSON.stringify([bal.value, bal.error, bal.login]);
+    try { bal.value = await K.geliverBalance(k.geliverToken, fetch, orgId); bal.error = null; bal.login = false; }
+    catch {
+      // API anahtari bakiyeye izin vermiyor: Geliver panelinden (programin kendi Geliver oturumuyla) oku
+      try { bal.value = await geliverWebBalance(); bal.error = null; bal.login = false; }
+      catch (e) { bal.value = null; bal.error = e.message; bal.login = !!e.login; }
+    }
+    bal.at = Date.now(); bal.busy = false;
+    if (bal.error && !bal.login && Date.now() - lastBalErr > 30 * 60000) { lastBalErr = Date.now(); log('warn', 'Geliver bakiyesi okunamadı: ' + bal.error); }
+    for (const c of [kargoCache, lastKargo]) if (c) putBalance(c.data);
+    if (before !== JSON.stringify([bal.value, bal.error, bal.login])) send('kargo-updated');
+  })().catch(() => { bal.busy = false; });
+}
+function putBalance(out) { out.balance = bal.value; out.balanceError = bal.error; out.balanceLogin = bal.login; out.balancePending = !bal.at; out.balanceAt = bal.at; }
 const GELIVER_ORG = '60cdea33-45e2-4715-a87f-7ecd3b57bc0d';   // tuhalf Geliver organizasyonu
 async function loadKargo(force) {
   if (!force && kargoCache && Date.now() - kargoCache.at < 60000) return kargoCache.data;
@@ -1230,17 +1251,8 @@ async function loadKargo(force) {
   const [g, c] = await Promise.allSettled([K.geliverShipments(k.geliverToken, k.days || 14), K.codOrders(k, k.days || 14)]);
   // Bakiye: Geliver panelinin kullandigi organizasyon bakiyesi (organizasyon kimligi gonderilerden ya da ayardan)
   const orgId = (g.status === 'fulfilled' && (g.value.find((x) => x.owner) || {}).owner) || k.geliverOrgId || GELIVER_ORG;
-  out.balance = null; out.balanceError = null; out.balanceLogin = false;
-  if (k.geliverToken) {
-    try { out.balance = await K.geliverBalance(k.geliverToken, fetch, orgId); }
-    catch (apiErr) {
-      // API anahtari bakiyeye izin vermiyor: Geliver panelinden (programin kendi Geliver oturumuyla) oku
-      try { out.balance = await geliverWebBalance(); }
-      catch (e) { out.balanceError = e.message; out.balanceLogin = !!e.login; }
-    }
-    out.balanceAt = Date.now();
-  }
-  if (out.balanceError && !out.balanceLogin && (!lastBalErr || Date.now() - lastBalErr > 30 * 60000)) { lastBalErr = Date.now(); log('warn', 'Geliver bakiyesi okunamadı: ' + out.balanceError); }
+  putBalance(out);
+  if (k.geliverToken && Date.now() - bal.at > 3 * 60000) refreshBalance(k, orgId);
   out.avgCost = Number(k.avgCost) || 167.19;   // HepsiJet ortalama kargo (KDV dahil)
   out.lowBalance = Number(k.lowBalance) || 500;
   // Kapida odeme
@@ -1260,7 +1272,7 @@ async function loadKargo(force) {
       const p = s.no ? pay[s.no] : null;
       const cod = codNos.has(s.no) || (p && (p.gateways || []).concat(p.shipping || '').some((x) => /cash on delivery|\bcod\b|kap[ıi]da/i.test(x))) || /KAPIDA/i.test(s.service || '');
       if (cod) continue;
-      const row = { ...s, kind: K.geliverKind(s), printedAt: printed['geliver:' + s.id] || null, printedBy: (state.data.labelsBy || {})['geliver:' + s.id] || '', packedAt: (s.no && (state.data.packed || {})[Number(s.no)]) || null, admin: shopAdminOrder(s.gid) };
+      const row = { ...s, kind: K.geliverKind(s), printedAt: printed['geliver:' + s.id] || null, printedBy: (state.data.labelsBy || {})['geliver:' + s.id] || '', packedAt: (s.no && (state.data.packed || {})[Number(s.no)]) || null, shipped: isShipped(s.no), admin: shopAdminOrder(s.gid) };
       out.geliver.push(row);
       const err = K.geliverAddressError(s);
       if (err && row.kind !== 'done') out.errors.push({ source: 'geliver', id: s.id, gid: s.gid, no: s.no, name: s.name, address: s.address, city: [s.district, s.city].filter(Boolean).join(' / '), error: err, phone: s.phone || '', link: row.admin, geliver: true, at: s.createdAt, row: s });
@@ -1297,7 +1309,7 @@ async function loadKargo(force) {
   }
   for (const e of out.errors) delete e.row;
   out.errors.sort((a, b) => (b.no || 0) - (a.no || 0));
-  kargoCache = { at: Date.now(), data: out };
+  kargoCache = lastKargo = { at: Date.now(), data: out };
   return out;
 }
 
@@ -1382,6 +1394,25 @@ h1{font-size:9mm;text-align:center;border:0.8mm solid #000;padding:1.5mm}.r{disp
 <div class="c"><span>◤ sol üst</span><span>100 × 100 mm</span><span>sağ üst ◥</span></div></body></html>`;
   return html;
 }
+// Geliver fisi: varsayilan "Dinamik etiket" (100x100); alinamazsa kargo firmasinin standart PDF'i
+async function geliverItem(r, title) {
+  const key = 'geliver:' + r.id;
+  if ((config.data.kargo || {}).geliverLabel !== 'standart' && r.labelUrl) {
+    try { return { key, title, pdf: await labelPdf(r.labelUrl), exact: true }; }
+    catch (e) { log('warn', `${title}: dinamik etiket alınamadı, standart etiket kullanılıyor (${e.message}).`); }
+  }
+  if (!r.pdfUrl) throw new Error('Geliver bu gönderi için etiket vermedi (etiket satın alınmamış olabilir)');
+  return { key, title, pdf: await fetchPdf(r.pdfUrl) };
+}
+// Fis penceresi icin liste: elde varsa beklemeden kullanilir, yoksa sunuculardan okunur
+async function labelData(kind, ids) {
+  const c = kargoCache || lastKargo;
+  if (c && Date.now() - c.at < 30 * 60000) {
+    const rows = kind === 'geliver' ? c.data.geliver : c.data.cod;
+    if (ids.length && ids.every((id) => rows.some((r) => r.id === id && (kind !== 'geliver' || r.labelUrl || r.pdfUrl)))) return c.data;
+  }
+  return loadKargo(true);
+}
 let labelWin = null, labelJob = null;
 function openLabelWindow(job) {
   labelJob = job;
@@ -1402,9 +1433,9 @@ ipcMain.handle('labels-open', async (_e, kind, ids = []) => {
   const k = config.data.kargo || {};
   try {
     if (kind === 'test') { openLabelWindow({ kind, title: 'Deneme fişi', items: [{ key: null, title: 'Deneme fişi', html: testLabelHtml() }], errors: [], note: 'Kargo firmasına hiçbir şey gönderilmedi.' }); return { ok: true }; }
-    const data = await loadKargo(false);
-    // Sorunlu siparislerin fisi uyarmadan yazdirilmaz
-    await syncSorunlu(false).catch(() => {});
+    const data = await labelData(kind, ids);
+    // Sorunlu siparislerin fisi uyarmadan yazdirilmaz (sunucu yavassa son bilinen liste kullanilir)
+    await Promise.race([syncSorunlu(false).catch(() => {}), new Promise((r) => setTimeout(r, 1500))]);
     const pool = kind === 'geliver' ? data.geliver : data.cod;
     const bad = pool.filter((r) => ids.includes(r.id) && sorunluOf(r.no));
     if (bad.length) {
@@ -1419,15 +1450,16 @@ ipcMain.handle('labels-open', async (_e, kind, ids = []) => {
     }
     if (kind === 'geliver') {
       const rows = data.geliver.filter((r) => ids.includes(r.id));
-      const items = [], errors = [];
-      await Promise.all(rows.map(async (r) => {
-        const title = `#${r.no || '?'} ${r.name || ''}`.trim();
-        if (!r.pdfUrl) { errors.push(`${title}: Geliver bu gönderi için etiket vermedi (etiket satın alınmamış olabilir)`); return; }
-        try { items.push({ key: 'geliver:' + r.id, title, pdf: await fetchPdf(r.pdfUrl) }); } catch (e) { errors.push(`${title}: ${e.message}`); }
-      }));
-      items.sort((a, b) => a.title.localeCompare(b.title, 'tr', { numeric: true }));
-      if (!items.length) return { error: errors[0] || 'Seçili gönderilerin etiketi yok.' };
-      openLabelWindow({ kind, title: `Geliver · ${items.length} fiş`, items, errors });
+      if (!rows.length) return { error: 'Gönderi listede bulunamadı. Listeyi yenileyip tekrar deneyin.' };
+      openLabelWindow((async () => {
+        const items = [], errors = [];
+        await Promise.all(rows.map(async (r) => {
+          const title = `#${r.no || '?'} ${r.name || ''}`.trim();
+          try { items.push(await geliverItem(r, title)); } catch (e) { errors.push(`${title}: ${e.message}`); }
+        }));
+        items.sort((a, b) => a.title.localeCompare(b.title, 'tr', { numeric: true }));
+        return { kind, title: `Geliver · ${items.length} fiş`, items, errors };
+      })());
       return { ok: true };
     }
     if (kind === 'cod') {
@@ -1441,13 +1473,19 @@ ipcMain.handle('labels-open', async (_e, kind, ids = []) => {
         });
         if (c.response !== 1) return { canceled: true };
       }
-      const r = await K.codLabels(k, ids);
-      kargoCache = null;
-      for (const [n, m] of r.hatalar || []) log('warn', `${n} etiketi hazırlanamadı: ${m}`);
-      const errors = (r.hatalar || []).map(([n, m]) => `${n}: ${m}`);
-      if (!r.html || !(r.etiketler || []).length) return { error: errors[0] || 'Etiket hazırlanamadı.' };
-      openLabelWindow({ kind, title: `Kapıda ödeme (DHL) · ${r.etiketler.length} fiş`, items: [{ keys: r.etiketler.map((no) => 'cod:' + no), title: r.etiketler.map((n) => '#' + n).join(', '), html: r.html, count: r.etiketler.length }], errors, note: r.deneme ? 'DENEME modu: fişler “ÖRNEK” yazılı, DHL\'e kaydedilmedi.' : '' });
-      send('kargo-updated');
+      openLabelWindow((async () => {
+        const title = 'Kapıda ödeme (DHL)';
+        try {
+          const r = await K.codLabels(k, ids);
+          kargoCache = null;
+          for (const c of lastKargo ? lastKargo.data.cod : []) if ((r.etiketler || []).some((n) => Number(n) === Number(c.no)) && !r.deneme) c.etiketli = true;
+          for (const [n, m] of r.hatalar || []) log('warn', `${n} etiketi hazırlanamadı: ${m}`);
+          const errors = (r.hatalar || []).map(([n, m]) => `${n}: ${m}`);
+          send('kargo-updated');
+          if (!r.html || !(r.etiketler || []).length) return { kind, title, items: [], errors: errors.length ? errors : ['Etiket hazırlanamadı.'] };
+          return { kind, title: `${title} · ${r.etiketler.length} fiş`, items: [{ keys: r.etiketler.map((no) => 'cod:' + no), title: r.etiketler.map((n) => '#' + n).join(', '), html: r.html, count: r.etiketler.length }], errors, note: r.deneme ? 'DENEME modu: fişler “ÖRNEK” yazılı, DHL\'e kaydedilmedi.' : '' };
+        } catch (e) { log('error', 'Kargo fişleri hazırlanamadı: ' + e.message); return { kind, title, items: [], errors: [e.message] }; }
+      })());
       return { ok: true };
     }
     return { error: 'Bilinmeyen fiş türü' };
@@ -1497,7 +1535,7 @@ ipcMain.handle('geliver-buy-bulk', async (_e, ids) => {
         log('ok', `${x.title} HepsiJet etiketi satın alındı (${tl(x.o.total)}).`);
       } catch (e) { failed.push(`${x.title}: ${e.message}`); log('error', `${x.title} satın alınamadı: ${e.message}`); }
     }
-    state.save(); kargoCache = null; gelWeb.at = 0; send('kargo-updated');
+    state.save(); kargoCache = null; gelWeb.at = 0; bal.at = 1; send('kargo-updated');
     return { ok: true, bought, failed, total: ok.filter((x) => bought.includes(x.s.id)).reduce((a, x) => a + x.o.total, 0), skipped: bad.map((b) => `${b.title} (${b.error})`) };
   } catch (e) { log('error', 'Toplu satın alma: ' + e.message); return { error: e.message }; }
 });
@@ -1524,7 +1562,7 @@ ipcMain.handle('geliver-buy', async (_e, id) => {
     });
     if (c.response !== 1) return { canceled: true };
     const after = await K.geliverBuy(k.geliverToken, o.id);
-    kargoCache = null; gelWeb.at = 0;
+    kargoCache = null; gelWeb.at = 0; bal.at = 1;
     state.data.purchases = (state.data.purchases || []).filter((x) => Date.now() - x.at < 40 * 864e5).concat([{ at: Date.now(), no: s.no, total: o.total }]); state.save();
     log('ok', `${title} HepsiJet etiketi satın alındı (${tl(o.total)}).`);
     send('kargo-updated');
@@ -1557,7 +1595,7 @@ function autoPrintJob(job, printer) {
   });
 }
 let labelWinAuto = null;
-ipcMain.handle('labels-job', (e) => { const a = autoJobs.get(e.sender.id); return a ? a.job : labelJob; });
+ipcMain.handle('labels-job', async (e) => { const a = autoJobs.get(e.sender.id); return a ? a.job : await labelJob; });
 ipcMain.handle('labels-auto-done', (e, r) => { const a = autoJobs.get(e.sender.id); if (a) a.finish(r || {}); return true; });
 ipcMain.handle('labels-printers', async (e) => {
   let list = [];
@@ -1749,8 +1787,8 @@ async function packLabel(no, info) {
   } else if (c.type === 'geliver') {
     const s = await K.geliverShipment(k.geliverToken, c.id);
     // retry: kargo az once satin alindiysa etiketin olusmasi birkac saniye surebilir (cagiran yeniden dener)
-    if (!s.pdfUrl) return { error: 'Geliver bu gönderi için etiket vermedi (kargo satın alınmamış olabilir)', retry: true };
-    job = { kind: 'geliver', title: `Geliver · #${no}`, items: [{ key: 'geliver:' + c.id, title, pdf: await fetchPdf(s.pdfUrl) }], errors: [] };
+    if (!s.pdfUrl && !s.labelUrl) return { error: 'Geliver bu gönderi için etiket vermedi (kargo satın alınmamış olabilir)', retry: true };
+    job = { kind: 'geliver', title: `Geliver · #${no}`, items: [await geliverItem({ ...s, id: c.id }, title)], errors: [] };
   } else return { error: 'Bu sipariş için kargo kaydı yok.' };
   // Etiket yazicisi secilmediyse fis baska yaziciya gitmesin: onizleme penceresi acilir, yazici bir kez secilir
   if (!k.printer || (config.data.pack || {}).preview) { openLabelWindow(job); return { preview: true }; }
@@ -1999,7 +2037,6 @@ ipcMain.handle('redownload', (_e, from, unshipped) => {
 });
 ipcMain.handle('build', async (_e, force) => { try { return await buildSheets(force); } catch (e) { log('error', e.message); return { error: e.message }; } });
 ipcMain.handle('print', async (_e, paths) => { try { return await printSheets(paths); } catch (e) { log('error', e.message); return { error: e.message }; } });
-ipcMain.handle('lay-anyway', (_e, no) => { state.data.forceLay = { ...(state.data.forceLay || {}), [Number(no)]: Date.now() }; state.save(); send('refresh'); return true; });
 // Program disinda (Bridge / Photoshop) basilan siparisler: dosyalari siradan cikar, "Elle" adli basilmis sayfa olarak kaydedilir
 ipcMain.handle('hand-printed', (_e, text) => {
   const nos = [...new Set((String(text || '').match(/\d+/g) || []).map(Number))];

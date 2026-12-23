@@ -13,7 +13,7 @@ function b64ToBytes(b) { const s = atob(b); const u = new Uint8Array(s.length); 
 
 // Fisin etrafindaki bos beyaz alani kirp (Geliver fisleri 100x130/150 gelir, alti genelde bos).
 // Boylece 100x100 etikete sigdirilirken icerik olabildigince buyuk basilir.
-function trimCanvas(c, pxPerMm) {
+function trimCanvas(c, pxPerMm, exact) {
   const { width: W, height: H } = c;
   const d = c.getContext('2d').getImageData(0, 0, W, H).data;
   const dark = (x, y) => { const i = (y * W + x) * 4; return d[i] < 235 || d[i + 1] < 235 || d[i + 2] < 235; };
@@ -24,6 +24,8 @@ function trimCanvas(c, pxPerMm) {
   while (bot > top && !rowHas(bot)) bot--;
   while (left < right && !colHas(left)) left++;
   while (right > left && !colHas(right)) right--;
+  // Dinamik etiket zaten 100x100: kirpilmaz; bos sayfa etiket harcamasin diye atlanir
+  if (exact) return top >= bot ? null : { canvas: c, wMm: W / pxPerMm, hMm: H / pxPerMm };
   const pad = Math.round(1.5 * pxPerMm);
   top = Math.max(0, top - pad); left = Math.max(0, left - pad); bot = Math.min(H - 1, bot + pad); right = Math.min(W - 1, right + pad);
   const w = right - left + 1, h = bot - top + 1;
@@ -45,8 +47,10 @@ async function renderPdf(item) {
     const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
     const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
     await page.render({ canvasContext: ctx, viewport: v }).promise;
-    const t = trimCanvas(c, c.width / wMm);
-    out.push({ src: t.canvas.toDataURL('image/png'), full: c.toDataURL('image/png'), wMm, hMm, cwMm: t.wMm, chMm: t.hMm, key: n === 1 ? item.key : null, title: item.title + (doc.numPages > 1 ? ` (${n}/${doc.numPages})` : '') });
+    const t = trimCanvas(c, c.width / wMm, item.exact);
+    if (!t) continue;
+    const src = t.canvas.toDataURL('image/png');
+    out.push({ src, full: t.canvas === c ? src : c.toDataURL('image/png'), wMm, hMm, cwMm: t.wMm, chMm: t.hMm, key: n === 1 ? item.key : null, title: item.title + (doc.numPages > 1 ? ` (${n}/${doc.numPages})` : '') });
   }
   return out;
 }

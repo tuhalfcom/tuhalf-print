@@ -16,7 +16,6 @@ contextBridge.exposeInMainWorld('api', {
   markPrinted: (p, on) => ipcRenderer.invoke('mark-printed', p, on),
   redownload: (from, unshipped) => ipcRenderer.invoke('redownload', from, unshipped),
   handPrinted: (t) => ipcRenderer.invoke('hand-printed', t),
-  layAnyway: (no) => ipcRenderer.invoke('lay-anyway', no),
   resetFiles: () => ipcRenderer.invoke('reset-files'),
   ordersDetail: (force, days) => ipcRenderer.invoke('orders-detail', force, days),
   orderInfo: (no) => ipcRenderer.invoke('order-info', no),

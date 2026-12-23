@@ -72,10 +72,6 @@
           <div class="waiting-head"><b id="sorTitle">Sorunlu siparişler</b><span class="muted small">Müşteri değişiklik istediği için baskıdan çıkarıldı. Sorun çözülünce “Sorunlu siparişler” ekranından geri alın.</span></div>
           <div class="waiting-list" id="sorList"></div>
         </div>
-        <div class="waiting hidden" id="shipBox">
-          <div class="waiting-head"><b id="shipTitle"></b><span class="muted small">Shopify'da kargoya verilmiş göründükleri için dizilmez. Basılmamış olan varsa numarasına basın, dizilecek tasarımlara girer.</span></div>
-          <div class="ship-list" id="shipList"></div>
-        </div>
         <div class="waiting held hidden" id="heldBox">
           <div class="waiting-head">
             <b id="heldTitle">Ödeme bekleniyor</b>
@@ -374,6 +370,7 @@
       <p class="muted small">Fiş, “Kargo fişleri” bölümünde seçili etiket yazıcısına gider. Yazıcı seçilmemişse önizleme penceresi açılır. Barkod okuyucu klavye gibi çalışır: herhangi bir USB okuyucu takılınca kullanılır, ayar gerekmez. Okuyucu yokken sipariş numarası elle yazılır.</p>
           <h4 id="set-kargo">Kargo fişleri</h4>
       <label>Etiket yazıcısı (100×100 mm)<select name="kargo.printer" id="printerSelect"><option value="">Varsayılan yazıcı</option></select><small>Kargo fişleri bu yazıcıya, 100×100 mm sayfa boyutunda, kenar boşluğu olmadan sessizce yazdırılır.</small></label>
+      <label>Geliver etiketi<select name="kargo.geliverLabel"><option value="dinamik">Dinamik etiket (100×100)</option><option value="standart">Standart etiket (kargo firmasının PDF'i)</option></select></label>
       <label>Geliver API anahtarı<input name="kargo.geliverToken" type="password" autocomplete="off" /><small>app.geliver.io › API Tokenlar</small></label>
       <div class="row2">
         <label>Kapıda ödeme etiket sunucusu<input name="kargo.codUrl" placeholder="https://tuhalf-etiket.….workers.dev" /></label>

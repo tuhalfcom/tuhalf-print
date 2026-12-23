@@ -830,7 +830,6 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .hand-add { align-items: center; margin: 18px 0; }
 .hand-add b { font-size: 13px; }
 .hand-add input { width: 320px; }
-.ship-list { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 10px; }
 .ks-item.bal.low .bal-link { color: var(--bad) !important; }
 
 /* =====================================================================
