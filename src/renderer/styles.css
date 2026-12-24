@@ -1047,3 +1047,9 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .by-note { flex: 1 1 260px; min-width: 0; }
 #byNoResult .tag { line-height: 20px; padding: 2px 9px; }
 .order-right .chip.tekrar, .pk-flags .chip.tekrar { margin-right: 6px; }
+
+/* Kargo fisleri: arama */
+.k-search { flex: 0 1 250px; width: 250px; min-width: 150px; height: 34px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; outline: none; }
+.k-search:focus { border-color: var(--accent); }
+.k-search::placeholder { color: var(--muted); }
+#kargoState.dim button.active { opacity: .55; }

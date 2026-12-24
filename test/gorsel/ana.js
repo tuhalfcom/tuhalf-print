@@ -278,8 +278,18 @@ app.whenReady().then(async () => {
       console.log('6 kargo gonderilmedi', await js(`JSON.stringify({ durum: KSTATE, dugme: [...document.querySelectorAll('#kargoState button')].map((b) => b.textContent + (b.classList.contains('active') ? '*' : '')), sira: [...document.querySelectorAll('#kargoRows tr')].map((r) => r.classList.contains('k-div') ? '|' : (r.querySelector('.no span') || {}).textContent) })`));
       await click('#kargoState [data-ks="all"]'); await sleep(600); await shot('h10-kargo-tumu');
       console.log('  kargo tumu        ', await js(`JSON.stringify([...document.querySelectorAll('#kargoRows tr')].map((r) => (r.querySelector('.no span') || {}).textContent))`), '|', await js(`document.querySelector('#kargoInfo').textContent`));
-      await js(`setView('home')`); await sleep(600); await js(`setView('kargo')`); await sleep(900);
-      console.log('  yeniden acilinca  ', await js('KSTATE'));
+      // arama: siparis numarasiyla (gonderilmis siparis de bulunur), alici adiyla, bulunamayan, temizleme
+      const ara = async (t) => { await js(`(() => { const e = document.querySelector('#kargoSearch'); e.value = ${JSON.stringify(t)}; e.dispatchEvent(new Event('input', { bubbles: true })); })()`); await sleep(350);
+        return js(`JSON.stringify({ sira: [...document.querySelectorAll('#kargoRows tr')].map((r) => r.classList.contains('k-div') ? '|' : (r.querySelector('.no span') ? r.querySelector('.no span').textContent + (/Gönderildi/.test(r.textContent) ? ' (gönderildi)' : '') : r.textContent.trim().slice(0, 90))), bilgi: document.querySelector('#kargoInfo').textContent, secim: [...document.querySelectorAll('#kargoState button')].map((b) => b.textContent + (b.classList.contains('active') ? '*' : '')).join(' ') + (document.querySelector('#kargoState').classList.contains('dim') ? ' (soluk)' : '') })`); };
+      await click('#kargoState [data-ks="open"]'); await sleep(400);
+      console.log('6b ara 3295         ', await ara('3295')); await shot('h10b-kargo-arama');
+      console.log('  ara #3291         ', await ara('#3291'));
+      console.log('  ara 33            ', await ara('33'));
+      console.log('  ara irem          ', await ara('irem'));
+      console.log('  ara 9999          ', await ara('9999'));
+      console.log('  secime basinca    ', await click('#kargoState [data-ks="open"]'), await js(`JSON.stringify({ kutu: document.querySelector('#kargoSearch').value, satir: document.querySelectorAll('#kargoRows tr').length, durum: KSTATE })`));
+      await ara('3301'); await js(`setView('home')`); await sleep(600); await js(`setView('kargo')`); await sleep(900);
+      console.log('  yeniden acilinca  ', await js('KSTATE'), '| arama kutusu:', JSON.stringify(await js(`document.querySelector('#kargoSearch').value`)), '| satir:', await js(`document.querySelectorAll('#kargoRows tr').length`));
       // yeniden indir (sadece hazirlanmamis): gonderilmis, paketlenmis ve fisi yazdirilmis siparisler inmez
       const day7 = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d));
       fs.rmSync(path.join(ROOT, 'BASKI', day7, '50x70', '3321-50x70-Naturel.png'), { force: true });   // paketlenmis siparisin dosyasi yok: yeniden inmemeli

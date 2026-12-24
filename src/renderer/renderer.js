@@ -673,7 +673,7 @@ function setView(v) {
   document.querySelector('.main').scrollTop = 0;
   if (v === 'home') renderHome();
   if (v === 'orders') loadOrdersPage(false, true);
-  if (v === 'kargo') { if (!KGO_HOLD) { KFILTER = 'all'; KSEL.clear(); KPAGE = 1; } KGO_HOLD = false; KSTATE = 'open'; }
+  if (v === 'kargo') { if (!KGO_HOLD) { KFILTER = 'all'; KSEL.clear(); KPAGE = 1; } KGO_HOLD = false; KSTATE = 'open'; KQ = ''; $('#kargoSearch').value = ''; }
   if (v === 'kargo' || v === 'adres') loadKargo(false);
   if (v === 'sorunlu') loadSorunlu(true);
   if (v === 'pack') openPack();
@@ -871,6 +871,16 @@ $('#btnOrdRefresh').onclick = async () => {
 let KG = null, KFILTER = 'all';   // all | cod | geliver — Kargo fişleri her açılışta 'Tüm siparişler' ile başlar
 // open = gonderilmemis siparisler, en eskisi en ustte (once o cikmali) | all = eldeki butun gonderiler, en yenisi ustte
 let KSTATE = 'open';
+// Arama: siparis numarasi ya da alici adi. Sekmeye ve "Gönderilmedi / Tümü" secimine bakmadan butun kargolarda arar
+// (aranan siparis gonderilmis olabilir; "yok" denmesin).
+let KQ = '';
+const kQuery = () => KQ.trim().toLocaleLowerCase('tr');
+function kMatch(r, q) {
+  const num = q.replace(/[#\s]/g, '');
+  // Rakam: siparis numarasi. Takip numarasi ancak uzun yazilinca aranir (4 haneli numara baska kargonun takip numarasina denk gelmesin)
+  if (/^\d+$/.test(num)) return String(r.no || '').includes(num) || (num.length >= 8 && String(r.tracking || '').includes(num));
+  return String(r.nm || '').toLocaleLowerCase('tr').includes(q) || String(r.tracking || '').toLocaleLowerCase('tr').includes(q);
+}
 // Sayfalama: sayfa basina 10/25/50/100 siparis (secim hatirlanir)
 let KPAGE = 1, KSIZE = 25;
 try { KSIZE = Number(localStorage.getItem('kargoPageSize')) || 25; } catch { /* */ }
@@ -907,15 +917,21 @@ const kCancelled = (r) => !!(r.pay && /iptal/i.test(r.pay.hold || ''));
 const kWaiting = (r) => r.type === 'geliver' && r.kind === 'offer' && !!(r.pay && r.pay.hold);
 const kOpen = (r) => (r.type === 'cod' ? r.gonderim !== 'FULFILLED' : GEL_OPEN.includes(r.status) && !r.shipped && !(r.kind === 'offer' && kCancelled(r)));
 const byNoAsc = (a, b) => (Number(a.no) || 0) - (Number(b.no) || 0) || String(a.date).localeCompare(String(b.date));
-function kRowsAll() {
+function kRowsAll(any) {
   const cod = (KG.cod || []).map((o) => ({ ...o, type: 'cod', date: o.tarih, nm: o.ad }));
   const gel = (KG.geliver || []).map((r) => ({ ...r, type: 'geliver', date: r.createdAt, nm: r.name }));
   let rows = cod.concat(gel);
+  if (any) return rows;
   if (KFILTER === 'cod') rows = rows.filter((r) => r.type === 'cod');
   else if (KFILTER === 'geliver') rows = rows.filter((r) => r.type === 'geliver');
   return rows;
 }
 function allKRows() {
+  const q = kQuery();
+  if (q) {
+    const num = q.replace(/[#\s]/g, ''), exact = (r) => (String(r.no || '') === num ? 0 : 1);   // tam tutan numara en ustte
+    return kRowsAll(true).filter((r) => kMatch(r, q)).sort((a, b) => exact(a) - exact(b) || byNoAsc(a, b));
+  }
   const rows = kRowsAll();
   if (KSTATE === 'open') return rows.filter(kOpen).sort((a, b) => (kWaiting(a) - kWaiting(b)) || byNoAsc(a, b));
   return rows.sort((a, b) => byNoAsc(b, a));
@@ -980,6 +996,7 @@ function renderKargo() {
   if (KG.geliverError && k.geliverToken) notes.push('Geliver: ' + KG.geliverError);
   if (KG.codTest) notes.push('Etiket sunucusu DENEME modunda: kapıda ödeme fişleri “ÖRNEK” yazılı çıkar, DHL\'e kaydedilmez.');
   $('#kargoNote').classList.toggle('hidden', !notes.length); $('#kargoNote').textContent = notes.join(' · ');
+  const kq = kQuery(), kDays = Math.min(60, Math.max(14, Number(k.days) || 14));
   const rows = allKRows(), openN = kRowsAll().filter(kOpen).length;
   for (const b of $('#kargoState').children) { b.classList.toggle('active', b.dataset.ks === KSTATE); if (b.dataset.ks === 'open') b.textContent = openN ? `Gönderilmedi (${openN})` : 'Gönderilmedi'; }
   for (const key of [...KSEL]) if (!rows.some((r) => kKey(r) === key)) KSEL.delete(key);
@@ -990,7 +1007,7 @@ function renderKargo() {
   $('#kargoRows').innerHTML = pg.list.map((r, ix) => {
     const key = kKey(r), can = kSelectable(r), sr = sorOf(r.no);
     // Gonderilmeyenlerde odemesi beklenenler sonda, ayri baslik altinda
-    const div = KSTATE === 'open' && kWaiting(r) && (ix === 0 || !kWaiting(pg.list[ix - 1])) ? '<tr class="k-div"><td colspan="8">Ödemesi beklenenler · havale gelince gönderilir</td></tr>' : '';
+    const div = !kq && KSTATE === 'open' && kWaiting(r) && (ix === 0 || !kWaiting(pg.list[ix - 1])) ? '<tr class="k-div"><td colspan="8">Ödemesi beklenenler · havale gelince gönderilir</td></tr>' : '';
     let st, act = '', extra = '';
     if (r.type === 'cod') {
       st = r.sorun ? `<span class="chip err">Adres hatası</span><div class="sub">${esc(r.sorun)}</div>`
@@ -1030,10 +1047,11 @@ function renderKargo() {
       <td>${esc(r.nm) || '—'}${r.no ? noteHtml(r.no) : ''}</td>
       <td class="addr">${esc(r.adres || r.address || '')}${place ? `<div class="sub">${esc(place)}</div>` : ''}</td>
       <td>${ship}</td><td>${st}</td><td class="act-c"><div class="act">${extra}${act}</div></td></tr>`;
-  }).join('') || `<tr><td colspan="8" class="muted">${KSTATE === 'open' ? '✓ Gönderilmeyi bekleyen sipariş yok.' : 'Gösterilecek sipariş yok.'}</td></tr>`;
+  }).join('') || `<tr><td colspan="8" class="muted">${kq ? `“${esc(KQ.trim())}” ile eşleşen kargo yok. Son ${kDays} günün kargolarında arandı${kDays < 60 ? '; daha eskisi için Tercihler › Kargo fişleri’nde gün sayısını artırın' : ''}.` : KSTATE === 'open' ? '✓ Gönderilmeyi bekleyen sipariş yok.' : 'Gösterilecek sipariş yok.'}</td></tr>`;
+  $('#kargoState').classList.toggle('dim', !!kq);
   $('#btnKargoPrint').disabled = !KSEL.size;
   $('#btnKargoPrint').lastChild.textContent = KSEL.size ? `Seçilenleri yazdır (${KSEL.size})` : 'Seçilenleri yazdır';
-  $('#kargoInfo').textContent = `Son ${Math.min(60, Math.max(14, Number(k.days) || 14))} gün` + (KG.at ? ` · güncellendi ${fmtTime(KG.at)}` : '');
+  $('#kargoInfo').textContent = kq ? `${rows.length} sonuç · gönderilenler dahil, son ${kDays} gün` : `Son ${kDays} gün` + (KG.at ? ` · güncellendi ${fmtTime(KG.at)}` : '');
   const bulk = KFILTER !== 'cod' ? (KG.geliver || []).filter((x) => x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet) : [];
   $('#btnBulkBuy').classList.toggle('hidden', bulk.length < 2);
   if (bulk.length >= 2) $('#btnBulkBuy').textContent = `Ödenmişlerin hepsini HepsiJet ile al (${bulk.length} · ${money(bulk.reduce((a, x) => a + x.hepsijet.total, 0))})`;
@@ -1069,8 +1087,14 @@ async function loadKargo(force) {
   if (r.error) { toast(r.error, true); return; }
   KG = r; renderKargo(); renderHome();
 }
-$('#kargoSum').onclick = (e) => { const b = e.target.closest('[data-kf]'); if (!b) return; KFILTER = b.dataset.kf; KSEL.clear(); KPAGE = 1; renderKargo(); };
-$('#kargoState').onclick = (e) => { const b = e.target.closest('[data-ks]'); if (!b || b.dataset.ks === KSTATE) return; KSTATE = b.dataset.ks; KSEL.clear(); KPAGE = 1; renderKargo(); };
+$('#kargoSum').onclick = (e) => { const b = e.target.closest('[data-kf]'); if (!b) return; KFILTER = b.dataset.kf; KQ = ''; $('#kargoSearch').value = ''; KSEL.clear(); KPAGE = 1; renderKargo(); };
+$('#kargoState').onclick = (e) => {
+  const b = e.target.closest('[data-ks]'); if (!b) return;
+  // Arama acikken secime basilirsa arama kapanir (liste o secime doner)
+  if (KQ) { KQ = ''; $('#kargoSearch').value = ''; } else if (b.dataset.ks === KSTATE) return;
+  KSTATE = b.dataset.ks; KSEL.clear(); KPAGE = 1; renderKargo();
+};
+$('#kargoSearch').oninput = (e) => { KQ = e.target.value; KSEL.clear(); KPAGE = 1; renderKargo(); };
 async function refreshKargoBtn(b) {
   const label = b.lastChild.textContent;
   b.disabled = true; b.lastChild.textContent = 'Yenileniyor…';
