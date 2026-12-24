@@ -10,7 +10,8 @@
 // H_SCEN=fail H_PRINTFAIL=1 (yazici hatasi, yazici secilmemis, Shopify'a ulasilamiyor),
 // H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu"),
 // H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi),
-// H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme).
+// H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme),
+// H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir).
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -168,6 +169,18 @@ if (process.env.H_SCEN === 'tekrar') {
     items: [{ name: '3301-30x42-Siyah', fileName: '3301-30x42-Siyah.png', order: 3301, size: '30x42', color: 'Siyah', xMm: 3, yMm: 3, wMm: 300, hMm: 420 }] }));
 }
 
+// H_SCEN=cok: tek seferde Sayfa-02 .. Sayfa-70 hazirlanmis, hicbiri basilmamis
+if (process.env.H_SCEN === 'cok') {
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dir = path.join(ROOT, 'BASKI', day, '_Sayfalar');
+  const names = ['3301-30x42-Siyah.png', '3306-30x42-Siyah.png', '3302-50x70-Naturel.png', '3311-50x70-Beyaz.png'];
+  for (let n = 2; n <= 70; n++) {
+    const big = n % 3 === 0, fn = names[(n % 2) + (big ? 2 : 0)], t = `Sayfa-${String(n).padStart(2, '0')}-${big ? '4600S' : '2600S'}`;
+    fs.writeFileSync(path.join(dir, t + '.psd'), '8BPS');
+    fs.writeFileSync(path.join(dir, t + '.json'), JSON.stringify({ title: t, printer: big ? 'b' : 'a', printerName: big ? 'Canon 4600S' : 'Canon 2600S', widthMm: big ? 1117.6 : 609.6, lengthMm: 720.01, created: Date.now() - 3600e3,
+      items: [{ name: fn.slice(0, -4), fileName: fn, order: Number(fn.slice(0, 4)), size: big ? '50x70' : '30x42', color: 'Siyah', xMm: 3, yMm: 3, wMm: big ? 500 : 300, hMm: big ? 700 : 420 }] }));
+  }
+}
+
 if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
 
 // Yazici yok: yazdirma basarili sayilir, etiket yazicisi kurulu gorunur
@@ -283,6 +296,21 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'cok') {
+    try {
+      await js(`setView('sheets')`); await sleep(3500);
+      console.log('1 basilacaklar      ', await js(`JSON.stringify({ kart: document.querySelectorAll('#sheets .paper').length, rozet: document.querySelector('#sheetsCount').textContent, dugme: document.querySelector('#btnPrintAll').textContent.trim(),
+        ilk: SHEETS.filter((s) => !s.printedAt).map((s) => s.name).sort()[0], son: SHEETS.filter((s) => !s.printedAt).map((s) => s.name).sort().pop(), basilmamis: SHEETS.filter((s) => !s.printedAt).length, basilmis: SHEETS.filter((s) => s.printedAt).length,
+        sira: [...document.querySelectorAll('#sheets .sheet-day, #sheets .sheet-head b, #sheets [data-print]')].length })`));
+      console.log('  hepsini bas sirasi', await js(`JSON.stringify((() => { const l = SHEETS.filter((s) => !s.printedAt).map((s) => s.name).reverse(); return [l[0], l[1], l[l.length - 1], l.length]; })())`));
+      await shot('c1-basilacaklar');
+      await js(`document.querySelector('.main').scrollTop = 99999`); await sleep(500); await shot('c2-liste-sonu');
+      await js(`setView('home')`); await sleep(1500);
+      console.log('2 bugun             ', await js(`(document.querySelector('#view-home') || {}).innerText.split('\\n').filter((x) => /sayfa/i.test(x)).slice(0, 4).join(' | ')`));
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

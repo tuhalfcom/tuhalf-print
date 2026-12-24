@@ -154,6 +154,13 @@ function listSheets(root) {
   return out;
 }
 
+// "Baski al" listesi: basilmamis sayfalarin HEPSI gelir (tek seferde 70 sayfa hazirlansa da hicbiri listeden dusmez);
+// basilanlardan yalnizca en son basilan maxDone tanesi. printed: { sayfaYolu: basilma ani }. Basilmamislarin sirasi korunur.
+function pickSheets(all, printed, maxDone = 80) {
+  const pr = printed || {};
+  return all.filter((s) => !pr[s.path]).concat(all.filter((s) => pr[s.path]).sort((a, b) => pr[b.path] - pr[a.path]).slice(0, maxDone));
+}
+
 // Sayfa hazirlandiktan sonra tasarimi yenilenen siparisler (sayfadaki resim eski kaldi)
 function fileTimes(root) {
   const m = new Map();
@@ -233,4 +240,4 @@ async function undoSheet(root, sheet, arranged, skip, remove) {
   return { ok: true, restored: need.size, missing: [] };
 }
 
-module.exports = { fileTimes, staleOrders, filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+module.exports = { pickSheets, fileTimes, staleOrders, filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

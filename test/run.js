@@ -775,6 +775,18 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     fs.rmSync(rt, { recursive: true, force: true });
   });
 
+  console.log('Baski al listesi');
+  await t('basilmamis sayfalarin hepsi listelenir (70 sayfa hazirlansa da); basilanlardan yalnizca en son basilanlar', () => {
+    const all = Array.from({ length: 70 }, (_, i) => ({ name: `Sayfa-${String(70 - i).padStart(2, '0')}`, path: `/b/Sayfa-${70 - i}.psd` }));   // yeniden eskiye
+    assert.deepStrictEqual(F.pickSheets(all, {}).map((s) => s.name), all.map((s) => s.name));
+    assert.strictEqual(F.pickSheets(all, null).length, 70);
+    const printed = Object.fromEntries(all.slice(0, 50).map((s, i) => [s.path, 1000 + i]));   // en yeni 50 sayfa basilmis, eski 20 sayfa bekliyor
+    const l = F.pickSheets(all, printed, 10);
+    assert.deepStrictEqual(l.slice(0, 20).map((s) => s.name), all.slice(50).map((s) => s.name));   // bekleyenlerin hepsi, sirasi bozulmadan
+    assert.deepStrictEqual(l.slice(20).map((s) => printed[s.path]), [1049, 1048, 1047, 1046, 1045, 1044, 1043, 1042, 1041, 1040]);
+    assert.strictEqual(F.pickSheets(all, printed).length, 70);
+  });
+
   console.log('Numarayla indir / tekrar baski');
   await t('tekrar baski istegi: siparis yeniden paketlenene kadar (en fazla 14 gun) acik; paketleme ve fis engeli kalkar', () => {
     const G = 864e5, now = 100 * G;

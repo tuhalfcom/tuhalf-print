@@ -271,7 +271,7 @@ async function refreshHeld(skip) {
   if (!root || !fs.existsSync(root)) return;
   const nos = new Set();
   for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (it.order && !(skip && skip.has(it.order))) nos.add(it.order);
-  for (const s of F.listSheets(root).slice(0, 40)) if (!(state.data.printed || {})[s.path]) for (const i of (s.meta && s.meta.items) || []) { const no = Number(i.order); if (!i.card && no && !(skip && skip.has(no))) nos.add(no); }
+  for (const s of F.listSheets(root)) if (!(state.data.printed || {})[s.path]) for (const i of (s.meta && s.meta.items) || []) { const no = Number(i.order); if (!i.card && no && !(skip && skip.has(no))) nos.add(no); }
   if (nos.size) updatePay(await fetchPayStatuses(config.data, Array.from(nos)));
 }
 
@@ -1041,7 +1041,7 @@ ipcMain.handle('sheets', async () => {
   const thumbs = new Map();
   for (const g of F.listOrders(downloadDir(), 30, true)) for (const f of g.files) thumbs.set(f.name, f.path);
   const cardThumb = config.data.card && config.data.card.file && fs.existsSync(config.data.card.file) ? await thumb(config.data.card.file) : null;
-  const list = F.listSheets(downloadDir()).slice(0, 40), times = F.fileTimes(downloadDir());
+  const list = F.pickSheets(F.listSheets(downloadDir()), state.data.printed), times = F.fileTimes(downloadDir());
   const items = [];
   const out = list.map((s) => {
     const meta = s.meta ? { ...s.meta, items: (s.meta.items || []).map((i) => ({ ...i })) } : null;
@@ -1384,7 +1384,7 @@ async function phoneSnapshot() {
     const p = plan(false);
     let hazir = 0;
     if (root && fs.existsSync(root)) {
-      for (const sh of F.listSheets(root).slice(0, 60)) if (!(state.data.printed || {})[sh.path] && sh.mtime > Date.now() - 3 * 864e5) hazir++;
+      for (const sh of F.listSheets(root)) if (!(state.data.printed || {})[sh.path] && sh.mtime > Date.now() - 3 * 864e5) hazir++;
       const idx = F.sheetIndex(root, state.data.printed);
       for (const g of F.listOrders(root, 3, true)) for (const f of g.files) {
         const no = f.info && f.info.order; if (!no) continue;
