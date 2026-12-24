@@ -11,7 +11,9 @@
 // H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu"),
 // H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi),
 // H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme),
-// H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir).
+// H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir),
+// H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor).
+// Beklenmeyen bir sonuc "HATA ..." satiri olarak yazilir.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -125,6 +127,7 @@ global.fetch = async (url, opts = {}) => {
       // Gercek uc gibi: yalnizca sayfa ve limit; siparise gore suzme yok
       return json({ result: true, data: Number(u.searchParams.get('page') || 1) === 1 ? [...SHIP.values()].reverse() : [], totalPages: 1 });
     }
+    if (process.env.H_NOBAL === '1') return json({ result: false, message: 'yetki yok' }, 403);   // bakiye okunamiyor
     return json({ result: true, data: { balance: 1840.25, amount: 1840.25 } });
   }
   if (u.host === 'geliver.invalid') return new Response(fs.readFileSync(path.join(ROOT, 'etiket.pdf')), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
@@ -310,6 +313,71 @@ app.whenReady().then(async () => {
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
   }
+  // H_SCEN=toplu: Kargo fislerindeki toplu HepsiJet alimi (H_NOBAL=1: bakiye okunamiyor)
+  if (process.env.H_SCEN === 'toplu') {
+    try {
+      const st = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const buys = () => calls.filter((c) => /POST api\.geliver\.io.*transactions/.test(c)).length;
+      const askOpen = () => js(`!document.querySelector('#askBg').classList.contains('hidden')`);
+      await js(`setView('kargo')`); await sleep(1500);
+      js(`window.api.geliverBuyBulk(['S3307', 'S3301']).then((r) => { window.__toplu = r; })`);
+      let acik = false; for (let i = 0; i < 80 && !acik; i++) { await sleep(500); acik = await askOpen(); }
+      console.log('1 onay              ', acik, '|', await js(`document.querySelector('#askDetail').textContent.replace(/\\n/g, ' / ')`));
+      await js(`document.querySelector('#askBtns [data-ask="1"]').click()`); await sleep(2500);
+      const r = JSON.parse(await js(`JSON.stringify(window.__toplu || null)`));
+      console.log('2 sonuc             ', JSON.stringify(r), '| alim cagrisi:', buys(), '| gunluk:', JSON.stringify((st().purchases || []).map((x) => x.no + ':' + x.total)));
+      if (!(r && r.ok && r.bought.length === 1 && !r.failed.length && buys() === 1)) console.log('HATA toplu alim sonucu', JSON.stringify(r));
+      if (!(st().purchases || []).some((x) => Number(x.no) === 3307)) console.log('HATA toplu alim gunlukte yok');
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'satinal') {
+    try {
+      const Kod = require('../../src/main/kod');
+      const st = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const buys = () => calls.filter((c) => /POST api\.geliver\.io.*transactions/.test(c)).length;
+      const askOpen = () => js(`!document.querySelector('#askBg').classList.contains('hidden')`);
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      await js(`setView('pack')`); await sleep(1500);
+      await submit(Kod.pieceCode(3307, 0, 1, '50x70', 'Siyah'), 2200);
+      const once = JSON.parse(await state());
+      console.log('1 kart              ', JSON.stringify(once), '|', await js(`(document.querySelector('.pk-go span') || {}).textContent`));
+      win.focus(); win.webContents.focus();
+      js(`pkGo()`);
+      // bakiye okunamiyorsa program once Geliver sayfasini dener (en cok ~25 sn), sonra onay sorar
+      let acik = false; for (let i = 0; i < 80 && !acik; i++) { await sleep(500); acik = await askOpen(); }
+      console.log('2 onay              ', acik, '|', await js(`document.querySelector('#askDetail').textContent.replace(/\\n/g, ' / ')`));
+      beklenen('onay penceresi acilmadi', acik);
+      await js(`document.querySelector('#askBtns [data-ask="1"]').click()`);
+      let son = null; for (let i = 0; i < 40; i++) { await sleep(500); son = JSON.parse(await state()); if (son && (son.done || /shake/.test(son.st))) break; }
+      await sleep(600); son = JSON.parse(await state());
+      console.log('3 satin alma sonrasi', JSON.stringify(son), '| uyari:', await js(`JSON.stringify(PK && PK.alert)`), '| alim cagrisi:', buys(), '| yazdirilan fis:', PRINTED.length);
+      await shot('s1-satin-alindi');
+      beklenen('kargo alindi ama paket tamamlanmadi', son && son.done, son);
+      beklenen('alim cagrisi sayisi', buys() === 1, buys());
+      beklenen('fis yazdirilmadi', PRINTED.length === 1, PRINTED.length);
+      const d = st();
+      console.log('  kayit             ', JSON.stringify({ paketlendi: !!(d.packed || {})['3307'], alim: (d.purchases || []).map((x) => x.no + ':' + x.total) }));
+      beklenen('paketlendi isareti yok', !!(d.packed || {})['3307']);
+      beklenen('alim gunlukte yok', (d.purchases || []).some((x) => Number(x.no) === 3307 && x.total > 0), d.purchases);
+      // Kargosu zaten alinmis gonderi: ikinci kez alinmaz, hata da vermez (fis yazdirmaya gecilir)
+      const r2 = JSON.parse(await js(`window.api.geliverBuy('S3307').then((r) => JSON.stringify(r))`));
+      console.log('4 yeniden al        ', JSON.stringify(r2), '| alim cagrisi:', buys(), '| onay acik:', await askOpen());
+      beklenen('zaten alinmis gonderi yeniden alinmaya calisildi', r2.ok && r2.already && buys() === 1, r2);
+      // Ekrani eski kalmis kart (kargo alinmis ama kart "Kargoyu al" diyor): Enter fisi yazdirip paketler, yeniden almaz
+      await js(`pkClose()`); await sleep(300);
+      await js(`window.api.packUndo(3307)`); await sleep(500);
+      await submit('3307', 2200);
+      await js(`PK.info.action = { kind: 'buy', label: 'Kargoyu al, fişi yazdır ve paketle' }; PK.info.cargo.kind = 'offer'; renderPk()`);
+      js(`pkGo()`); for (let i = 0; i < 24; i++) { await sleep(500); son = JSON.parse(await state()); if (son && (son.done || /shake/.test(son.st))) break; }
+      await sleep(500); son = JSON.parse(await state());
+      console.log('5 eski kart + Enter ', JSON.stringify(son), '| uyari:', await js(`JSON.stringify(PK && PK.alert)`), '| alim cagrisi:', buys(), '| onay acik:', await askOpen());
+      beklenen('eski kartta Enter paketi tamamlamadi', son && son.done && buys() === 1 && !(await askOpen()), son);
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
   if (process.env.H_SCEN === 'cok') {
     try {
       await js(`setView('sheets')`); await sleep(3500);
@@ -489,6 +557,7 @@ app.whenReady().then(async () => {
     await sleep(500); await type('', 0); await sleep(1500);   // bilerek basilan Enter: onaylar
     console.log('Enter sonrasi acik:'.padEnd(26), await askOpen(), '| satin alma cagrisi:', calls.filter((c) => /transactions/.test(c)).length);
     await sleep(3500); await log('3307 satin alindi'); await shot('16c-satin-alindi');
+    { const st = JSON.parse(await state()) || {}; if (!st.done) console.log('HATA satin alma sonrasi paket tamamlanmadi:', JSON.stringify(st), await js(`JSON.stringify(PK && PK.alert)`)); }
     // --- cercevesiz + baskisiz urun ---
     await submit(Kod.pieceCode(3309, 0, 1, '30x42', 'Cercevesiz')); await log('3309 cercevesiz'); await shot('17-cercevesiz');
     // --- 2 adet ---

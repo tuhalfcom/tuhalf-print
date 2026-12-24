@@ -606,7 +606,7 @@ document.addEventListener('click', async (ev) => {
     t.disabled = true; t.textContent = 'Satın alınıyor…';
     const r = await window.api.geliverBuy(id);
     if (r.canceled || r.error) { if (r.error) toast(r.error, true); t.disabled = false; t.textContent = label; return; }
-    toast(`HepsiJet etiketi satın alındı (${money(r.total)}). Fiş hazırlanıyor…`);
+    toast(r.already ? 'Bu gönderinin kargosu zaten alınmış. Fiş hazırlanıyor…' : `HepsiJet etiketi satın alındı (${money(r.total)}). Fiş hazırlanıyor…`);
     for (let i = 0; i < 4; i++) {   // etiketin olusmasi birkac saniye surebilir
       await new Promise((ok) => setTimeout(ok, 2500));
       const k2 = await window.api.kargo(true);
@@ -1833,7 +1833,7 @@ async function pkGo(opts = {}) {
       const b = await window.api.geliverBuy(i.cargo.id);
       if (b.canceled) { PK.busy = null; renderPk(); pkFocus(); return; }
       if (b.error) throw new Error(b.error);
-      PK.busy = 'Kargo alındı, fiş hazırlanıyor…'; renderPk();
+      PK.busy = b.already ? 'Kargo zaten alınmış, fiş hazırlanıyor…' : 'Kargo alındı, fiş hazırlanıyor…'; renderPk();
     }
     let r = null;
     for (let n = 0; n < (buy ? 6 : 1); n++) {   // satin alinan etiketin olusmasi birkac saniye surebilir

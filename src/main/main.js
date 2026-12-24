@@ -1840,6 +1840,24 @@ async function buyCheck(k, id, payFresh) {
   if (!s.hepsijet) return { title, error: 'HepsiJet teklifi yok' };
   return { title, s, o: s.hepsijet };
 }
+// Satin almadan once guncel bakiye (okunamazsa null: alim yine yapilabilir, yalnizca "yetersiz bakiye" on kontrolu atlanir)
+async function balanceNow(k) {
+  try { return await K.geliverBalance(k.geliverToken); }
+  catch { try { return await geliverWebBalance(true); } catch { return null; } }
+}
+// Satin alma SONRASI kayitlar: bakiye onbellegi, alim gunlugu, ekran yenileme. Bu noktada para dusmus, etiket alinmistir;
+// buradaki hicbir hata alimi "yapilamadi" gibi gosteremez. O yuzden hata disari cikmaz, yalnizca gunluge yazilir.
+function afterBuy(list) {
+  try {
+    kargoCache = null; gelWeb.at = 0; bal.at = 1;
+    if (list.length) {
+      state.data.purchases = (state.data.purchases || []).filter((x) => Date.now() - x.at < 40 * 864e5).concat(list.map((x) => ({ at: Date.now(), no: x.no, total: x.total })));
+      state.save();
+    }
+  } catch (e) { try { log('warn', 'Satın alma kaydı yazılamadı (alım yapıldı): ' + e.message); } catch { /* */ } }
+  for (const x of list) { try { log('ok', `${x.title} HepsiJet etiketi satın alındı (${tl(x.total)}).`); } catch { /* */ } }
+  try { send('kargo-updated'); } catch { /* */ }
+}
 // Toplu: odemesi alinmis tum secili gonderileri tek onayla HepsiJet ile al
 ipcMain.handle('geliver-buy-bulk', async (_e, ids) => {
   const k = config.data.kargo || {};
@@ -1853,24 +1871,21 @@ ipcMain.handle('geliver-buy-bulk', async (_e, ids) => {
     const ok = checks.filter((c) => !c.error), bad = checks.filter((c) => c.error);
     if (!ok.length) return { error: 'Satın alınabilecek gönderi yok: ' + bad.map((b) => `${b.title} (${b.error})`).join(', ') };
     const total = ok.reduce((a, c) => a + c.o.total, 0);
-    let bal = null; try { bal = await K.geliverBalance(k.geliverToken); } catch { try { bal = await geliverWebBalance(true); } catch { /* */ } }
-    if (bal != null && bal < total) return { error: `Geliver bakiyesi yetersiz: ${tl(bal)} (gereken ${tl(total)}). Bakiye ekleyin.` };
+    const bakiye = await balanceNow(k);
+    if (bakiye != null && bakiye < total) return { error: `Geliver bakiyesi yetersiz: ${tl(bakiye)} (gereken ${tl(total)}). Bakiye ekleyin.` };
     const c = await ask({
       type: 'question', title: 'Toplu HepsiJet alımı', noLink: true, defaultId: 1, cancelId: 0, buttons: ['İptal', `${ok.length} etiketi satın al · ${tl(total)}`],
       message: `${ok.length} gönderi için HepsiJet kargo etiketi satın alınacak.`,
-      detail: ok.map((x) => `${x.title} — ${tl(x.o.total)}`).join('\n') + `\n\nToplam: ${tl(total)} (Geliver bakiyesinden düşer)` + (bal != null ? `\nBakiye: ${tl(bal)} → ${tl(bal - total)}` : '') + (bad.length ? `\n\nAlınmayacak (${bad.length}):\n` + bad.map((b) => `${b.title} — ${b.error}`).join('\n') : ''),
+      detail: ok.map((x) => `${x.title} — ${tl(x.o.total)}`).join('\n') + `\n\nToplam: ${tl(total)} (Geliver bakiyesinden düşer)` + (bakiye != null ? `\nBakiye: ${tl(bakiye)} → ${tl(bakiye - total)}` : '') + (bad.length ? `\n\nAlınmayacak (${bad.length}):\n` + bad.map((b) => `${b.title} — ${b.error}`).join('\n') : ''),
     });
     if (c.response !== 1) return { canceled: true };
-    const bought = [], failed = [];
+    const bought = [], failed = [], done = [];
     for (const x of ok) {
-      try {
-        await K.geliverBuy(k.geliverToken, x.o.id);
-        bought.push(x.s.id);
-        state.data.purchases = (state.data.purchases || []).filter((y) => Date.now() - y.at < 40 * 864e5).concat([{ at: Date.now(), no: x.s.no, total: x.o.total }]);
-        log('ok', `${x.title} HepsiJet etiketi satın alındı (${tl(x.o.total)}).`);
-      } catch (e) { failed.push(`${x.title}: ${e.message}`); log('error', `${x.title} satın alınamadı: ${e.message}`); }
+      try { await K.geliverBuy(k.geliverToken, x.o.id); }
+      catch (e) { failed.push(`${x.title}: ${e.message}`); log('error', `${x.title} satın alınamadı: ${e.message}`); continue; }
+      bought.push(x.s.id); done.push({ no: x.s.no, total: x.o.total, title: x.title });
     }
-    state.save(); kargoCache = null; gelWeb.at = 0; bal.at = 1; send('kargo-updated');
+    afterBuy(done);
     return { ok: true, bought, failed, total: ok.filter((x) => bought.includes(x.s.id)).reduce((a, x) => a + x.o.total, 0), skipped: bad.map((b) => `${b.title} (${b.error})`) };
   } catch (e) { log('error', 'Toplu satın alma: ' + e.message); return { error: e.message }; }
 });
@@ -1879,7 +1894,14 @@ ipcMain.handle('geliver-buy', async (_e, id) => {
   try {
     const s = await K.geliverShipment(k.geliverToken, id);
     const title = `#${s.no || '?'} ${s.name || ''}`.trim();
-    if (!['CREATED', 'GOT_OFFERS', 'FAILED'].includes(s.status)) return { error: `${title}: bu gönderi için etiket zaten alınmış ya da gönderi kapanmış (${s.statusText}).` };
+    if (!['CREATED', 'GOT_OFFERS', 'FAILED'].includes(s.status)) {
+      // Kargo zaten alinmis (ornegin az once alindi ama ekran yenilenmedi): ikinci kez alinmaz, fisi yazdirilabilir
+      if (K.geliverKind(s) === 'ready' || ['OFFER_ACCEPTED', 'TRACKING_CODE_CREATED', 'LABEL_PRINTED'].includes(s.status)) {
+        kargoCache = null;
+        return { ok: true, already: true, id: s.id, pdfUrl: s.pdfUrl, total: 0 };
+      }
+      return { error: `${title}: gönderi kapanmış (${s.statusText}); kargo satın alınmadı.` };
+    }
     if (s.no) { try { updatePay(await fetchPayStatuses(config.data, [s.no])); } catch { /* */ } }
     const p = s.no ? (state.data.pay || {})[s.no] : null;
     if (!p) return { error: `${title}: Shopify ödeme durumu okunamadı; satın alma yapılmadı.` };
@@ -1888,19 +1910,16 @@ ipcMain.handle('geliver-buy', async (_e, id) => {
     if (p.financial !== 'PAID') return { error: `${title}: Shopify'da ödeme “Ödendi” değil (${p.financial || 'bilinmiyor'}). Kargo satın alınmadı.` };
     const o = s.hepsijet;
     if (!o) return { error: `${title}: Geliver'de HepsiJet teklifi yok. Gönderiyi Geliver'de açıp teklif alın.` };
-    let bal = null; try { bal = await K.geliverBalance(k.geliverToken); } catch { try { bal = await geliverWebBalance(true); } catch { /* */ } }
-    if (bal != null && bal < o.total) return { error: `Geliver bakiyesi yetersiz: ${tl(bal)} (gereken ${tl(o.total)}). Bakiye ekleyin.` };
+    const bakiye = await balanceNow(k);
+    if (bakiye != null && bakiye < o.total) return { error: `Geliver bakiyesi yetersiz: ${tl(bakiye)} (gereken ${tl(o.total)}). Bakiye ekleyin.` };
     const c = await ask({
       type: 'question', title: 'HepsiJet ile satın al', noLink: true, defaultId: 1, cancelId: 0, buttons: ['İptal', `Satın al · ${tl(o.total)}`],
       message: `${title} için HepsiJet kargo etiketi satın alınacak.`,
-      detail: `Tutar: ${tl(o.total)} (Geliver bakiyesinden düşer)${bal != null ? `\nBakiye: ${tl(bal)} → ${tl(bal - o.total)}` : ''}\nAlıcı: ${s.name} — ${[s.district, s.city].filter(Boolean).join(' / ')}\nÖdeme: Shopify'da ödendi ✓`,
+      detail: `Tutar: ${tl(o.total)} (Geliver bakiyesinden düşer)${bakiye != null ? `\nBakiye: ${tl(bakiye)} → ${tl(bakiye - o.total)}` : ''}\nAlıcı: ${s.name} — ${[s.district, s.city].filter(Boolean).join(' / ')}\nÖdeme: Shopify'da ödendi ✓`,
     });
     if (c.response !== 1) return { canceled: true };
     const after = await K.geliverBuy(k.geliverToken, o.id);
-    kargoCache = null; gelWeb.at = 0; bal.at = 1;
-    state.data.purchases = (state.data.purchases || []).filter((x) => Date.now() - x.at < 40 * 864e5).concat([{ at: Date.now(), no: s.no, total: o.total }]); state.save();
-    log('ok', `${title} HepsiJet etiketi satın alındı (${tl(o.total)}).`);
-    send('kargo-updated');
+    afterBuy([{ no: s.no, total: o.total, title }]);
     return { ok: true, id: s.id, pdfUrl: after && after.pdfUrl, total: o.total };
   } catch (e) { log('error', 'Geliver satın alma: ' + e.message); return { error: e.message }; }
 });
