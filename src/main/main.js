@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, localCopies } = require('./downloader');
+const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, localCopies } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
@@ -191,6 +191,14 @@ function updatePay(list) {
   for (const k of Object.keys(pay)) if (now - pay[k].at > 120 * 864e5) delete pay[k];
   state.data.pay = pay; state.save();
   if (cancelled) setTimeout(() => purgeCancelled().catch(() => {}), 0);
+}
+// Siparis numaralarini Shopify'da arar ve odeme bilgisini tazeler. Donus: Shopify'in dondurdugu numaralar (Set);
+// Shopify'a sorulamadiysa (ayar eksik / istek basarisiz) null. "Soruldu ama donmedi" = o numarada siparis yok.
+async function refreshPay(nos) {
+  const c = config.data;
+  nos = [...new Set((nos || []).map(Number).filter(Boolean))];
+  if (!nos.length || !c.shop || !c.clientId || !c.clientSecret) return null;
+  try { const list = await fetchPayStatuses(c, nos); updatePay(list); return new Set(list.map((x) => x.no)); } catch { return null; }
 }
 // ---------- Iptal edilen siparislerin baski dosyalarini sil ----------
 // Dosya klasorde kalirsa Bridge / Photoshop'tan yanlislikla basilabilir. Geri Donusum Kutusu'na gonderilir;
@@ -1566,6 +1574,18 @@ function refreshBalance(k, orgId) {
 }
 function putBalance(out) { out.balance = bal.value; out.balanceError = bal.error; out.balanceLogin = bal.login; out.balancePending = !bal.at; out.balanceAt = bal.at; }
 const GELIVER_ORG = '60cdea33-45e2-4715-a87f-7ecd3b57bc0d';   // tuhalf Geliver organizasyonu
+// ---------- Shopify'dan silinmis siparislerin Geliver gonderileri ----------
+// Siparis Shopify'dan silinse de Geliver'deki gonderisi durur (adres hatasi, teklif bekliyor). Kurallar kargo.js
+// pruneGone'da; burada yalnizca kararlar saklanir ve Shopify sorulari baglanir.
+const goneShip = new Map();   // Geliver gonderi kimligi -> { at, no }
+let dropGoneErr = false;      // ayiklama hatasi bir kez yazilir
+const dropGone = (out) => K.pruneGone({
+  out, pay: state.data.pay || {}, verdicts: goneShip,
+  presenceFn: (gids) => fetchOrderPresence(config.data, gids), byNameFn: refreshPay,
+  onNew: (r) => (r.kind === 'offer'
+    ? log('info', `#${r.no} Shopify'da silinmiş: Geliver'deki gönderisi kargo listesinden ve adres hatalarından çıkarıldı.`)
+    : log('warn', `#${r.no} Shopify'da silinmiş ama kargosu alınmış: göndermeyin, Geliver'deki gönderiyi iptal edin.`)),
+});
 async function loadKargo(force) {
   if (!force && kargoCache && Date.now() - kargoCache.at < 60000) return kargoCache.data;
   const k = config.data.kargo || {};
@@ -1605,9 +1625,12 @@ async function loadKargo(force) {
     }
   } else out.geliverError = g.reason.message;
   // Teklif bekleyen Geliver gonderileri: odeme durumu (havalesi gelmemis siparise kargo alinmasin)
+  const noPay = out.geliver.filter((r) => r.kind === 'offer' && r.no && !goneShip.has(r.id) && (!pay[r.no] || Date.now() - pay[r.no].at > 10 * 60000)).map((r) => r.no);
+  if (noPay.length) await refreshPay(noPay);
+  // Shopify'dan silinmis (ya da iptal edilmis) siparisler: gonderisi listeden / adres hatalarindan cikar
+  // (Bu adimdaki beklenmeyen bir hata kargo listesini dusurmez: liste eskisi gibi, ayiklanmadan gosterilir.)
+  if (g.status === 'fulfilled') { try { await dropGone(out); } catch (e) { if (!dropGoneErr) { dropGoneErr = true; log('warn', 'Silinen siparişler ayıklanamadı: ' + e.message); } } }
   const offerRows = out.geliver.filter((r) => r.kind === 'offer' && r.no);
-  const noPay = offerRows.filter((r) => !pay[r.no] || Date.now() - pay[r.no].at > 10 * 60000).map((r) => r.no);
-  if (noPay.length) { try { updatePay(await fetchPayStatuses(config.data, noPay)); } catch { /* */ } }
   // Liste cevabinda teklifler eksik gelebilir: odemesi alinmis olanlarin tekliflerini tek tek oku
   const needOffer = offerRows.filter((r) => !r.hepsijet).slice(0, 25);
   await Promise.all(needOffer.map(async (r) => {
@@ -1828,10 +1851,12 @@ ipcMain.handle('labels-open', async (_e, kind, ids = []) => {
 });
 // Geliver: HepsiJet teklifini kabul edip etiketi satin al (bakiyeden duser) — her seferinde onay sorulur
 // Satin alma oncesi kontrol (tek ve toplu alimda ortak): durum, Shopify odemesi, HepsiJet teklifi
-async function buyCheck(k, id, payFresh) {
+async function buyCheck(k, id, payFresh, seen) {
   const s = await K.geliverShipment(k.geliverToken, id);
   const title = `#${s.no || '?'} ${s.name || ''}`.trim();
   if (!['CREATED', 'GOT_OFFERS', 'FAILED'].includes(s.status)) return { title, error: `etiket zaten alınmış ya da gönderi kapanmış (${s.statusText})` };
+  // seen: Shopify'in az once numarayla aramada dondurdugu siparisler. Donmeyen siparis silinmistir: kargo alinmaz
+  if (goneShip.has(s.id) || (seen && s.no && !seen.has(s.no))) return { title, error: 'Shopify\'da bulunamadı (sipariş silinmiş olabilir)' };
   const p = s.no ? (payFresh || state.data.pay || {})[s.no] : null;
   if (!p) return { title, error: 'Shopify ödeme durumu okunamadı' };
   const hold = holdReason(p);
@@ -1865,9 +1890,9 @@ ipcMain.handle('geliver-buy-bulk', async (_e, ids) => {
     const nos = [];
     const pre = await Promise.all((ids || []).map((id) => K.geliverShipment(k.geliverToken, id).then((s) => { if (s.no) nos.push(s.no); return null; }).catch(() => null)));
     void pre;
-    if (nos.length) { try { updatePay(await fetchPayStatuses(config.data, nos)); } catch { /* */ } }
+    const seen = await refreshPay(nos);
     const checks = [];
-    for (const id of ids || []) { try { checks.push({ id, ...(await buyCheck(k, id)) }); } catch (e) { checks.push({ id, title: id, error: e.message }); } }
+    for (const id of ids || []) { try { checks.push({ id, ...(await buyCheck(k, id, undefined, seen)) }); } catch (e) { checks.push({ id, title: id, error: e.message }); } }
     const ok = checks.filter((c) => !c.error), bad = checks.filter((c) => c.error);
     if (!ok.length) return { error: 'Satın alınabilecek gönderi yok: ' + bad.map((b) => `${b.title} (${b.error})`).join(', ') };
     const total = ok.reduce((a, c) => a + c.o.total, 0);
@@ -1902,7 +1927,9 @@ ipcMain.handle('geliver-buy', async (_e, id) => {
       }
       return { error: `${title}: gönderi kapanmış (${s.statusText}); kargo satın alınmadı.` };
     }
-    if (s.no) { try { updatePay(await fetchPayStatuses(config.data, [s.no])); } catch { /* */ } }
+    // Shopify'dan silinmis siparise kargo alinmaz (eski odeme bilgisi "odendi" gosterse bile)
+    const seen = s.no ? await refreshPay([s.no]) : null;
+    if (goneShip.has(s.id) || (seen && !seen.has(s.no))) return { error: `${title}: Shopify'da bulunamadı (sipariş silinmiş olabilir). Kargo satın alınmadı.` };
     const p = s.no ? (state.data.pay || {})[s.no] : null;
     if (!p) return { error: `${title}: Shopify ödeme durumu okunamadı; satın alma yapılmadı.` };
     const hold = holdReason(p);

@@ -103,6 +103,91 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(gl.map(K.geliverKind), ['ready', 'offer', 'done', 'offer']));
   await t('Geliver: adres hatalari (hata mesaji ve eksik ilce)', () =>
     assert.deepStrictEqual(gl.map(K.geliverAddressError), [null, 'İlçe bilgisi eksik', null, 'Alıcı ilçesi bulunamadı']));
+  // --- Shopify'dan silinmis siparislerin gonderileri ---
+  const GS = (id, no, gidNo, ek = {}) => ({ id, no, gid: String(gidNo), store: 's', kind: 'offer', ...ek });
+  const FOUND = (o) => new Map(Object.entries(o));
+  await t('Silinmis siparis: Shopify "yok" dedi + ayni kaynaktan tanik var + numara okunabilen aralikta', () => {
+    const a = GS('g1', 3005, 7001), b = GS('g2', 3006, 7002), w = GS('w1', 3100, 7100, { kind: 'done' });
+    const r = K.goneShipments([a, b], [a, b, w], FOUND({ 7001: null, 7002: { no: 3006 }, 7100: { no: 3100 } }), { oldest: 1001, newest: 3300 });
+    assert.deepStrictEqual([...r], ['g1']);
+  });
+  await t('Silinmis siparis: sorulamayan kimlik, taniksiz kaynak ve aralik disi numara silinmis SAYILMAZ', () => {
+    const a = GS('g1', 3005, 7001), w = GS('w1', 3100, 7100, { kind: 'done' }), ty = GS('g5', 3009, 555, { store: 'ty' });
+    const rng = { oldest: 1001, newest: 3300 };
+    assert.strictEqual(K.goneShipments([a], [a, w], FOUND({ 7100: { no: 3100 } }), rng).size, 0, 'sorulamadi');
+    assert.strictEqual(K.goneShipments([ty], [ty, w], FOUND({ 555: null, 7100: { no: 3100 } }), rng).size, 0, 'baska kaynak (pazaryeri)');
+    assert.strictEqual(K.goneShipments([a], [a], FOUND({ 7001: null }), rng).size, 0, 'tanik yok');
+    assert.strictEqual(K.goneShipments([a], [a, w], FOUND({ 7001: null, 7100: { no: 3100 } }), { oldest: 3050, newest: 3300 }).size, 0, '60 gunden eski olabilir');
+    assert.strictEqual(K.goneShipments([a], [a, w], FOUND({ 7001: null, 7100: { no: 3100 } }), null).size, 0, 'aralik bilinmiyor');
+    const yeni = GS('g8', 3303, 7303), cok = GS('g9', 9900000, 7304);
+    assert.deepStrictEqual([...K.goneShipments([yeni, cok], [yeni, cok, w], FOUND({ 7303: null, 7304: null, 7100: { no: 3100 } }), rng)], ['g8'], 'en son gelen siparis silinmis olabilir; ilgisiz buyuk numara olamaz');
+    assert.strictEqual(K.goneShipments([GS('g0', 3005, '')], [w], FOUND({ 7100: { no: 3100 } }), rng).size, 0, 'kimliksiz gonderi');
+  });
+  await t('Silinmis siparis: listeden ve adres hatalarindan cikar; duran, baska kaynakli ve kargosu alinmis gonderi kalir', async () => {
+    const T0 = 1e12, MIN = 60000;
+    const mk = () => {
+      const rows = [
+        GS('g1', 3005, 7001), GS('g2', 3006, 7002), GS('g3', 3007, 7003), GS('g4', 3008, 7004), GS('g5', 3009, 555, { store: 'ty' }),
+        GS('g6', 3010, 7006, { kind: 'ready' }), GS('g7', 3011, 7007), GS('w1', 3100, 7100, { kind: 'done' }), GS('w2', 3101, 7101, { kind: 'done' }), GS('w3', 3102, 7102, { kind: 'done' }),
+      ];
+      return { geliver: rows, errors: ['g1', 'g3', 'g4', 'g5', 'g6'].map((id) => { const r = rows.find((x) => x.id === id); return { geliver: true, id, gid: r.gid, no: r.no }; }).concat([{ source: 'cod', gid: 'gid://shopify/Order/1', no: 3200 }]) };
+    };
+    const shop = { 7003: { no: 3007, cancelled: false }, 7004: { no: 3008, cancelled: true }, 7007: { no: 3011, cancelled: false }, 7100: { no: 3100 }, 7101: { no: 3101 }, 7102: { no: 3102 } };
+    const asked = [], named = [], news = [];
+    let failId = false, failName = false;
+    const presenceFn = async (gids) => { if (failId) throw new Error('ag'); asked.push(gids.map(String)); return { found: new Map(gids.map((g) => [String(g), shop[g] || null])), range: { oldest: 1001, newest: 3102 } }; };
+    const byNameFn = async (nos) => { if (failName) return null; named.push(nos); return new Set(nos.filter((n) => Object.values(shop).some((o) => o.no === n))); };
+    const verdicts = new Map();
+    const pay = { 3011: { at: T0 - MIN }, 3006: { at: T0 - 5 * 24 * 60 * MIN, financial: 'PAID' } };   // #3011 az once bulundu; #3006 gunler once gorulmus
+    const run = (now, p = pay) => K.pruneGone({ out: mk(), pay: p, verdicts, now, presenceFn, byNameFn, onNew: (r) => news.push(r.no) });
+    const ids = (o) => [o.geliver.map((r) => r.id).join(','), o.errors.map((e) => e.id || 'cod').join(',')];
+
+    let o = await run(T0);
+    assert.deepStrictEqual(ids(o), ['g3,g4,g5,g6,g7,w1,w2,w3', 'g3,g5,cod'], 'silinen (g1,g2) listeden; silinen + iptal (g1,g4,g6) adres hatalarindan cikar');
+    assert.deepStrictEqual(news, [3005, 3006, 3010]);
+    assert.deepStrictEqual(asked[0], ['7001', '7002', '7003', '7004', '555', '7006', '7007', '7100'], 'adres hatalari + odemesi bayat teklifler; sonra ayni kaynaktan iki tanik (g7, w1)');
+    assert.deepStrictEqual(named, [[3005, 3006, 3010]], 'baska kaynagin gonderisi ve duran siparis aday bile olmaz');
+
+    o = await run(T0 + MIN);
+    assert.deepStrictEqual(ids(o), ['g3,g4,g5,g6,g7,w1,w2,w3', 'g3,g5,cod']);
+    assert.ok(!asked[1].includes('7001') && !asked[1].includes('7002') && asked[1].includes('7003'), 'karar verilen gonderi yarim saat yeniden sorulmaz');
+    assert.strictEqual(news.length, 3, 'ayni siparis icin ikinci kez bildirilmez');
+
+    failId = true;   // Shopify'a ulasilamiyor: karar korunur, yeni karar verilmez, iptal bilgisi son bilinenden
+    o = await K.pruneGone({ out: mk(), pay: { ...pay, 3008: { at: T0, cancelled: true } }, verdicts, now: T0 + 2 * MIN, presenceFn, byNameFn });
+    assert.deepStrictEqual(ids(o), ['g3,g4,g5,g6,g7,w1,w2,w3', 'g3,g5,cod']);
+    o = await K.pruneGone({ out: mk(), pay, verdicts: new Map(), now: T0 + 2 * MIN, presenceFn, byNameFn });
+    assert.deepStrictEqual(ids(o), ['g1,g2,g3,g4,g5,g6,g7,w1,w2,w3', 'g1,g3,g4,g5,g6,cod'], 'sorulamayinca hicbir sey silinmis sayilmaz');
+    failId = false; failName = true;
+    o = await K.pruneGone({ out: mk(), pay, verdicts: new Map(), now: T0 + 2 * MIN, presenceFn, byNameFn });
+    assert.deepStrictEqual(ids(o), ['g1,g2,g3,g4,g5,g6,g7,w1,w2,w3', 'g1,g3,g5,g6,cod'], 'numarayla arama yapilamadiysa karar verilmez (iptal yine ayiklanir)');
+    failName = false;
+
+    const n = asked.length;
+    o = await run(T0 + 31 * MIN);   // yarim saat sonra yeniden dogrulama
+    assert.ok(asked[n].includes('7001') && asked[n].includes('7002') && asked[n].includes('7006'));
+    assert.deepStrictEqual(ids(o), ['g3,g4,g5,g6,g7,w1,w2,w3', 'g3,g5,cod']);
+    assert.strictEqual(news.length, 3);
+    assert.strictEqual(verdicts.get('g1').at, T0 + 31 * MIN);
+
+    shop[7002] = { no: 3006, cancelled: false };   // siparis duruyormus: karar geri alinir
+    o = await run(T0 + 62 * MIN);
+    assert.ok(o.geliver.some((r) => r.id === 'g2') && !verdicts.has('g2'));
+    // Karardan sonra numarayla bulunan siparis (odeme bilgisi karardan yeni): karar hemen geri alinir
+    shop[7001] = { no: 3005, cancelled: false };
+    o = await run(T0 + 63 * MIN, { ...pay, 3005: { at: T0 + 62.5 * MIN } });
+    assert.deepStrictEqual(ids(o), ['g1,g2,g3,g4,g5,g6,g7,w1,w2,w3', 'g1,g3,g5,cod']);
+    // Yeni olusmus gonderi (10 dakikadan genc) icin karar verilmez; biraz sonra verilir
+    const taze = (now) => { const o2 = mk(); o2.geliver.unshift(GS('g9', 3012, 7009, { createdAt: new Date(T0 + 70 * MIN).toISOString() })); return K.pruneGone({ out: o2, pay, verdicts, now, presenceFn, byNameFn }); };
+    o = await taze(T0 + 75 * MIN);
+    assert.ok(o.geliver.some((r) => r.id === 'g9') && !verdicts.has('g9'), 'yeni gonderi silinmis sayilmaz');
+    o = await taze(T0 + 81 * MIN);
+    assert.ok(!o.geliver.some((r) => r.id === 'g9') && verdicts.has('g9'));
+    // Listeden dusen gonderinin karari tutulmaz
+    const out2 = mk(); out2.geliver = out2.geliver.filter((r) => r.id !== 'g6'); out2.errors = out2.errors.filter((e) => e.id !== 'g6');
+    await K.pruneGone({ out: out2, pay, verdicts, now: T0 + 64 * MIN, presenceFn, byNameFn });
+    assert.ok(!verdicts.has('g6'));
+  });
   await t('Geliver: anahtar yanlissa anlasilir hata', async () => {
     await assert.rejects(K.geliverShipments('kotu', 14, async () => new Response('{}', { status: 401 })), /Yetkisiz/);
     await assert.rejects(K.geliverShipments('', 14, gf), /anahtarı girilmemiş/);
@@ -261,6 +346,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       if (req.url === '/admin/oauth/access_token') { res.end(JSON.stringify({ access_token: 'tok' })); return; }
       if (req.url.endsWith('/graphql.json')) {
         assert.strictEqual(req.headers['x-shopify-access-token'], 'tok');
+        if (global.PRESENCE && body.includes('nodes(ids:')) { res.end(JSON.stringify(global.PRESENCE(JSON.parse(body).variables.ids))); return; }
         if (global.DENY_PII && body.includes('shippingAddress')) { res.end(JSON.stringify({ errors: [{ message: 'This app is not approved to access the Customer object.', extensions: { code: 'ACCESS_DENIED' } }] })); return; }
         const host = `http://127.0.0.1:${srv.address().port}`;
         const data = JSON.parse(JSON.stringify(orders).replace(/URL/g, host + '/f'));
@@ -296,6 +382,29 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   const det2 = await fetchOrderDetails(conf, 14);
   global.DENY_PII = false;
   await t('Musteri verisi izni yoksa adsiz ama calisir', () => { assert.strictEqual(det2.pii, false); assert.strictEqual(det2.orders.find((x) => x.no === 2266).name, ''); });
+  const DP = require('../src/main/downloader');
+  await t('Siparis duruyor mu: kimlikle sorar; silinen "yok", duran siparis iptal bilgisiyle, okunabilen numara araligi', async () => {
+    let got;
+    global.PRESENCE = (ids) => { got = ids; return { data: { nodes: [{ id: ids[0], name: '#3007', cancelledAt: null }, null, { id: ids[2], name: '#3008', cancelledAt: '2026-12-01T00:00:00Z' }],
+      oldest: { nodes: [{ name: '#1001' }] }, newest: { nodes: [{ name: '#3310' }] } } }; };
+    const pr = await DP.fetchOrderPresence(conf, ['gid://shopify/Order/7003', '7001', 7004, '7001', null, '']);
+    assert.deepStrictEqual(got, ['gid://shopify/Order/7003', 'gid://shopify/Order/7001', 'gid://shopify/Order/7004']);
+    assert.deepStrictEqual([...pr.found], [['7003', { no: 3007, cancelled: false }], ['7001', null], ['7004', { no: 3008, cancelled: true }]]);
+    assert.deepStrictEqual(pr.range, { oldest: 1001, newest: 3310 });
+  });
+  await t('Siparis duruyor mu: eksik / kimligi tutmayan yanit "sorulamadi" sayilir; Shopify hatasi disari cikar', async () => {
+    global.PRESENCE = () => ({ data: { nodes: [null], oldest: { nodes: [] }, newest: { nodes: [] } } });
+    const a = await DP.fetchOrderPresence(conf, ['7001', '7002']);
+    assert.strictEqual(a.found.size, 0, 'yanit kimliklerle eslesmiyor'); assert.strictEqual(a.range, null);
+    global.PRESENCE = () => ({ data: { nodes: [{ id: 'gid://shopify/Order/9999', name: '#1' }, {}], oldest: { nodes: [{ name: '#1001' }] }, newest: { nodes: [{ name: '#3310' }] } } });
+    const b = await DP.fetchOrderPresence(conf, ['7001', '7002']);
+    assert.strictEqual(b.found.size, 0, 'baska kimlikle donen ya da bos nesne ne "var" ne "yok" sayilir');
+    global.PRESENCE = () => ({ errors: [{ message: 'x' }] });
+    await assert.rejects(DP.fetchOrderPresence(conf, ['7001']), /Shopify hatası/);
+    assert.strictEqual(await DP.fetchOrderPresence({ ...conf, shop: '' }, ['7001']), null);
+    assert.strictEqual(await DP.fetchOrderPresence(conf, []), null);
+    global.PRESENCE = null;
+  });
   const r0 = await runDownload({ ...conf, ignoreBefore: Date.now() + 1000 }, new Set(), () => {});
   await t('Resetten sonra eski siparisler otomatik inmez', () => assert.strictEqual(r0.files.length, 0));
   const r3 = await runDownload({ ...conf, redownloadFrom: 2267 }, done, () => {});

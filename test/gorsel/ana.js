@@ -12,7 +12,9 @@
 // H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi),
 // H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme),
 // H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir),
-// H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor).
+// H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor),
+// H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
+//   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
 // Beklenmeyen bir sonuc "HATA ..." satiri olarak yazilir.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
@@ -101,7 +103,14 @@ global.fetch = async (url, opts = {}) => {
     const b = JSON.parse(opts.body || '{}'), s = (b.variables && b.variables.search) || '';
     const m = s.match(/^name:#(\d+)$/);
     if (m) return json({ data: { orders: { nodes: byNo.has(Number(m[1])) ? [byNo.get(Number(m[1]))] : [] } } });
-    if (b.variables && b.variables.ids) return json({ data: { nodes: [] } });
+    if (b.variables && b.variables.ids) {
+      // Kimlikle sorgu: duran siparis nesnesiyle, silinmis / bilinmeyen kimlik null doner (gercek Shopify gibi)
+      const durum = /oldest:/.test(b.query || '');
+      if (durum && process.env.H_IDFAIL === '1') return json({ errors: [{ message: 'deneme: kimlik sorgusu basarisiz' }] });
+      const byId = new Map(ORDERS.map((o) => [o.id, o]));
+      return json({ data: { nodes: b.variables.ids.map((id) => byId.get(id) || null),
+        oldest: { nodes: [{ name: '#' + (Number(process.env.H_OLDEST) || 1001) }] }, newest: { nodes: [{ name: '#' + Math.max(...byNo.keys()) }] } } });
+    }
     const nodes = [...ORDERS].reverse();
     return json({ data: { orders: { nodes, edges: nodes.map((node) => ({ node })), pageInfo: { hasNextPage: false, endCursor: null } } } });
   }
@@ -182,6 +191,30 @@ if (process.env.H_SCEN === 'cok') {
     fs.writeFileSync(path.join(dir, t + '.json'), JSON.stringify({ title: t, printer: big ? 'b' : 'a', printerName: big ? 'Canon 4600S' : 'Canon 2600S', widthMm: big ? 1117.6 : 609.6, lengthMm: 720.01, created: Date.now() - 3600e3,
       items: [{ name: fn.slice(0, -4), fileName: fn, order: Number(fn.slice(0, 4)), size: big ? '50x70' : '30x42', color: 'Siyah', xMm: 3, yMm: 3, wMm: big ? 500 : 300, hMm: big ? 700 : 420 }] }));
   }
+}
+
+// H_SCEN=silinen: Shopify'dan silinmis siparislerin Geliver gonderileri duruyor
+if (process.env.H_SCEN === 'silinen') {
+  const G = (no, ek) => ({ id: 'S' + no, owner: 'org1', createdAt: iso(ek.ago || 3000), order: { orderCode: '#' + no, orderNumber: gid(no).replace(/\D/g, ''), sourceIdentifier: 'tuhalf' },
+    recipientAddress: { name: ek.name, cityName: ek.il || '', districtName: ek.ilce || '', address1: ek.adr || 'Örnek Mah. Deneme Sok. No:1', phone: '+905550000000' },
+    statusCode: ek.st || 'CREATED', providerCode: '', providerServiceCode: '', totalAmount: null, desi: 3, offers: ek.offer ? { cheapest: HJ(no), list: [HJ(no)] } : null,
+    responsiveLabelURL: null, labelURL: null, trackingNumber: '', hasError: !!ek.err, lastErrorMessage: ek.err || '' });
+  const ILCE = 'İlçe bulunamadı. Lütfen ilçeyi girin.';
+  // Silinmis siparisler (Shopify'da yok): adres hatali iki gonderi + adresi duzgun, teklifi hazir bir gonderi
+  SHIP.set(3280, G(3280, { name: 'S S', il: 'Sss', ilce: 'İLÇE_BULUNAMADI', adr: 'Sss Ssss', err: 'Şehir bulunamadı. Lütfen şehri girin.' }));
+  SHIP.set(3281, G(3281, { name: 'Omer Eta', il: 'Trabzon', ilce: 'İLÇE_BULUNAMADI', adr: 'Avcılar mahaleesi', err: ILCE, ago: 2900 }));
+  SHIP.set(3282, G(3282, { name: 'Serdar Deneme', il: 'Mersin', ilce: 'Yenişehir', st: 'GOT_OFFERS', offer: true, ago: 2800 }));
+  // Duran siparis, adres hatali: listede KALMALI
+  SHIP.set(3296, G(3296, { name: 'Naz Erdem', il: 'Muğla', ilce: 'İLÇE_BULUNAMADI', st: 'GOT_OFFERS', err: ILCE, ago: 1400 }));
+  // Iptal edilmis siparis, adres hatali: adres hatalarinda gosterilmez; satiri "Tumu"nde kalir
+  SHIP.set(3304, G(3304, { name: 'Arda Demir', il: 'Bursa', ilce: 'İLÇE_BULUNAMADI', err: ILCE, ago: 700 }));
+  // Baska kaynaktan (pazaryeri) gelen, numarasi bizim aralikta olan adres hatali gonderi: bizim Shopify'da hic yok ama
+  // silinmis DEGIL, listede KALMALI
+  SHIP.set(3285, { ...G(3285, { name: 'Pazaryeri Müşterisi', il: 'Ankara', ilce: 'İLÇE_BULUNAMADI', err: ILCE, ago: 500 }), id: 'SP3285', order: { orderCode: '#3285', orderNumber: '998877', sourceIdentifier: 'pazaryeri' } });
+  // #3282 silinmeden once programda "odendi" gorulmus (eski odeme bilgisi duruyor)
+  { const sp = path.join(ROOT, 'ud', 'state.json'), st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    st.pay = { ...(st.pay || {}), 3282: { cancelled: false, financial: 'PAID', gateways: ['iyzico'], shipping: 'Standart Kargo', shipped: false, at: Date.now() - 3 * 864e5 } };
+    fs.writeFileSync(sp, JSON.stringify(st)); }
 }
 
 if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
@@ -309,6 +342,63 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=silinen: silinmis siparislerin gonderileri adres hatalarindan ve kargo listesinden cikar; duranlar kalir
+  if (process.env.H_SCEN === 'silinen') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const buys = () => calls.filter((c) => /POST api\.geliver\.io.*transactions/.test(c)).length;
+      const askOpen = () => js(`!document.querySelector('#askBg').classList.contains('hidden')`);
+      const kg = async () => JSON.parse(await js(`window.api.kargo(true).then((k) => JSON.stringify({ hata: k.errors.map((e) => e.no + (e.shopText ? '+adres' : e.shopNote ? '+okunamadi' : '')), geliver: k.geliver.map((r) => r.id).sort() }))`));
+      const sorulamaz = process.env.H_IDFAIL === '1' || !!process.env.H_OLDEST;   // Shopify'a sorulamiyor / siparisler okunabilen araligin disinda
+      const k1 = await kg();
+      console.log('1 kargo verisi      ', JSON.stringify(k1));
+      const silinen = ['S3280', 'S3281', 'S3282'];
+      if (sorulamaz) {
+        beklenen('emin olunamadan gonderi listeden cikarildi', silinen.every((id) => k1.geliver.includes(id)), k1.geliver);
+        beklenen('emin olunamadan adres hatasi gizlendi', [3296, 3285, 3281, 3280].every((n) => k1.hata.some((h) => h.startsWith(String(n)))), k1.hata);
+      } else {
+        beklenen('silinmis siparisin gonderisi listede', !silinen.some((id) => k1.geliver.includes(id)), k1.geliver);
+        beklenen('adres hatalari', JSON.stringify(k1.hata.map((h) => h.split('+')[0])) === JSON.stringify(['3296', '3285']), k1.hata);
+      }
+      beklenen('duran / baska kaynakli / iptal gonderi listeden cikmis', ['S3296', 'SP3285', 'S3304', 'S3307'].every((id) => k1.geliver.includes(id)), k1.geliver);
+      beklenen('iptal siparisin adres hatasi gosteriliyor', !k1.hata.some((h) => h.startsWith('3304')), k1.hata);
+      beklenen('duran siparisin Shopify adresi okunamadi', k1.hata.some((h) => h === '3296+adres'), k1.hata);
+      await js(`setView('adres')`); await sleep(1800);
+      const satir = await js(`JSON.stringify([...document.querySelectorAll('#adresRows tr')].map((r) => (r.querySelector('.no span') ? r.querySelector('.no span').textContent : r.textContent.trim().slice(0, 60))))`);
+      console.log('2 adres hatalari    ', satir, '| sayac:', await js(`JSON.stringify([...document.querySelectorAll('[data-count="errors"]')].map((e) => (e.classList.contains('hidden') ? '-' : e.textContent)))`)); await shot('sl1-adres-hatalari');
+      beklenen('adres hatalari sayfasi', satir === JSON.stringify(sorulamaz ? ['#3296', '#3285', '#3281', '#3280'] : ['#3296', '#3285']), satir);
+      await js(`setView('kargo')`); await sleep(1800);
+      const sira = () => js(`JSON.stringify([...document.querySelectorAll('#kargoRows tr')].filter((r) => !r.classList.contains('k-div')).map((r) => (r.querySelector('.no span') || {}).textContent))`);
+      const acik = JSON.parse(await sira());
+      console.log('3 gonderilmedi      ', JSON.stringify(acik), '|', await js(`document.querySelector('#kargoState .active').textContent`)); await shot('sl2-kargo-gonderilmedi');
+      beklenen('silinmis siparis "Gonderilmedi" listesinde', sorulamaz || !acik.some((n) => /3280|3281|3282/.test(n)), acik);
+      beklenen('iptal siparis "Gonderilmedi" listesinde', !acik.includes('#3304'), acik);
+      await js(`document.querySelector('#kargoState [data-ks="all"]').click()`); await sleep(600);
+      const tum = JSON.parse(await sira());
+      console.log('  tumu              ', JSON.stringify(tum)); await shot('sl3-kargo-tumu');
+      beklenen('"Tumu" listesi', (sorulamaz || !tum.some((n) => /3280|3281|3282/.test(n))) && tum.includes('#3304') && tum.includes('#3285') && tum.includes('#3296'), tum);
+      // Silinmis siparise kargo alinmaz (eski odeme bilgisi "odendi" olsa bile)
+      const b1 = JSON.parse(await js(`window.api.geliverBuy('S3282').then((r) => JSON.stringify(r))`));
+      console.log('4 silinene kargo al ', JSON.stringify(b1), '| alim cagrisi:', buys(), '| onay acik:', await askOpen());
+      beklenen('silinmis siparise kargo alinabiliyor', !!b1.error && /silinmiş/.test(b1.error) && buys() === 0 && !(await askOpen()), b1);
+      js(`window.api.geliverBuyBulk(['S3282', 'S3307']).then((r) => { window.__toplu = r; })`);
+      let ac = false; for (let i = 0; i < 80 && !ac; i++) { await sleep(500); ac = await askOpen(); }
+      const det = ac ? await js(`document.querySelector('#askDetail').textContent.replace(/\\n/g, ' / ')`) : '';
+      console.log('5 toplu alim onayi  ', ac, '|', det);
+      beklenen('toplu alimda silinmis siparis ayiklanmadi', ac && /Alınmayacak \(1\)/.test(det) && /#3282[^/]*silinmiş/.test(det) && !/#3282[^/]*94,50/.test(det), det);
+      if (ac) await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(700);
+      beklenen('vazgecilen toplu alimda kargo alindi', buys() === 0, buys());
+      const gunluk = await js(`JSON.stringify([...document.querySelectorAll('#logList .log span')].map((x) => x.textContent).filter((t) => /silinmiş/.test(t)))`);
+      console.log('6 etkinlik          ', gunluk);
+      beklenen('etkinlik kaydi', JSON.parse(gunluk).length === (sorulamaz ? 0 : 3), gunluk);
+      // Yenile'ye bir kez daha basilinca ayni sonuc, yeni bildirim yok
+      const k2 = await kg();
+      beklenen('ikinci okumada sonuc degisti', JSON.stringify(k2) === JSON.stringify(k1), k2);
+      beklenen('ayni siparis ikinci kez bildirildi', JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#logList .log span')].map((x) => x.textContent).filter((t) => /silinmiş/.test(t)))`)).length === (sorulamaz ? 0 : 3));
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

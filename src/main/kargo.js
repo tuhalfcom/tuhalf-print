@@ -191,6 +191,92 @@ function geliverAddressError(s) {
   return null;
 }
 
+// Shopify'dan SILINMIS siparislerin gonderileri -> gonderi kimlikleri (Set).
+// Siparis Shopify'dan silinse de Geliver'deki gonderisi durur; gonderilecek bir sey kalmadigi icin listelerden cikarilir.
+//   suspects: bakilan gonderiler · all: listedeki butun gonderiler (kaynak eslestirmesi icin)
+//   found:    Map(sayisal siparis kimligi -> siparis | null). Haritada OLMAYAN kimlik = sorulamadi.
+//   range:    { oldest, newest } Shopify'da okunabilen en eski / en yeni siparis numarasi
+// Bir gonderi ancak su kosullarin HEPSIYLE "silinmis siparis" sayilir; emin olunamayan gonderi listede kalir:
+//   1) Shopify o kimlik icin "boyle bir siparis yok" dedi (null). Sorulamayan / okunamayan kimlik sayilmaz.
+//   2) Ayni kaynaktan (magaza) baska bir gonderinin siparisi Shopify'da bulundu: kaynak bizim magaza.
+//      (Baska bir magazanin ya da pazaryerinin gonderisi bizim Shopify'da hic bulunmaz; o silinmis degildir.)
+//   3) Siparis numarasi Shopify'da okunabilen aralikta: "cok eski oldugu icin okunamiyor" (60 gun siniri) olamaz.
+//      Ust sinirda pay vardir: en son gelen siparis(ler) silinmis olabilir.
+const GONE_NEWEST_SLACK = 50;
+function goneShipments(suspects, all, found, range) {
+  const out = new Set();
+  if (!found || !range || !(range.oldest > 0) || !(range.newest >= range.oldest)) return out;
+  const digits = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+  const ours = new Set();
+  for (const s of all || []) { const g = digits(s.gid); if (g && found.get(g)) ours.add(s.store || ''); }
+  for (const s of suspects || []) {
+    const g = digits(s.gid), no = Number(s.no);
+    if (!g || found.get(g) !== null) continue;                                         // 1
+    if (!ours.has(s.store || '')) continue;                                              // 2
+    if (!(no > range.oldest && no <= range.newest + GONE_NEWEST_SLACK)) continue;        // 3
+    out.add(s.id);
+  }
+  return out;
+}
+
+// Kargo listesinden (out = { geliver, errors }) Shopify'dan silinmis siparislerin gonderilerini cikarir.
+//   - Kargosu ALINMAMIS gonderi (teklif bekleyen) listeden, adres hatalarindan ve dolayisiyla sayimlardan cikar.
+//   - Kargosu alinmis gonderi listede kalir (Geliver'de iptal edilmesi gerekebilir); yalnizca adres hatasi sayilmaz.
+//   - Iptal edilmis siparisin adres hatasi da gosterilmez (duzeltilecek bir sey yok); satiri listede kalir.
+// Aga ve Elektron'a bagli degildir; Shopify sorulari disaridan verilir:
+//   verdicts:   Map(gonderi kimligi -> { at, no }) kararlar; cagrilar arasinda saklanir
+//   pay:        { no: { at } } siparisin Shopify'da numarayla en son ne zaman bulundugu
+//   presenceFn: async (gids) -> { found, range } | null   kimlikle sor (bkz. goneShipments)
+//   byNameFn:   async (nos)  -> Set(bulunan numaralar) | null   numarayla ara
+//   onNew:      (satir) yeni karar verildiginde bir kez
+// Sorulamayan (istek basarisiz / ayar eksik) hicbir sey silinmis sayilmaz. Karar GONE_RECHECK'te bir yeniden dogrulanir;
+// siparis Shopify'da yeniden gorulurse karar geri alinir.
+// GONE_MIN_AGE: yeni olusmus gonderi icin karar verilmez (yeni siparis Shopify aramasina birkac saniye gec dusebilir).
+const GONE_RECHECK = 30 * 60000, PAY_FRESH = 11 * 60000, GONE_MIN_AGE = 10 * 60000;
+async function pruneGone({ out, pay = {}, verdicts, now = Date.now(), presenceFn, byNameFn, onNew }) {
+  const dg = (v) => String(v == null ? '' : v).replace(/\D/g, '');
+  // Karardan SONRA Shopify o numarayi dondurduyse siparis duruyor demektir
+  for (const r of out.geliver) { const v = verdicts.get(r.id); if (v && r.no && pay[r.no] && pay[r.no].at > v.at) verdicts.delete(r.id); }
+  const errIds = new Set(out.errors.filter((e) => e.geliver).map((e) => e.id));
+  const known = (r) => { const v = verdicts.get(r.id); return !!v && now - v.at < GONE_RECHECK; };
+  // Kimlikle sorulacaklar: adres hatasi olanlar + kargosu alinmamis olup numarayla aramada donmeyenler
+  const askRows = out.geliver.filter((r) => r.gid && r.kind !== 'done' && !known(r)
+    && (errIds.has(r.id) || (r.kind === 'offer' && r.no && !(pay[r.no] && now - pay[r.no].at < PAY_FRESH))));
+  let presence = null;
+  if (askRows.length) {
+    // Tanik: ayni kaynaktan, sorulmayan en yeni iki gonderi (kaynagin bizim magaza oldugunu gosterir)
+    const asked = new Set(askRows.map((r) => r.id)), wit = [];
+    for (const st of new Set(askRows.map((r) => r.store || ''))) wit.push(...out.geliver.filter((r) => r.gid && (r.store || '') === st && !asked.has(r.id) && !verdicts.has(r.id)).slice(0, 2));
+    try { presence = await presenceFn(askRows.concat(wit).map((r) => r.gid)); } catch { presence = null; }
+  }
+  if (presence && presence.found) {
+    const ids = goneShipments(askRows, out.geliver, presence.found, presence.range);
+    const cand = askRows.filter((r) => ids.has(r.id) && r.no && !(Date.parse(r.createdAt) > now - GONE_MIN_AGE));
+    // Ikinci kanit: numarayla aramada da yok. (Kimligi tutmayan ama numarasi duran siparis silinmis sayilmaz.)
+    let byName = null;
+    if (cand.length) { try { byName = await byNameFn(cand.map((r) => r.no)); } catch { byName = null; } }
+    for (const r of cand) {
+      if (!byName || byName.has(r.no)) continue;
+      const first = !verdicts.has(r.id);
+      verdicts.set(r.id, { at: now, no: r.no });
+      if (first && onNew) { try { onNew(r); } catch { /* */ } }
+    }
+    // Yeniden dogrulamada siparis bulunduysa karar geri alinir
+    for (const r of askRows) if (verdicts.has(r.id) && presence.found.get(dg(r.gid))) verdicts.delete(r.id);
+  }
+  // Listeden dusen (eskiyen) gonderilerin karari tutulmaz
+  if (verdicts.size) { const live = new Set(out.geliver.map((r) => r.id)); for (const id of [...verdicts.keys()]) if (!live.has(id)) verdicts.delete(id); }
+  // Iptal: Shopify'in kimlikle verdigi yanit kesindir; bu turda sorulamadiysa son bilinen odeme bilgisine bakilir
+  const cancelled = (e) => {
+    const o = presence && presence.found ? presence.found.get(dg(e.gid)) : undefined;
+    if (o !== undefined) return !!(o && o.cancelled);
+    return !!(e.no && pay[e.no] && pay[e.no].cancelled);
+  };
+  out.errors = out.errors.filter((e) => !(e.geliver && (verdicts.has(e.id) || cancelled(e))));
+  out.geliver = out.geliver.filter((r) => !(r.kind === 'offer' && verdicts.has(r.id)));
+  return out;
+}
+
 // ---------- Kapida odeme (tuhalf etiket sunucusu) ----------
 function codBase(url) { return String(url || '').trim().replace(/\/+$/, ''); }
 
@@ -362,4 +448,4 @@ async function updateGeliverAddress(token, shipmentId, address, fetchFn = fetch)
   throw new Error('Geliver adresi güncellemedi (' + errs.join(' · ') + '). Adresi Geliver panelinde gönderinin içinden düzeltebilirsiniz.');
 }
 
-module.exports = { shipmentIndex, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };
+module.exports = { shipmentIndex, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, goneShipments, pruneGone, GONE_RECHECK, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };

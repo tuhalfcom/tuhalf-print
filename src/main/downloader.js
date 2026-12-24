@@ -497,6 +497,41 @@ async function fetchOrderAddresses(cfg, gids) {
   return out;
 }
 
+// Siparisler Shopify'da duruyor mu? Kimlikle sorulur: silinmis siparis icin Shopify "yok" (null) doner.
+// Donus: { found: Map(sayisal kimlik -> { no, cancelled } | null), range: { oldest, newest } }; magaza ayarli degilse null.
+//   found'da OLMAYAN kimlik = sorulamadi (yanit eksik / beklenmeyen). null = Shopify boyle bir siparis olmadigini soyledi.
+//   range = Shopify'da okunabilen en eski / en yeni siparis numarasi (bkz. kargo.js goneShipments).
+// Musteri bilgisi istemez (korunan musteri verisi izni olmayan hesapta da calisir).
+const PRESENCE_QUERY = `query($ids: [ID!]!) {
+  nodes(ids: $ids) { ... on Order { id name cancelledAt } }
+  oldest: orders(first: 1, sortKey: CREATED_AT) { nodes { name } }
+  newest: orders(first: 1, sortKey: CREATED_AT, reverse: true) { nodes { name } }
+}`;
+async function fetchOrderPresence(cfg, gids) {
+  const ids = [...new Set((gids || []).map((g) => String(g == null ? '' : g).replace(/\D/g, '')).filter(Boolean))];
+  if (!ids.length || !cfg.shop || !cfg.clientId || !cfg.clientSecret) return null;
+  cfg = { apiVersion: '2025-10', ...cfg };
+  const token = await getToken(cfg);
+  const noOf = (name) => parseInt(String(name == null ? '' : name).replace(/\D/g, ''), 10) || null;
+  const edge = (c) => (c && c.nodes && c.nodes[0] ? noOf(c.nodes[0].name) : null);
+  const found = new Map();
+  let range = null;
+  for (let i = 0; i < ids.length; i += 50) {
+    const part = ids.slice(i, i + 50);
+    const d = await gql(cfg, token, { ids: part.map((n) => `gid://shopify/Order/${n}`) }, PRESENCE_QUERY);
+    const nodes = Array.isArray(d.nodes) ? d.nodes : [];
+    if (nodes.length !== part.length) continue;   // yanit kimliklerle sirali eslesmiyor: bu parca "sorulamadi" sayilir
+    part.forEach((n, ix) => {
+      const o = nodes[ix];
+      if (o === null) found.set(n, null);
+      else if (o && o.id && String(o.id).replace(/\D/g, '') === n) found.set(n, { no: noOf(o.name), cancelled: !!o.cancelledAt });
+    });
+    const a = edge(d.oldest), b = edge(d.newest);
+    if (a && b) range = { oldest: a, newest: b };
+  }
+  return { found, range };
+}
+
 // ---------- Paketleme: tek siparisin o anki hali (iptal, odeme, gonderim, urunler) ----------
 // Paket kapanmadan hemen once Shopify'a sorulur: baski alindiktan sonra iptal edilen ya da degistirilen siparis burada yakalanir.
 const PACK_FIELDS = (pii) => `
@@ -582,4 +617,4 @@ async function fetchOrderBriefs(cfg, nos) {
   }).filter((o) => want.has(o.no));
 }
 
-module.exports = { designLinks, findStale, replaceDesign, fetchDesign, fetchOrderDesigns, localCopies, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };
+module.exports = { designLinks, findStale, replaceDesign, fetchDesign, fetchOrderDesigns, localCopies, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText };

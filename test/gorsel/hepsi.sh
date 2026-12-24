@@ -28,4 +28,7 @@ kos "satin al"              H_SCEN=satinal
 kos "satin al (bakiye yok)" H_SCEN=satinal H_NOBAL=1
 kos "toplu alim"            H_SCEN=toplu
 kos "toplu alim (bakiye yok)" H_SCEN=toplu H_NOBAL=1
+kos "silinen siparis"       H_SCEN=silinen
+kos "silinen (Shopify'a sorulamiyor)" H_SCEN=silinen H_IDFAIL=1
+kos "silinen (okunabilen araligin disinda)" H_SCEN=silinen H_OLDEST=3290
 exit $kotu
