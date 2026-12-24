@@ -16,7 +16,7 @@ const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
 const { createUpdater } = require('./updater');
-const { parseName } = require('./naming');
+const { parseName, noteName, isNote, NOTE_SIZE } = require('./naming');
 const K = require('./kargo');
 const Shared = require('./shared');
 const Kod = require('./kod');
@@ -59,7 +59,7 @@ function defaults() {
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
     photoshopPath: '', schema: 5,
-    station: '', roles: { download: true }, sound: true,
+    station: '', roles: { download: true }, sound: true, autoUpdate: true,
   };
 }
 
@@ -403,11 +403,8 @@ setInterval(() => {
   if (m && m !== sharedMtime && syncShared()) { kargoCache = null; send('refresh'); send('kargo-updated'); }
 }, 20000);
 
-function cardCfg() {
-  const c = config.data.card || {};
-  if (!c.enabled || !c.file || !fs.existsSync(c.file) || !(c.wMm > 0) || !(c.hMm > 0)) return null;
-  return { w: +c.wMm, h: +c.hMm, file: c.file, max: +c.maxPerSheet || 0 };
-}
+// Tesekkur karti kaldirildi (1.18): yerine siparise ozel not karti var (asagida "Not karti"). Eski sayfalardaki kartlar gorunmeye devam eder.
+function cardCfg() { return null; }
 // Baski alti kodu ayari (kapaliysa null). Olculer guvenli araliga cekilir.
 function stripCfg() {
   const s = (config.data.print || {}).strip || {};
@@ -447,7 +444,7 @@ const toSheet = (p, s) => ({
   printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
   items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
     urun: x.item.urun || 0, copy: x.item.copy || 1, size: x.item.size || '', color: x.item.color || '',
-    card: !!x.item.isCard, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
+    card: !!x.item.isCard, note: !!x.item.note, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
     sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
 });
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
@@ -471,9 +468,9 @@ function keepLaid(nos) {
   for (const k of Object.keys(f)) if (now - f[k] > 60 * 864e5) delete f[k];
   state.data.forceLay = f; state.save();
 }
-// Fis bilgisi eskiyse tazeler; baski isini uzun sure bekletmez
-const kargoSoon = (ms = 5000) => (kargoCache && Date.now() - kargoCache.at < 5 * 60000 ? Promise.resolve()
-  : Promise.race([loadKargo(false), new Promise((r) => setTimeout(r, ms))]).catch(() => {}));
+// Fis bilgisi eskiyse tazeler; baski isini uzun sure bekletmez (program yeni acildiysa ve liste hic okunmadiysa biraz daha bekler)
+const kargoSoon = () => (kargoCache && Date.now() - kargoCache.at < 5 * 60000 ? Promise.resolve()
+  : Promise.race([loadKargo(false), new Promise((r) => setTimeout(r, lastKargo ? 5000 : 12000))]).catch(() => {}));
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
@@ -483,6 +480,7 @@ function plan() {
   // Kargo fisi yazdirilmis siparisler: sure = dosya fisten SONRA inmis (yeniden indirilmis), neredeyse kesin basilmis
   const lab = new Map();
   for (const it of items) {
+    if (it.note) continue;   // not karti sonradan eklenir: fisi yazdirilmis sipariste de basilmasi gerekir
     const j = Hazir.judge(labelInfo(it.order), it.mtime); if (!j) continue;
     const x = lab.get(it.order) || { order: it.order, at: j.at, sure: true };
     if (!j.sure) x.sure = false;
@@ -494,8 +492,12 @@ function plan() {
   let groups;
   if (plan.memo && plan.memo.key === memoKey) groups = plan.memo.groups;
   else {
+    // Not karti, siparisin posteriyle ayni yazicida basilir (ayni kisi kessin, ayni pakete girsin)
+    const prOf = new Map();
+    for (const it of items) if (!it.note && !prOf.has(it.order)) prOf.set(it.order, printerFor(it.size).id);
+    const printerOf = (it) => (it.note && prOf.has(it.order) ? prOf.get(it.order) : printerFor(it.size).id);
     groups = printers.map((p) => {
-      const its = items.filter((it) => printerFor(it.size).id === p.id);
+      const its = items.filter((it) => printerOf(it) === p.id);
       return { p, res: its.length ? packAll(its, { ...base, width: p.width, maxLength: p.maxLength }, { force: true }) : { sheets: [], skipped: [], waiting: [] } };
     });
     plan.memo = { key: memoKey, groups };
@@ -608,7 +610,7 @@ function prepareStrips(jobSheets) {
     const pieces = F.orderPieces(downloadDir());
     const dpi = Number(config.data.print.dpi) || 300;
     for (const s of jobSheets) for (const i of s.items) {
-      if (i.card || !i.order) continue;
+      if (i.card || i.note || !i.order) continue;   // not karti pakete girer: altina kod basilmaz
       try {
         const pc = pieces.get(Number(i.order));
         const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
@@ -681,7 +683,7 @@ function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd
 // Sayfada "daha once basilmis olabilir" siparis var mi? Fisi sayfa hazirlandiktan SONRA yazdirilan siparis sayilmaz (olagan akis).
 // all: butun siparisler oyle (sayfanin kendisi basilmis olabilir) | degilse yalnizca kesin olanlar (dosyasi fisten sonra inmis)
 function sheetLabeled(meta, times) {
-  const items = ((meta && meta.items) || []).filter((i) => !i.card && i.order);
+  const items = ((meta && meta.items) || []).filter((i) => !i.card && !i.note && i.order);
   const nos = [...new Set(items.map((i) => Number(i.order)))];
   if (!nos.length) return null;
   const made = Number(meta.created) || 0, hit = [], strong = [];
@@ -818,7 +820,8 @@ async function autoPlan(printerId, range) {
   await freshen(mine);
   for (const l of await findStale(downloadDir(), mine)) el.ok.delete(l.order);
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
-  const items = all.items.filter((i) => el.ok.has(i.order) && known.has(i.order) && printerFor(i.size).id === printerId && Yazdir.IMG_OK.test(i.fileName));
+  const withNote = new Set(all.items.filter((i) => i.note).map((i) => i.order));
+  const items = all.items.filter((i) => el.ok.has(i.order) && known.has(i.order) && !withNote.has(i.order) && printerFor(i.size).id === printerId && Yazdir.IMG_OK.test(i.fileName));
   const base = packCfg();
   if (base.card && !Yazdir.IMG_OK.test(base.card.file)) base.card = null;   // PSD kart dogrudan basilamaz
   const res = items.length ? packAll(items, { ...base, width: p.width, maxLength: p.maxLength }, { force: true }) : { sheets: [] };
@@ -988,7 +991,7 @@ ipcMain.handle('update-install', () => updater.install());
 ipcMain.handle('orders', async () => {
   const root = downloadDir();
   const exists = !!root && fs.existsSync(root);
-  const groups = exists ? F.listOrders(root, 7) : [];
+  const groups = exists ? F.listOrders(root, 7, true) : [];
   const idx = F.sheetIndex(root, state.data.printed);
   const arranged = state.data.arranged || {};
   if (!state.data.ordersSeenAt) { state.data.ordersSeenAt = Date.now(); state.save(); }
@@ -1018,7 +1021,7 @@ ipcMain.handle('plan', async (_e, force) => {
 });
 ipcMain.handle('sheets', async () => {
   const thumbs = new Map();
-  for (const g of F.listOrders(downloadDir(), 30)) for (const f of g.files) thumbs.set(f.name, f.path);
+  for (const g of F.listOrders(downloadDir(), 30, true)) for (const f of g.files) thumbs.set(f.name, f.path);
   const cardThumb = config.data.card && config.data.card.file && fs.existsSync(config.data.card.file) ? await thumb(config.data.card.file) : null;
   const list = F.listSheets(downloadDir()).slice(0, 40), times = F.fileTimes(downloadDir());
   const items = [];
@@ -1041,9 +1044,9 @@ ipcMain.handle('order-info', async (_e, no) => {
     if (root && fs.existsSync(root)) {
       const idx = F.sheetIndex(root, state.data.printed);
       const seen = new Set();
-      for (const g of F.listOrders(root, 90)) for (const f of g.files) {
+      for (const g of F.listOrders(root, 90, true)) for (const f of g.files) {
         if (!f.info || f.info.order !== no) continue;
-        out.files.push({ name: f.name, path: f.path, folder: g.name, size: f.info.size, color: f.info.color, qty: f.info.qty, status: f.status });
+        out.files.push({ name: f.name, path: f.path, folder: g.name, size: f.info.size, color: f.info.color, qty: f.info.qty, status: f.status, note: isNote(f.info) });
         for (const sh of idx.get(f.name) || []) if (!seen.has(sh.path)) { seen.add(sh.path); out.sheets.push({ ...sh, printedBy: (state.data.printedBy || {})[sh.path] || '' }); }
       }
     }
@@ -1087,6 +1090,86 @@ ipcMain.handle('stations', () => {
   const list = Object.entries((sharedCache && sharedCache.stations) || {}).map(([name, v]) => ({ name, ...v, me: name === stationName() })).sort((a, b) => b.seen - a.seen);
   return { me: stationName(), host: os.hostname(), list, file: root ? Shared.fileOf(root) : '' };
 });
+// ---------- Not karti ----------
+// Musterinin notundan uretilen 10x15 cm kart. Ekranda cizilir (notkarti.js), buraya PNG olarak gelir ve siparisin
+// klasorune NNNN-10x15-NotKarti.png adiyla yazilir; oradan sonra her baski dosyasi gibi dizilir, basilir, iptalde silinir.
+function noteState(no) {
+  no = Number(no);
+  const out = { no, state: 'yok', pending: null, done: null, sheets: [], printed: false };
+  const root = downloadDir();
+  if (!no || !root || !fs.existsSync(root)) return out;
+  const name = noteName(no);
+  try {
+    for (const f of F.listDayFolders(root)) for (const d of F.workDirs(f.path)) {
+      const p = path.join(d, name), q = path.join(d, '_Dizildi', name);
+      if (fs.existsSync(p)) out.pending = p;
+      if (fs.existsSync(q)) out.done = q;
+    }
+    if (!out.pending && !out.done) return out;   // kart yok (siparislerin cogu): sayfalara bakmaya gerek yok
+    const sh = F.sheetIndex(root, state.data.printed).get(name) || [];
+    out.sheets = sh.map((x) => ({ name: x.sheet, path: x.path, printedAt: x.printedAt }));
+    out.printed = !!out.done && sh.length > 0 && sh.every((x) => x.printedAt);
+  } catch { /* klasor okunamadi */ }
+  out.state = out.pending ? 'sirada' : out.done ? (out.printed ? 'basildi' : 'dizildi') : 'yok';
+  return out;
+}
+// Kartin yazilacagi klasor: siparisin dosyalarinin durdugu gun klasoru; yoksa siparisin geldigi gun; o da bilinmiyorsa bugun
+function noteFolder(no) {
+  const root = downloadDir();
+  for (const g of F.listOrders(root, 90)) if (g.files.some((f) => f.info && f.info.order === no)) return g.path;
+  const o = detailCache && (detailCache.data.orders || []).find((x) => x.no === no);
+  return path.join(root, o && o.createdAt ? F.orderDayFolderName(o.createdAt) : F.dayFolderName(new Date(), config.data.dayEnd));
+}
+ipcMain.handle('note-get', (_e, n) => {
+  const no = Number(n);
+  if (!(no > 0)) return { error: 'Sipariş numarası yazın.' };
+  const st = noteState(no), saved = (state.data.noteCards || {})[no] || null;
+  const o = detailCache && (detailCache.data.orders || []).find((x) => x.no === no);
+  return { no, state: st.state, sheets: st.sheets.map((x) => x.name), text: saved ? saved.text : '', savedAt: saved ? saved.at : null,
+    shopNote: (o && o.note) || '', name: (o && o.name) || '', known: !!o || !!st.pending || !!st.done || F.listOrders(downloadDir(), 90).some((g) => g.files.some((f) => f.info && f.info.order === no)),
+    hold: holdOf(no), shipped: isShipped(no), thumb: st.pending || st.done || null };
+});
+ipcMain.handle('note-save', async (_e, o) => {
+  try {
+    const no = Number(o && o.no), text = String((o && o.text) || '').trim(), bytes = o && o.bytes ? Buffer.from(o.bytes) : null;
+    if (!(no > 0)) return { error: 'Sipariş numarası yazın.' };
+    if (!text) return { error: 'Not boş.' };
+    if (!bytes || bytes.length < 1000 || bytes.length > 12e6 || bytes.readUInt32BE(0) !== 0x89504e47) return { error: 'Kart görseli oluşturulamadı.' };
+    const root = downloadDir();
+    if (!root) return { error: 'İndirme klasörü seçilmemiş.' };
+    if (status.job || purging) return { error: 'Başka bir işlem sürüyor, birazdan tekrar deneyin.' };
+    const st = noteState(no);
+    // Sirada bekleyen kart varsa o degisir. Dizilmis ama basilmamis kart yerinde degisir (sayfa "tasarimi guncellendi" uyarisi verir).
+    // Basilmis kartin yenisi yeniden siraya girer.
+    let target = st.pending || (st.done && !st.printed ? st.done : null);
+    if (!target) {
+      if (st.done) await trash(st.done);   // basilmis eski kart: yenisi siraya girer, ayni adla iki dosya kalmaz
+      const dir = path.join(noteFolder(no), NOTE_SIZE); fs.mkdirSync(dir, { recursive: true }); target = path.join(dir, noteName(no));
+    }
+    const tmp = target + '.tmp';
+    fs.writeFileSync(tmp, bytes); fs.renameSync(tmp, target);
+    state.data.noteCards = { ...(state.data.noteCards || {}), [no]: { text, at: Date.now(), by: stationName() } };
+    for (const k of Object.keys(state.data.noteCards)) if (Date.now() - state.data.noteCards[k].at > 120 * 864e5) delete state.data.noteCards[k];
+    state.save();
+    const now = noteState(no);
+    log('ok', `#${no} not kartı ${st.state === 'yok' ? 'hazırlandı' : 'güncellendi'}${now.state === 'dizildi' ? ` (${now.sheets.map((x) => x.name).join(', ')} sayfasında; sayfayı yeniden dizin)` : ''}.`);
+    send('refresh');
+    return { ok: true, state: now.state, was: st.state, sheets: now.sheets.map((x) => x.name), hold: holdOf(no), shipped: isShipped(no) };
+  } catch (e) { log('error', 'Not kartı kaydedilemedi: ' + e.message); return { error: e.message }; }
+});
+ipcMain.handle('note-delete', async (_e, n) => {
+  try {
+    const no = Number(n), st = noteState(no);
+    if (status.job || purging) return { error: 'Başka bir işlem sürüyor, birazdan tekrar deneyin.' };
+    if (st.done && !st.printed && !st.pending) return { error: `Kart ${st.sheets.map((x) => x.name).join(', ')} sayfasına dizilmiş. Önce “Baskı al” ekranında o sayfayı yeniden dizin.` };
+    if (st.pending) await trash(st.pending);
+    if (state.data.noteCards && state.data.noteCards[no]) { const c = { ...state.data.noteCards }; delete c[no]; state.data.noteCards = c; state.save(); }
+    if (st.pending) log('ok', `#${no} not kartı silindi.`);
+    send('refresh');
+    return { ok: true, removed: !!st.pending, printed: st.printed };
+  } catch (e) { return { error: e.message }; }
+});
+
 // ---------- Siparisler sayfasi ----------
 let detailCache = null; // { at, data }
 ipcMain.handle('orders-seen', () => { state.data.ordersSeenAt = Date.now(); state.save(); return true; });
@@ -1097,12 +1180,12 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   const local = new Map();
   if (root && fs.existsSync(root)) {
     const idx = F.sheetIndex(root, state.data.printed);
-    for (const g of F.listOrders(root, Math.max(30, days + 2))) for (const f of g.files) {
+    for (const g of F.listOrders(root, Math.max(30, days + 2), true)) for (const f of g.files) {
       const no = f.info && f.info.order; if (!no) continue;
       const sh = idx.get(f.name) || [];
       const printed = f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt);
       if (!local.has(no)) local.set(no, { files: [], folder: g.path });
-      local.get(no).files.push({ name: f.name, path: f.path, size: f.info.size, color: f.info.color, qty: f.info.qty, printed, sheets: sh.map((x) => x.sheet), isNew: f.mtime > (state.data.ordersSeenAt || Infinity) });
+      local.get(no).files.push({ name: f.name, path: f.path, size: f.info.size, color: f.info.color, qty: f.info.qty, printed, sheets: sh.map((x) => x.sheet), isNew: f.mtime > (state.data.ordersSeenAt || Infinity), note: isNote(f.info) });
     }
   }
   let remote = null, error = null, pii = true;
@@ -1165,13 +1248,13 @@ async function phoneSnapshot() {
     if (root && fs.existsSync(root)) {
       for (const sh of F.listSheets(root).slice(0, 60)) if (!(state.data.printed || {})[sh.path] && sh.mtime > Date.now() - 3 * 864e5) hazir++;
       const idx = F.sheetIndex(root, state.data.printed);
-      for (const g of F.listOrders(root, 3)) for (const f of g.files) {
+      for (const g of F.listOrders(root, 3, true)) for (const f of g.files) {
         const no = f.info && f.info.order; if (!no) continue;
         const sh = idx.get(f.name) || [];
         const printed = f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt);
         const cur = local.get(no) || { all: true, any: false, arranged: true, files: [] };
         cur.any = true; cur.all = cur.all && printed; cur.arranged = cur.arranged && f.status === 'arranged';
-        cur.files.push({ olcu: f.info.size || '', renk: f.info.color || '', adet: f.info.qty || 1, path: f.path });
+        cur.files.push({ olcu: f.info.size || '', renk: isNote(f.info) ? 'Not kartı' : f.info.color || '', adet: f.info.qty || 1, path: f.path });
         local.set(no, cur);
       }
     }
@@ -1869,7 +1952,7 @@ async function packInfo(no, scan) {
     ok: true, no, at: Date.now(), scanned: !!(scan && scan.scanned), scanKey: v.scan ? v.scan.key : null,
     order: order ? { name: order.name, city: cityText(order.ilce, order.il) || order.city, createdAt: order.createdAt,
       total: order.total, financial: order.financial, fulfillment: order.fulfillment, paid: order.financial === 'PAID', cod, shipping: order.shipping, gateways: order.gateways, edited: order.edited } : null,
-    note: order ? order.note : '', pieces, others, cargo, packed, verdict: v, action: Paket.actionOf(v, cargo),
+    note: order ? order.note : '', noteCard: noteState(no).state, pieces, others, cargo, packed, verdict: v, action: Paket.actionOf(v, cargo),
     admin: order ? shopAdminOrder(order.gid) : null, shopError,
   };
 }
@@ -2154,7 +2237,8 @@ function handPrint(list, why) {
   try {
     syncShared();
     const all = F.pendingItems(root, config.data.print.portraitLocked, state.data.arranged || {});
-    const items = all.items.filter((i) => nos.includes(i.order)), ok = new Set();
+    // Not karti ayri basilir: tasarimi elle basilmis sipariste de kart sirada kalir
+    const items = all.items.filter((i) => nos.includes(i.order) && !i.note), ok = new Set();
     if (items.length) {
       const outDir = path.join(all.newestFolder, '_Sayfalar'); fs.mkdirSync(outDir, { recursive: true });
       let no = F.nextSheetNo(outDir);
@@ -2307,7 +2391,9 @@ app.whenReady().then(() => {
   }
   updater = createUpdater({
     log, send, notify,
-    isBusy: () => !!status.job,
+    // Is surerken, kontrol yapilirken ya da fis penceresi acikken guncelleme kurulmaz
+    isBusy: () => !!status.job || !!status.running || purging || autoRunning || askWait.size > 0 || BrowserWindow.getAllWindows().some((w) => w !== win && !w.isDestroyed() && w.isVisible()),
+    autoOn: () => config.data.autoUpdate !== false,
     beforeInstall: () => { quitting = true; clearTimeout(timer); if (tray) tray.destroy(); },
   });
   app.setLoginItemSettings({ openAtLogin: !!config.data.openAtLogin, args: ['--hidden'] });

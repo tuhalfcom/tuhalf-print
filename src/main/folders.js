@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const { parseName } = require('./naming');
+const { parseName, isNote } = require('./naming');
 
 const DAY_RE = /^(\d\d)-(\d\d)-(\d\d)-SIPARISLER$/;
 const IMG_RE = /\.(png|jpe?g|tiff?|psd)$/i;
@@ -73,12 +73,14 @@ function workDirs(dayPath) {
 }
 
 // Siparisler paneli: son N gun klasoru, dizilecek + dizildi (ebat alt klasorleri dahil)
-function listOrders(root, days = 7) {
+// Not kartlari tasarim (urun) sayilmaz: parca, cerceve, paketleme hesaplarina girmesin diye yalnizca istenince gelir
+function listOrders(root, days = 7, withNotes = false) {
   const folders = listDayFolders(root).slice(-days).reverse();
+  const keep = (x) => withNotes || !isNote(x.info);
   return folders.map((f) => {
     const dirs = workDirs(f.path);
-    const pending = dirs.flatMap((d) => listImages(d)).map((x) => ({ ...x, status: 'pending' }));
-    const done = dirs.flatMap((d) => listImages(path.join(d, '_Dizildi'))).map((x) => ({ ...x, status: 'arranged' }));
+    const pending = dirs.flatMap((d) => listImages(d)).filter(keep).map((x) => ({ ...x, status: 'pending' }));
+    const done = dirs.flatMap((d) => listImages(path.join(d, '_Dizildi'))).filter(keep).map((x) => ({ ...x, status: 'arranged' }));
     const files = pending.concat(done).sort((a, b) => ((b.info?.order || 0) - (a.info?.order || 0)) || a.name.localeCompare(b.name));
     return { name: f.name, path: f.path, files };
   });
@@ -100,7 +102,7 @@ function pendingItems(root, lockList, arranged) {
         items.push({
           id: `${img.name}#${c}`,
           name: img.name.replace(/\.[^.]+$/, '') + (i.qty > 1 ? ` (${c}/${i.qty})` : ''),
-          file: img.path, fileName: img.name, folder: f.path, mtime: img.mtime,
+          file: img.path, fileName: img.name, folder: f.path, mtime: img.mtime, note: isNote(i),
           order: i.order, urun: i.urun, copy: c, size: i.size, color: i.color,
           w: i.wCm * 10, h: i.hCm * 10,
           lockPortrait: lock.has(i.size.toLowerCase()),

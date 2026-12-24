@@ -664,6 +664,54 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(F.listSheets(rt).length, 0); assert.ok(fs.existsSync(path.join(day, '50x70', '3300-50x70-Siyah.png')));
     fs.rmSync(rt, { recursive: true, force: true });
   });
+  await t('guncelleme: bilgisayar 5 dk kullanilmiyorsa ve is yoksa kendiliginden kurulur', () => {
+    const U = require('../src/main/updater');
+    const ok = { state: 'ready', enabled: true, busy: false, idleSec: 301 };
+    assert.strictEqual(U.shouldAutoInstall(ok), true);
+    assert.strictEqual(U.shouldAutoInstall({ ...ok, idleSec: 120 }), false);      // biri calisiyor
+    assert.strictEqual(U.shouldAutoInstall({ ...ok, busy: true }), false);        // baski / kontrol / fis penceresi
+    assert.strictEqual(U.shouldAutoInstall({ ...ok, enabled: false }), false);    // Tercihler'den kapatilmis
+    assert.strictEqual(U.shouldAutoInstall({ ...ok, state: 'downloading' }), false);
+  });
+  console.log('Not karti');
+  await t('ad: 3302-10x15-NotKarti.png bir tasarim gibi cozulur ama not karti oldugu bilinir', () => {
+    assert.strictEqual(N.noteName(3302), '3302-10x15-NotKarti.png');
+    const i = N.parseName(N.noteName('3302'));
+    assert.deepStrictEqual(i, { order: 3302, wCm: 10, hCm: 15, size: '10x15', color: 'NotKarti', urun: 0, qty: 1 });
+    assert.ok(N.isNote(i)); assert.ok(N.isNote('notkarti')); assert.ok(N.isNoteName('3302-10x15-NotKarti.png'));
+    assert.ok(!N.isNote({ color: 'Siyah' })); assert.ok(!N.isNoteName('3302-30x42-Siyah.png')); assert.ok(!N.isNoteName('bozuk.png')); assert.ok(!N.isNote(null));
+  });
+  await t('not karti siraya girer ama urun sayilmaz: parca sayisi, siparis dosyalari', () => {
+    const rt = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-not-')), day = path.join(rt, '24-12-26-SIPARISLER');
+    for (const d of ['30x42', '50x70', '10x15']) fs.mkdirSync(path.join(day, d), { recursive: true });
+    fs.writeFileSync(path.join(day, '30x42', '3303-30x42-Beyaz-Urun-2.png'), 'x'); fs.writeFileSync(path.join(day, '50x70', '3303-50x70-Siyah-Urun-1.png'), 'x');
+    fs.writeFileSync(path.join(day, '10x15', N.noteName(3303)), 'x');
+    const q = F.pendingItems(rt, [], {}).items;
+    assert.deepStrictEqual(q.map((i) => [i.fileName, !!i.note]), [['3303-10x15-NotKarti.png', true], ['3303-50x70-Siyah-Urun-1.png', false], ['3303-30x42-Beyaz-Urun-2.png', false]]);
+    assert.strictEqual(q[0].w, 100); assert.strictEqual(q[0].h, 150);
+    assert.strictEqual(F.orderPieces(rt).get(3303).total, 2);                                       // kart parca degil: baskilar 1/2, 2/2
+    assert.strictEqual(F.listOrders(rt, 7)[0].files.length, 2); assert.strictEqual(F.listOrders(rt, 7, true)[0].files.length, 3);
+    assert.strictEqual(F.fileTimes(rt).has('3303-10x15-NotKarti.png'), true);                       // kart degisince sayfasi "guncellendi" uyarisi versin
+    assert.deepStrictEqual(F.filesOfOrders(rt, (n) => n === 3303).map((f) => f.name).sort(), ['3303-10x15-NotKarti.png', '3303-30x42-Beyaz-Urun-2.png', '3303-50x70-Siyah-Urun-1.png']);   // iptalde kart da silinir
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
+  await t('Shopify\'da duzenlenen siparis: eski tasarim kenara alinir, not karti yerinde kalir', async () => {
+    const dl3 = path.join(root, 'dl-not'), dn = new Set();
+    const first = await runDownload({ ...conf, downloadDir: dl3 }, dn, () => {});
+    const old1 = first.files.find((f) => f.startsWith('2266-')); assert.ok(old1, '2266 inmedi');
+    const dirOf = (n) => F.workDirs(first.folder).find((d) => fs.existsSync(path.join(d, n)));
+    const d0 = dirOf(old1), nd = path.join(first.folder, '10x15'); fs.mkdirSync(nd, { recursive: true });
+    fs.writeFileSync(path.join(nd, N.noteName(2266)), 'kart');
+    const o = orders.find((x) => x.name === '#2266'), was = o.lineItems.nodes[0].variantTitle;
+    o.edited = true; o.lineItems.nodes[0].variantTitle = 'Çerçeveli Poster / Siyah / 50x70 cm';
+    try {
+      const r = await runDownload({ ...conf, downloadDir: dl3 }, dn, () => {});
+      assert.deepStrictEqual(r.edited, [2266]);                                                       // yeni dosya basilacak: "daha once basildi mi" diye sorulmaz
+      assert.ok(!fs.existsSync(path.join(d0, old1)), 'eski tasarim sirada kaldi'); assert.ok(fs.existsSync(path.join(first.folder, '_Duzenlendi', old1)));
+      assert.ok(fs.existsSync(path.join(nd, N.noteName(2266))), 'not karti kenara alindi');
+      assert.ok(!fs.existsSync(path.join(first.folder, '_Duzenlendi', N.noteName(2266))));
+    } finally { delete o.edited; o.lineItems.nodes[0].variantTitle = was; }
+  });
   console.log('Hazirlanmis siparisler (kargo fisi yazdirilmis)');
   const Hz = require('../src/main/hazir');
   await t('kanit: programdan yazdirilan fis, DHL etiketi, Geliver "etiket basildi", yolda', () => {

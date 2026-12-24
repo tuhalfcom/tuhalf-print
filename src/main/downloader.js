@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const path = require('path');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
-const { sizeAndColor, buildName } = require('./naming');
+const { sizeAndColor, buildName, isNoteName } = require('./naming');
 const { orderDayFolderName, sizeDirName, workDirs, listOrders } = require('./folders');
 
 const QUERY = `query($cursor: String, $search: String) {
@@ -291,13 +291,13 @@ async function syncEdited(cfg, o, orderNo, result, log) {
     try {
       for (const f of fs.readdirSync(wd)) {
         const stem = f.slice(0, f.length - path.extname(f).length);
-        if (!f.startsWith(orderNo + '-') || want.has(stem)) continue;
+        if (!f.startsWith(orderNo + '-') || want.has(stem) || isNoteName(f)) continue;   // not karti urun degildir, yerinde kalir
         if (!fs.statSync(path.join(wd, f)).isFile()) continue;
         const dst = path.join(outDir, '_Duzenlendi'); fs.mkdirSync(dst, { recursive: true });
         fs.renameSync(path.join(wd, f), path.join(dst, f)); moved++;
       }
     } catch { /* */ }
-    try { if (fs.readdirSync(path.join(wd, '_Dizildi')).some((f) => f.startsWith(orderNo + '-') && !want.has(f.slice(0, f.length - path.extname(f).length)))) printedOld = true; } catch { /* */ }
+    try { if (fs.readdirSync(path.join(wd, '_Dizildi')).some((f) => f.startsWith(orderNo + '-') && !isNoteName(f) && !want.has(f.slice(0, f.length - path.extname(f).length)))) printedOld = true; } catch { /* */ }
   }
   let i = 0;
   for (const it of items) {

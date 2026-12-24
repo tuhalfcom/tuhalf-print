@@ -8,7 +8,8 @@
 //
 // Ortam degiskenleri: H_ROOT (veri klasoru), H_OUT (resim klasoru), H_ONLY=02,10 (yalnizca bu resimler),
 // H_SCEN=fail H_PRINTFAIL=1 (yazici hatasi, yazici secilmemis, Shopify'a ulasilamiyor),
-// H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu").
+// H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu"),
+// H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi).
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -152,6 +153,8 @@ if (process.env.H_SCEN === 'hazir') {
       { name: '3320-30x42-Siyah', fileName: '3320-30x42-Siyah.png', order: 3320, size: '30x42', color: 'Siyah', xMm: 304, yMm: 3, wMm: 300, hMm: 420 }] }));
 }
 
+if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
+
 // Yazici yok: yazdirma basarili sayilir, etiket yazicisi kurulu gorunur
 const PRINTED = [];
 app.on('web-contents-created', (_e, wc) => {
@@ -251,6 +254,58 @@ app.whenReady().then(async () => {
       console.log('  yeniden acilinca  ', await js('KSTATE'));
       // yeniden indir (sadece hazirlanmamis): gonderilmis ve fisi yazdirilmis siparisler inmez
       console.log('7 yeniden indir     ', await js(`window.api.redownload(3290, true).then((r) => JSON.stringify({ indi: r.files, vardi: r.skipped || 0, gonderilmis: r.shipped || 0, hazirlanmis: r.prepared || 0, hata: r.error || null }))`));
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'not') {
+    try {
+      const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
+      const setText = (t) => js(`(() => { const e = document.querySelector('#noteText'); e.value = ${JSON.stringify(t)}; e.dispatchEvent(new Event('input')); return document.querySelector('#noteCount').textContent + ' | ' + (document.querySelector('#noteMsg').classList.contains('hidden') ? '' : document.querySelector('#noteMsg').textContent) + ' | kaydet: ' + !document.querySelector('#noteSave').disabled; })()`);
+      const modal = () => js(`JSON.stringify({ no: document.querySelector('#noteNo').value, yazi: document.querySelector('#noteText').value.slice(0, 60), kim: document.querySelector('#noteWho').textContent, kaydet: document.querySelector('#noteSave').textContent + (document.querySelector('#noteSave').disabled ? ' (kapali)' : ''), sil: !document.querySelector('#noteDelete').classList.contains('hidden'), shopify: !document.querySelector('#noteUseShop').classList.contains('hidden'), uyari: document.querySelector('#noteMsg').classList.contains('hidden') ? '' : document.querySelector('#noteMsg').textContent })`);
+      const plan = () => js(`window.api.plan(true).then((p) => JSON.stringify(p.sheets.map((s) => s.printerName + ': ' + s.items.map((i) => '#' + i.order + (i.note ? ' NOT' : '') + ' ' + i.sizeLabel).join(', '))))`);
+      await js(`setView('orders')`); await sleep(1800);
+      // 1) siparis cekmecesinden: Shopify notu oneri olarak gelir
+      await js(`openOrder(3302)`); await sleep(1800); await shot('n1-cekmece');
+      console.log('1 cekmece dugmesi   ', await js(`(document.querySelector('[data-odnote]') || {}).textContent`), await click('[data-odnote]')); await sleep(1200);
+      console.log('  pencere           ', await modal()); await shot('n2-shopify-notu');
+      // 2) elle yazilan not, canli onizleme
+      console.log('  yazi              ', await setText('Canım babacığım,\nDoğum günün kutlu olsun. Seninle her maçı izlemek hayatımın en güzel anıları.\n\nİyi ki varsın.\nKızın Defne')); await sleep(400); await shot('n3-onizleme');
+      console.log('  cok uzun          ', await setText('Bu çok uzun bir nottur ve karta sığmayacak kadar uzamaya devam eder. '.repeat(14))); await sleep(300); await shot('n4-sigmiyor');
+      await click('#noteClose'); await sleep(300);
+      // 3) sirada bekleyen siparise kart: posteriyle ayni yaziciya dizilir
+      await js(`setView('plan')`); await sleep(1200);
+      console.log('2 once              ', await plan());
+      console.log('  not karti dugmesi ', await click('#btnNoteNew')); await sleep(600);
+      await js(`(() => { const e = document.querySelector('#noteNo'); e.value = '3321'; e.dispatchEvent(new Event('input')); })()`); await sleep(1200);
+      console.log('  pencere           ', await modal());
+      console.log('  yazi              ', await setText('Aslı’cığım, yeni evin hayırlı olsun!\nDuvarına yakışsın.\n\nSevgiyle, Elif'));
+      console.log('  kaydet            ', await click('#noteSave')); await sleep(2500);
+      console.log('  toast             ', await js(`document.querySelector('#toast').textContent`), '| pencere kapandi:', await js(`document.querySelector('#noteBg').classList.contains('hidden')`));
+      await sleep(15500);   // klasor onbellegi
+      await js(`refreshAll()`); await sleep(2500);
+      console.log('3 sonra             ', await plan()); await shot('n5-sirada');
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), f = path.join(ROOT, 'BASKI', day, '10x15', '3321-10x15-NotKarti.png');
+      console.log('  dosya             ', fs.existsSync(f) ? fs.statSync(f).size + ' bayt' : 'YOK');
+      if (fs.existsSync(f)) fs.copyFileSync(f, path.join(OUT, 'n-kart-3321.png'));
+      // 4) yeniden ac: guncelle / sil
+      await click('#btnNoteNew'); await sleep(400);
+      await js(`(() => { const e = document.querySelector('#noteNo'); e.value = '3321'; e.dispatchEvent(new Event('input')); })()`); await sleep(1200);
+      console.log('4 yeniden ac        ', await modal()); await shot('n6-duzenle');
+      await js(`(() => { const e = document.querySelector('#noteNo'); e.value = '9999'; e.dispatchEvent(new Event('input')); })()`); await sleep(1200);
+      console.log('  bilinmeyen siparis', await modal());
+      await click('#noteClose'); await sleep(300);
+      // 5) paketleme hatirlatmasi + parca sayisi (kart parca sayilmaz)
+      await js(`setView('pack')`); await sleep(900); await js(`pkSubmit('3321')`); await sleep(2500);
+      console.log('5 paketleme         ', await js(`JSON.stringify({ parca: PK.info.pieces.length, kart: PK.info.noteCard, yazi: (document.querySelector('.od-note.card') || {}).textContent })`)); await shot('n7-paketleme');
+      await js(`pkClose()`); await sleep(300);
+      // 6) dosyalar listesi ve cekmece
+      await js(`setView('orders')`); await sleep(1500); await js(`openOrder(3321)`); await sleep(2000); await shot('n8-cekmece-kartli');
+      console.log('6 cekmece           ', await js(`JSON.stringify({ dosyalar: [...document.querySelectorAll('.od-file')].map((b) => b.textContent.trim().slice(0, 40)), dugme: (document.querySelector('[data-odnote]') || {}).textContent })`));
+      await js(`closeOrder()`);
+      // 7) sil
+      await js(`openNote(3321)`); await sleep(1200); console.log('7 sil               ', await click('#noteDelete')); await sleep(1500);
+      console.log('  dosya             ', fs.existsSync(f) ? 'DURUYOR' : 'silindi', '| toast:', await js(`document.querySelector('#toast').textContent`));
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

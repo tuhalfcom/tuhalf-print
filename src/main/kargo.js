@@ -177,7 +177,7 @@ function shipmentIndex({ days = 21, fullEveryMs = 6 * 3600e3, freshMs = 20000 } 
 
 // Gonderiyi siniflandir: ready (etiket basilabilir) | offer (teklif bekliyor) | done (yolda/teslim/iptal)
 function geliverKind(s) {
-  if (LABEL_READY.includes(s.status) && s.labelUrl) return 'ready';
+  if (LABEL_READY.includes(s.status) && (s.labelUrl || s.pdfUrl)) return 'ready';
   if (NEEDS_OFFER.includes(s.status)) return 'offer';
   if (s.status === 'FAILED') return 'offer';
   return 'done';

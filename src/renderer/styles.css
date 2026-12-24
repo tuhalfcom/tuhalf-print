@@ -524,6 +524,9 @@ kbd { font: 11px/1 "Segoe UI", system-ui, sans-serif; padding: 3px 6px; border-r
    Tasarimlar (baski dosyalari) kesim matina benzeyen ince izgarali zeminde gosterilir.
    Yazi: IBM Plex Sans (matbaa/endustri karakteri, Turkce harfler tam).
    ===================================================================== */
+/* Not karti yazisi: Cormorant Garamond Italic (SIL OFL, fonts/OFL-LICENSE-Cormorant) */
+@font-face { font-family: "Not Karti"; font-style: italic; font-weight: 500; font-display: block; src: url(fonts/cormorant-garamond-latin-ext-500-italic.woff2) format("woff2"); unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+@font-face { font-family: "Not Karti"; font-style: italic; font-weight: 500; font-display: block; src: url(fonts/cormorant-garamond-latin-500-italic.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Plex"; font-weight: 400; font-display: swap; src: url(fonts/ibm-plex-sans-latin-ext-400-normal.woff2) format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
 @font-face { font-family: "Plex"; font-weight: 400; font-display: swap; src: url(fonts/ibm-plex-sans-latin-400-normal.woff2) format("woff2"); unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
 @font-face { font-family: "Plex"; font-weight: 500; font-display: swap; src: url(fonts/ibm-plex-sans-latin-ext-500-normal.woff2) format("woff2"); unicode-range: U+0100-024F, U+0259, U+1E00-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
@@ -818,6 +821,30 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .od-warn.small { font-size: 12px; padding: 7px 10px; margin-top: 6px; }
 .od-warn.lab { display: flex; flex-direction: column; gap: 2px; background: rgba(242,169,59,.1); border-color: rgba(242,169,59,.45); color: #e9c98f; }
 .od-warn.lab b { color: #f6c26b; }
+/* Siradaki notlu siparisler */
+.note-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 14px; font-size: 12.5px; }
+.note-hint b { font-weight: 600; margin-right: 2px; }
+.note-hint .pick.on { background: rgba(79,107,237,.2); border-color: var(--accent); color: #c9d1ff; }
+/* Not karti penceresi */
+.note-dlg { width: min(880px, calc(100vw - 48px)); max-height: calc(100vh - 48px); display: flex; flex-direction: column; }
+.note-body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 24px; padding: 20px; overflow: auto; }
+.note-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.note-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.note-form input, .note-form textarea { padding: 9px 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; font-weight: 400; outline: none; }
+.note-form input { height: 38px; width: 160px; font-variant-numeric: tabular-nums; }
+.note-form textarea { resize: vertical; min-height: 170px; line-height: 1.45; }
+.note-form input:focus, .note-form textarea:focus { border-color: var(--accent); }
+.note-who { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 20px; font-size: 13px; }
+.note-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 26px; }
+.note-msg { font-size: 12.5px; padding: 8px 11px; border-radius: 8px; background: rgba(242,169,59,.1); border: 1px solid rgba(242,169,59,.4); color: #f0cd94; }
+.note-msg.bad { background: rgba(240,86,106,.12); border-color: rgba(240,86,106,.4); color: #ffb3bd; }
+.note-acts { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
+.note-prev { align-self: start; }
+.note-prev canvas { display: block; width: 300px; height: 450px; border-radius: 2px; outline: 1px solid var(--line-2); background: #fff; }
+.note-prev canvas.empty { opacity: .45; }
+.od-note.card { border-color: rgba(79,107,237,.5); background: rgba(79,107,237,.1); }
+.slot.note { outline: 1px solid rgba(0,0,0,.35); outline-offset: -1px; background: #fff; }
+.slot.note > i { position: absolute; left: 50%; top: 50%; width: 7px; height: 7px; margin: -3.5px 0 0 -3.5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 2px #fff; }
 /* Kargo fisi yazdirilmis ama hala sirada duran siparisler */
 .kargo-table tr.k-div td { padding: 14px 12px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); background: transparent; border-bottom: 1px solid var(--line-2); }
 .kargo-table tr.k-div:hover td { background: transparent; }

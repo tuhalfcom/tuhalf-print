@@ -1,7 +1,7 @@
 'use strict';
 // GitHub Releases uzerinden guncelleme kontrolu (electron-updater).
 // Depo adresi package.json > build.publish icinde.
-const { app, shell } = require('electron');
+const { app, shell, powerMonitor } = require('electron');
 
 const RELEASES_URL = (() => {
   try {
@@ -11,9 +11,14 @@ const RELEASES_URL = (() => {
   } catch { return null; }
 })();
 
-const AUTO_EVERY_MS = 4 * 60 * 60 * 1000; // 4 saatte bir sessiz kontrol
+const AUTO_EVERY_MS = 60 * 60 * 1000; // saatte bir sessiz kontrol
+// Indirilen guncelleme, bilgisayar bu kadar suredir kullanilmiyorsa ve is yoksa kendiliginden kurulur.
+// (Ofiste program gunlerce acik kaldigi icin "Guncelle"ye basilmadan yeni surume gecilmiyordu.)
+const IDLE_INSTALL_SEC = 5 * 60;
+// Karar ayri tutulur ki denenebilsin
+function shouldAutoInstall({ state, enabled, busy, idleSec }) { return state === 'ready' && !!enabled && !busy && idleSec >= IDLE_INSTALL_SEC; }
 
-function createUpdater({ log, send, notify, isBusy, beforeInstall }) {
+function createUpdater({ log, send, notify, isBusy, beforeInstall, autoOn }) {
   // state: idle | checking | none | available | downloading | ready | error | dev
   const st = { state: 'idle', current: app.getVersion(), latest: null, percent: 0, error: null, checkedAt: null, notes: null };
   const push = () => send('update', { ...st });
@@ -53,7 +58,7 @@ function createUpdater({ log, send, notify, isBusy, beforeInstall }) {
   autoUpdater.on('download-progress', (p) => set({ state: 'downloading', percent: Math.round(p.percent || 0) }));
   autoUpdater.on('update-downloaded', (info) => {
     set({ state: 'ready', latest: info.version, percent: 100 });
-    log('ok', `v${info.version} indirildi. "Yeniden başlat ve güncelle" ile kurulur.`);
+    log('ok', `v${info.version} indirildi. "Yeniden başlat ve güncelle" ile kurulur${autoOn && autoOn() ? '; bilgisayar 5 dakika kullanılmazsa kendiliğinden kurulur' : ''}.`);
     notify('Tuhalf Print güncellemesi hazır', `v${info.version} kurulmaya hazır.`);
   });
   autoUpdater.on('error', (e) => {
@@ -79,9 +84,18 @@ function createUpdater({ log, send, notify, isBusy, beforeInstall }) {
     return true;
   }
 
+  function autoInstall() {
+    let idleSec = 0;
+    try { idleSec = powerMonitor.getSystemIdleTime(); } catch { return false; }
+    if (!canSelfInstall || !shouldAutoInstall({ state: st.state, enabled: !autoOn || autoOn(), busy: isBusy(), idleSec })) return false;
+    log('info', `Bilgisayar ${Math.round(idleSec / 60)} dakikadır kullanılmıyor: v${st.latest} kendiliğinden kuruluyor, program yeniden açılacak.`);
+    return install();
+  }
+
   function start() {
     setTimeout(() => check(false), 15000);
     setInterval(() => check(false), AUTO_EVERY_MS);
+    setInterval(autoInstall, 60000);
   }
 
   return { status: () => ({ ...st }), check, install, start };
@@ -95,4 +109,4 @@ function friendly(e) {
   return m.split('\n')[0].slice(0, 200);
 }
 
-module.exports = { createUpdater, RELEASES_URL };
+module.exports = { createUpdater, RELEASES_URL, shouldAutoInstall, IDLE_INSTALL_SEC };

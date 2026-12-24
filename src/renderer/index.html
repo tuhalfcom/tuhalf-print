@@ -57,7 +57,7 @@
       <header class="page-head">
           <div class="page-icon violet"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="11" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="4" rx="1"/><rect x="3" y="16" width="18" height="5" rx="1"/></svg></div>
           <div class="page-titles"><h1>Tasarımları diz</h1><p>Her tasarım hemen bir sayfaya yerleşir; ebadına göre doğru yazıcıya ayrılır. <span id="rollInfo"></span></p></div>
-          <div class="page-actions"><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
+          <div class="page-actions"><button class="btn" id="btnNoteNew" title="Müşterinin notundan çerçeveli bir kart hazırlar; tasarımlarla birlikte basılır"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>Not kartı</button><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
         </header>
       <div class="pmode hidden" id="pMode"><b>Yazıcı</b><div class="seg" id="pModeSeg"></div><span class="muted small" id="pModeNote"></span></div>
       <div class="infobar" id="planSummary">—</div>
@@ -66,6 +66,7 @@
           <div class="waiting-list" id="labList"></div>
           <div class="lab-act"><button type="button" class="btn primary small" id="btnLabMark"></button><button type="button" class="btn ghost small" id="btnLabKeep">Hiçbiri basılmadı, hepsi dizilsin</button></div>
         </div>
+        <div class="note-hint hidden" id="noteHint"></div>
         <div class="kod-tip hidden" id="kodTip"></div>
         <div class="artboards" id="plan"></div>
         <form class="sor-add hand-add" id="handForm" autocomplete="off">
@@ -224,6 +225,23 @@
       <div class="ask-btns" id="askBtns"></div>
     </div>
   </div>
+  <div class="overlay hidden" id="noteBg">
+    <div class="dialog note-dlg" role="dialog" aria-labelledby="noteTitle">
+      <div class="dialog-title"><span id="noteTitle">Not kartı</span><button class="icon-btn" id="noteClose" title="Kapat"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
+      <div class="note-body">
+        <form class="note-form" id="noteForm" autocomplete="off">
+          <label>Sipariş no<input id="noteNo" inputmode="numeric" placeholder="ör. 3302" /></label>
+          <div class="note-who" id="noteWho"></div>
+          <label>Kartta yazacak not<textarea id="noteText" rows="9" placeholder="Müşterinin notunu yapıştırın ya da yazın."></textarea></label>
+          <div class="note-meta"><span class="muted small" id="noteCount"></span><button type="button" class="btn ghost small hidden" id="noteUseShop">Shopify’daki notu al</button></div>
+          <div class="note-msg hidden" id="noteMsg"></div>
+          <p class="muted small">Kart 10 × 15 cm’dir; siparişin tasarımlarıyla birlikte sayfaya dizilir. Kesip pakete koyun.</p>
+          <div class="note-acts"><button class="btn primary" type="submit" id="noteSave">Kartı baskıya ekle</button><button class="btn ghost hidden" type="button" id="noteDelete">Kartı sil</button></div>
+        </form>
+        <div class="note-prev"><canvas id="noteCanvas" width="500" height="750"></canvas></div>
+      </div>
+    </div>
+  </div>
   <div class="overlay hidden" id="jobOverlay">
     <div class="dialog job-card">
       <div class="dialog-title" id="jobTitle">Photoshop çalışıyor</div>
@@ -243,7 +261,6 @@
       <nav class="pref-nav">
         <a data-goto="set-app" class="active">Uygulama</a>
         <a data-goto="set-shop">Shopify</a>
-        <a data-goto="set-card">Teşekkür kartı</a>
         <a data-goto="set-dirs">Klasörler</a>
         <a data-goto="set-pc">Bilgisayarlar</a>
         <a data-goto="set-print">Baskı</a>
@@ -269,6 +286,7 @@
           <button type="button" class="btn primary small hidden" id="btnUpdInstall">Yeniden başlat ve güncelle</button>
         </div>
       </div>
+      <label class="check"><input type="checkbox" name="autoUpdate" /> Yeni sürümü kendiliğinden kur <small class="muted">— bilgisayar 5 dakika kullanılmadığında ve iş yokken; program kapanıp yeni sürümle açılır</small></label>
       <h4 id="set-shop">Shopify</h4>
       <label>Mağaza adresi<input name="shop" placeholder="xxxx.myshopify.com" /></label>
       <label>Client ID<input name="clientId" /></label>
@@ -277,21 +295,6 @@
         <label>İlk sipariş no<input name="firstOrderNo" type="number" /></label>
         <label>Kontrol sıklığı (dk)<input name="intervalMin" type="number" min="5" /></label>
       </div>
-      <h4 id="set-card">Teşekkür kartı</h4>
-      <div class="card-box">
-        <div class="card-thumb" id="cardThumb"></div>
-        <div class="card-info">
-          <b id="cardName">Kart yüklenmedi</b>
-          <small id="cardHint" class="muted"></small>
-          <button type="button" class="btn ghost small" id="btnPickCard">Kart tasarımını yükle</button>
-        </div>
-      </div>
-      <div class="row2">
-        <label>Kart genişliği (mm)<input name="card.wMm" type="number" step="0.1" /></label>
-        <label>Kart yüksekliği (mm)<input name="card.hMm" type="number" step="0.1" /></label>
-      </div>
-      <label>Sayfa başına en fazla kart<input name="card.maxPerSheet" type="number" min="0" /><small>0 = sınırsız. Kart, sayfadaki boş kalan her yere yerleşir.</small></label>
-      <label class="check"><input type="checkbox" name="card.enabled" /> Boşluklara teşekkür kartı yerleştir</label>
       <h4 id="set-dirs">Klasörler</h4>
       <label>İndirme klasörü<div class="pick"><input name="downloadDir" /><button type="button" class="btn ghost small" data-pick="folder" data-target="downloadDir">Seç</button></div></label>
       <small class="muted">Siparişler, geldiği günün klasörüne iner (ör. 15.11'de gelen sipariş → 15-11-26-SIPARISLER).</small>
@@ -447,6 +450,7 @@
     </div>
   </div>
   <div class="toast hidden" id="toast"></div>
+  <script src="notkarti.js"></script>
   <script src="renderer.js"></script>
 </body>
 </html>

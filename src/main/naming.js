@@ -55,4 +55,11 @@ function parseName(fileName) {
   };
 }
 
-module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE };
+// Not karti: musterinin notundan uretilen kart (10x15 cm). Dosyasi 2266-10x15-NotKarti.png; siparisin bir "urunu" degildir
+// (parca sayisina, cerceve rengine, baski alti koduna girmez) ama baski dosyasi gibi dizilir ve basilir.
+const NOTE_TAG = 'NotKarti', NOTE_SIZE = '10x15';
+const noteName = (orderNo) => `${Number(orderNo)}-${NOTE_SIZE}-${NOTE_TAG}.png`;
+const isNote = (x) => String((x && typeof x === 'object' ? x.color : x) || '').toLowerCase() === 'notkarti';
+const isNoteName = (fileName) => isNote(parseName(String(fileName || '')));
+
+module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE, NOTE_TAG, NOTE_SIZE, noteName, isNote, isNoteName };
