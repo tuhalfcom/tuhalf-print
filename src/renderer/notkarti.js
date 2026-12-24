@@ -1,16 +1,19 @@
 'use strict';
-// Not karti: musterinin notundan cerceveli, sik bir kart (10 x 15 cm). Baski dosyasi olarak kaydedilir, tasarimlarla
-// birlikte sayfaya dizilir; kesilip pakete konur. Cerceve bir futbol sahasinin cizgileridir: kenar cizgisi, kose yaylari
-// ve orta yuvarlak. Yazi karta sigacak en buyuk boyda, ortali dizilir.
+// Not karti: musterinin notundan cerceveli, sik bir kart (10 x 10 cm). Baski dosyasi olarak kaydedilir, sayfadaki bos
+// araliga dizilir; cevresindeki ince konturdan kesilip pakete konur. Cerceve bir futbol sahasinin cizgileridir: kenar
+// cizgisi, kose yaylari ve orta yuvarlak. Yazi karta sigacak en buyuk boyda, ortali dizilir.
+// (1.21'e kadar kart 10 x 15 cm idi. Kare kart dondurulmeden her bosluga girer; olculer asagidaki sabitlerdedir.)
 (function () {
-  const W = 100, H = 150;                        // kart (mm)
+  const W = 100, H = 100;                        // kart (mm)
   const DPI = 300;
-  const INK = '#161616', SOFT = '#9a9a9a', EDGE = '#d2d2d2';
+  const INK = '#161616', SOFT = '#9a9a9a';
+  const CUT = '#707070', CUT_MM = 0.25;          // kesim konturu: kartin dis kenarinda ince, gorunur cizgi
   const SERIF = '"Not Karti"', SANS = '"Plex", sans-serif';
-  const BOX = { x: 15.5, y: 31, w: 69, h: 87 };  // yazi alani (mm)
+  const BOX = { x: 15.5, y: 26.6, w: 69, h: 47.6 };   // yazi alani (mm)
+  const TOP = 17.2, BOT = 81.4, SIGN = 87.9;     // orta yuvarlak, penalti noktasi, imza (mm, ustten)
   const PT = 25.4 / 72;                          // 1 punto kac mm
-  const MAX_PT = 25, MIN_PT = 10.5, LEAD = 1.27, PARA = 0.5;
-  const MAX_CHARS = 700;
+  const MAX_PT = 24, MIN_PT = 10.5, LEAD = 1.27, PARA = 0.5;
+  const MAX_CHARS = 450;
 
   const clean = (t) => String(t || '').replace(/\r\n?/g, '\n').replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 
@@ -75,8 +78,9 @@
     const c = canvas.getContext('2d');
     const mm = (v) => v * s;
     c.fillStyle = '#fff'; c.fillRect(0, 0, canvas.width, canvas.height);
-    // Kesim cizgisi: kartin kenari (beyaz kagitta nereden kesilecegi belli olsun)
-    c.strokeStyle = EDGE; c.lineWidth = Math.max(1, mm(0.12));
+    // Kesim konturu: kartin dis kenari. Beyaz kagitta nereden kesilecegi belli olsun diye gorunur bir gri; cizgi
+    // butunuyle kartin icinde kalir (tam piksel), kenardan tasmaz.
+    c.strokeStyle = CUT; c.lineWidth = Math.max(1, Math.round(mm(CUT_MM)));
     c.strokeRect(c.lineWidth / 2, c.lineWidth / 2, canvas.width - c.lineWidth, canvas.height - c.lineWidth);
     // Saha cizgileri: kenar cizgisi + kose yaylari
     const m = 7, r = 4.6, x0 = mm(m), y0 = mm(m), x1 = mm(W - m), y1 = mm(H - m);
@@ -84,7 +88,7 @@
     c.strokeRect(x0, y0, x1 - x0, y1 - y0);
     for (const [cx, cy, a] of [[x0, y0, 0], [x1, y0, Math.PI / 2], [x1, y1, Math.PI], [x0, y1, Math.PI * 1.5]]) { c.beginPath(); c.arc(cx, cy, mm(r), a, a + Math.PI / 2); c.stroke(); }
     // Orta cizgi + orta yuvarlak (ustte), penalti noktasi (altta)
-    const cx = mm(W / 2), top = mm(20.5), bot = mm(127.5);
+    const cx = mm(W / 2), top = mm(TOP), bot = mm(BOT);
     c.beginPath(); c.moveTo(cx - mm(17), top); c.lineTo(cx + mm(17), top); c.stroke();
     c.beginPath(); c.arc(cx, top, mm(3.1), 0, Math.PI * 2); c.fillStyle = '#fff'; c.fill(); c.stroke();
     c.beginPath(); c.moveTo(cx - mm(3.1), top); c.lineTo(cx + mm(3.1), top); c.stroke();
@@ -103,7 +107,7 @@
     // Imza: tuhalf
     c.font = `600 ${6.4 * PT * s}px ${SANS}`; c.fillStyle = INK;
     try { c.letterSpacing = `${mm(0.62)}px`; } catch (e) { /* eski surum */ }
-    c.fillText('TUHALF', cx + mm(0.31), mm(135.4));
+    c.fillText('TUHALF', cx + mm(0.31), mm(SIGN));
     try { c.letterSpacing = '0px'; } catch (e) { /* */ }
     // Siparis numarasi: paketle eslesmesi icin, cercevenin disinda kucuk
     if (o.no) { c.font = `500 ${5.4 * PT * s}px ${SANS}`; c.fillStyle = SOFT; c.textAlign = 'right'; c.fillText('#' + o.no, mm(W - m), mm(H - 2.6)); }
@@ -112,7 +116,7 @@
 
   // Yazi tipleri yuklenmeden cizilirse baska bir tiple cizilir: once bunu bekleyin
   const ready = () => Promise.all([document.fonts.load(`italic 500 40px ${SERIF}`, 'ğüşıöçĞÜŞİÖÇ abc'), document.fonts.load('600 12px "Plex"', 'TUHALF #1')]).then(() => document.fonts.ready);
-  // Baski dosyasi: 300 dpi PNG (10 x 15 cm = 1181 x 1772 px)
+  // Baski dosyasi: 300 dpi PNG (10 x 10 cm = 1181 x 1181 px)
   async function png(o) {
     await ready();
     const cv = document.createElement('canvas');
@@ -120,5 +124,5 @@
     const blob = await new Promise((res) => cv.toBlob(res, 'image/png'));
     return { info, bytes: new Uint8Array(await blob.arrayBuffer()), width: cv.width, height: cv.height };
   }
-  window.NoteCard = { draw, png, ready, clean, W, H, DPI, MAX_CHARS, SIZE: '10x15' };
+  window.NoteCard = { draw, png, ready, clean, W, H, DPI, MAX_CHARS, SIZE: '10x10' };
 })();

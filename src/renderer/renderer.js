@@ -158,7 +158,7 @@ function paperHtml(sheet, items) {
       ? `<div class="img" style="${bg}width:${(i.hMm / i.wMm) * 100}%;height:${(i.wMm / i.hMm) * 100}%;transform:translate(-50%,-50%) rotate(90deg)"></div>`
       : `<div class="img" style="${bg}width:100%;height:100%;left:0;top:0"></div>`;
     // Not karti kucuk bir parcadir: yazi sigmiyorsa yalnizca isaret gosterilir
-    if (i.note || isNoteColor(i.color)) return `<div class="slot note" style="${box}" title="#${esc(i.order)} not kartı (10 × 15 cm)">${inner}${i.wMm / w > 0.2 ? `<span>#${esc(i.order)} · Not kartı</span>` : '<i></i>'}</div>`;
+    if (i.note || isNoteColor(i.color)) return `<div class="slot note" style="${box}" title="#${esc(i.order)} not kartı (${esc(String(i.sizeLabel || '10x10').replace('x', ' × '))} cm)">${inner}${i.wMm / w > 0.2 ? `<span>#${esc(i.order)} · Not kartı</span>` : '<i></i>'}</div>`;
     const q = i.card ? 0 : qtyOf(i.order);
     const fr = i.card ? null : frameOf(i);
     return `<div class="slot${i.card ? ' card' : ''}${q > 1 ? ' is-multi' : ''}${i.tekrar ? ' is-tekrar' : ''}" style="${box}" title="${esc(i.name)}${i.tekrar ? ' — tekrar baskı' : ''}${q > 1 ? ` — bu siparişte ${q} ürün var` : ''}">${inner}<span>${i.card ? 'Kart' : '#' + esc(i.order)}${i.tekrar ? ' · Tekrar' : ''}${q > 1 ? ` · ${q} ürün` : ''}${!i.card && noteOf(i.order) ? ' · Not' : ''}</span>${fr ? `<em class="frame ${fr.cls}" title="Çerçeve rengi">${esc(fr.label)}</em>` : ''}</div>`;

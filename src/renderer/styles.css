@@ -846,7 +846,7 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .note-msg.bad { background: rgba(240,86,106,.12); border-color: rgba(240,86,106,.4); color: #ffb3bd; }
 .note-acts { display: flex; gap: 8px; margin-top: auto; padding-top: 4px; }
 .note-prev { align-self: start; }
-.note-prev canvas { display: block; width: 300px; height: 450px; border-radius: 2px; outline: 1px solid var(--line-2); background: #fff; }
+.note-prev canvas { display: block; width: 300px; height: 300px; border-radius: 2px; outline: 1px solid var(--line-2); background: #fff; }
 .note-prev canvas.empty { opacity: .45; }
 .od-note.card { border-color: rgba(79,107,237,.5); background: rgba(79,107,237,.1); }
 .slot.note { outline: 1px solid rgba(0,0,0,.35); outline-offset: -1px; background: #fff; }

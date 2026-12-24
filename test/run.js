@@ -68,6 +68,70 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const r = packAll(mk(Array.from({ length: 60 }, (_, i) => ['30x42', '21x30', '15x21', '50x70', '15x21'][(i * 7) % 5])), { ...cfg, card: { w: 90, h: 140, file: 'k' } });
     assert.ok(r.sheets.length > 5); r.sheets.forEach((s) => noOverlap(s, 1));
   });
+  // --- Not kartlari: posterlerden sonra, once bos araliklara ---
+  const cfgB = { width: 1117.6, maxLength: 1050, margin: 3, gap: 1 };
+  const mkO = (l) => mk(l).map((x, i) => ({ ...x, order: 2266 + i }));
+  const kart = (order, w = 100, h = 100) => ({ name: `${order}-not`, w, h, order, note: true });
+  const boy = (sh) => Math.max(...sh.items.map((p) => p.y + p.h));
+  const toplam = (r) => r.sheets.reduce((a, sh) => a + boy(sh), 0);
+  const yerinde = (sh, c, g = 1) => {   // cakisma yok, en az g bosluk var, sayfanin icinde (her rulo olcusu icin)
+    for (let a = 0; a < sh.items.length; a++) for (let b = a + 1; b < sh.items.length; b++) {
+      const A = sh.items[a], B = sh.items[b];
+      assert.ok(A.x + A.w + g <= B.x + 1e-6 || B.x + B.w + g <= A.x + 1e-6 || A.y + A.h + g <= B.y + 1e-6 || B.y + B.h + g <= A.y + 1e-6, `cakisma: ${A.item.name} / ${B.item.name}`);
+    }
+    for (const q of sh.items) assert.ok(q.x >= c.margin - 1e-6 && q.y >= c.margin - 1e-6 && q.x + q.w <= c.width - c.margin + 1e-6 && q.y + q.h <= c.maxLength - c.margin + 1e-6, `sayfa disi: ${q.item.name}`);
+  };
+  const sayfasi = (r, it) => r.sheets.findIndex((sh) => sh.items.some((q) => q.item === it));
+  await t('Not karti: tek kalan posterin yanindaki bosluga girer, rulo uzamaz', () => {
+    const its = mkO(['30x42', '30x42', '30x42']), k = kart(2266);
+    const r0 = packAll(its.map((x) => ({ ...x })), cfg, { force: true }), r = packAll([k, ...its], cfg, { force: true });
+    assert.strictEqual(r.sheets.length, 2); assert.strictEqual(sayfasi(r, k), 1, 'kendi sayfasinda bosluk yok: tek posterli sayfaya girer');
+    assert.ok(Math.abs(toplam(r) - toplam(r0)) < 1e-6, 'rulo uzadi'); r.sheets.forEach((sh) => yerinde(sh, cfg));
+    assert.strictEqual(r.waiting.length, 0);
+  });
+  await t('Not karti: bosluk yoksa kendi siparisinin sayfasinin altina, rulonun en az uzadigi yonde', () => {
+    const its = mkO(['30x42', '30x42', '30x42', '30x42']), k = kart(2269, 100, 150);   // eski ebat (10x15): yatay girer
+    const r0 = packAll(its.map((x) => ({ ...x })), cfg, { force: true }), r = packAll([...its.slice(0, 3), k, its[3]], cfg, { force: true });
+    assert.strictEqual(sayfasi(r, k), 1); const q = r.sheets[1].items.find((x) => x.item === k);
+    assert.ok(q.rotated && q.w === 150 && q.h === 100 && Math.abs(q.y - 424) < 1e-6 && Math.abs(q.x - 3) < 1e-6, JSON.stringify(q));
+    assert.ok(Math.abs(toplam(r) - toplam(r0) - 101) < 1e-6); r.sheets.forEach((sh) => yerinde(sh, cfg));
+    // Ikinci kart (baska siparisin): acilan seritteki bosluga girer, rulo bir daha uzamaz
+    const k2 = kart(2266), r2 = packAll([k2, ...its.slice(0, 3), k, its[3]], cfg, { force: true });
+    assert.ok(Math.abs(toplam(r2) - toplam(r0) - 101) < 1e-6, 'iki kart iki serit acti'); r2.sheets.forEach((sh) => yerinde(sh, cfg));
+    assert.strictEqual(r2.sheets.reduce((a, sh) => a + sh.items.filter((x) => x.item.note).length, 0), 2);
+  });
+  await t('Not karti: 50x70 lerin yanindaki bos seride sigar (4600S), tek basina olanlar kendi sayfasina dizilir', () => {
+    const its = mkO(['50x70', '50x70']), k = kart(2267);
+    const r0 = packAll(its.map((x) => ({ ...x })), cfgB, { force: true }), r = packAll([...its, k], cfgB, { force: true });
+    const q = r.sheets[0].items.find((x) => x.item === k);
+    assert.ok(q && q.x > 1000 && Math.abs(toplam(r) - toplam(r0)) < 1e-6, JSON.stringify(q)); yerinde(r.sheets[0], cfgB);
+    const only = packAll([kart(1), kart(2), kart(3, 88, 88)], cfg, { force: true });
+    assert.strictEqual(only.sheets.length, 1); assert.strictEqual(only.sheets[0].items.length, 3); yerinde(only.sheets[0], cfg);
+    assert.ok(only.sheets[0].items.every((x) => Math.abs(x.y - 3) < 1e-6), '10 cm den kucuk kart da ayni satira dizilir');
+    assert.strictEqual(packAll([kart(1)], cfg).sheets.length, 0, '"bekleyenleri de diz" yokken tek kart bekler');
+    assert.strictEqual(packAll([kart(1)], cfg).waiting.length, 1);
+  });
+  await t('Not karti: 400 rastgele parti — posterlerin yeri degismez, kartlar cakismaz, hepsi yerlesir', () => {
+    let seed = 7;
+    const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+    const pickOf = (a) => a[Math.floor(rnd() * a.length)];
+    for (let n = 0; n < 400; n++) {
+      const big = n % 4 === 3, c = big ? cfgB : cfg;
+      const sizes = big ? ['50x70', '50x70', '50x70', '70x100', '30x42'] : ['30x42', '30x42', '30x42', '30x42', '30x42', '30x42', '15x21', '21x30', '50x70'];
+      const its = mkO(Array.from({ length: 1 + Math.floor(rnd() * 12) }, () => pickOf(sizes)));
+      const notes = Array.from({ length: Math.floor(rnd() * 4) }, (_, i) => { const [w, h] = pickOf([[100, 100], [100, 100], [100, 150], [88, 132], [85, 85]]); return { ...kart(pickOf(its).order, w, h), name: 'not' + i }; });
+      const all = its.slice(); for (const k of notes) all.splice(Math.floor(rnd() * (all.length + 1)), 0, k);
+      const r0 = packAll(its.map((x) => ({ ...x })), c, { force: true }), r = packAll(all, c, { force: true });
+      r.sheets.forEach((sh) => yerinde(sh, c));
+      // Posterler: kartlar yokmus gibi, ayni sayfada ayni yerde
+      const yer = (res) => res.sheets.flatMap((sh, si) => sh.items.filter((q) => !q.item.note).map((q) => `${si}:${q.item.name}@${q.x.toFixed(2)},${q.y.toFixed(2)},${q.w}x${q.h}`)).sort().join('|');
+      assert.strictEqual(yer(r), yer(r0), 'kart posterlerin dizimini degistirdi');
+      for (const k of notes) assert.strictEqual(r.sheets.reduce((a, sh) => a + sh.items.filter((q) => q.item === k).length, 0), 1, 'kart yerlesmedi ya da iki kez yerlesti');
+      assert.strictEqual(r.waiting.length, 0); assert.ok(toplam(r) >= toplam(r0) - 1e-6);
+      // Kart en fazla kendi kisa kenari + bosluk kadar uzatir (yeni sayfa acilmadiysa)
+      if (r.sheets.length === r0.sheets.length) assert.ok(toplam(r) - toplam(r0) <= notes.reduce((a, k) => a + Math.min(k.w, k.h) + 1, 0) + 1e-6, 'kart gereginden fazla kagit harcadi');
+    }
+  });
 
   console.log('Odeme durumu');
   await t('Havale: odeme bekleniyor + Standart kargo -> basilmaz', () =>
@@ -783,25 +847,31 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(U.shouldAutoInstall({ ...ok, state: 'downloading' }), false);
   });
   console.log('Not karti');
-  await t('ad: 3302-10x15-NotKarti.png bir tasarim gibi cozulur ama not karti oldugu bilinir', () => {
-    assert.strictEqual(N.noteName(3302), '3302-10x15-NotKarti.png');
+  await t('ad: 3302-10x10-NotKarti.png bir tasarim gibi cozulur ama not karti oldugu bilinir (eski 10x15 kart da)', () => {
+    assert.strictEqual(N.noteName(3302), '3302-10x10-NotKarti.png');
     const i = N.parseName(N.noteName('3302'));
-    assert.deepStrictEqual(i, { order: 3302, wCm: 10, hCm: 15, size: '10x15', color: 'NotKarti', urun: 0, qty: 1 });
-    assert.ok(N.isNote(i)); assert.ok(N.isNote('notkarti')); assert.ok(N.isNoteName('3302-10x15-NotKarti.png'));
+    assert.deepStrictEqual(i, { order: 3302, wCm: 10, hCm: 10, size: '10x10', color: 'NotKarti', urun: 0, qty: 1 });
+    assert.ok(N.isNote(i)); assert.ok(N.isNote('notkarti')); assert.ok(N.isNoteName('3302-10x10-NotKarti.png'));
+    assert.deepStrictEqual(N.noteNames(3302), ['3302-10x10-NotKarti.png', '3302-10x15-NotKarti.png']);   // guncel ebat once
+    assert.ok(N.isNoteName('3302-10x15-NotKarti.png')); assert.strictEqual(N.parseName('3302-10x15-NotKarti.png').hCm, 15);
     assert.ok(!N.isNote({ color: 'Siyah' })); assert.ok(!N.isNoteName('3302-30x42-Siyah.png')); assert.ok(!N.isNoteName('bozuk.png')); assert.ok(!N.isNote(null));
   });
   await t('not karti siraya girer ama urun sayilmaz: parca sayisi, siparis dosyalari', () => {
     const rt = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-not-')), day = path.join(rt, '24-12-26-SIPARISLER');
-    for (const d of ['30x42', '50x70', '10x15']) fs.mkdirSync(path.join(day, d), { recursive: true });
+    for (const d of ['30x42', '50x70', '10x10', '10x15']) fs.mkdirSync(path.join(day, d), { recursive: true });
     fs.writeFileSync(path.join(day, '30x42', '3303-30x42-Beyaz-Urun-2.png'), 'x'); fs.writeFileSync(path.join(day, '50x70', '3303-50x70-Siyah-Urun-1.png'), 'x');
-    fs.writeFileSync(path.join(day, '10x15', N.noteName(3303)), 'x');
+    fs.writeFileSync(path.join(day, '10x10', N.noteName(3303)), 'x');
     const q = F.pendingItems(rt, [], {}).items;
-    assert.deepStrictEqual(q.map((i) => [i.fileName, !!i.note]), [['3303-10x15-NotKarti.png', true], ['3303-50x70-Siyah-Urun-1.png', false], ['3303-30x42-Beyaz-Urun-2.png', false]]);
-    assert.strictEqual(q[0].w, 100); assert.strictEqual(q[0].h, 150);
+    assert.deepStrictEqual(q.map((i) => [i.fileName, !!i.note]), [['3303-10x10-NotKarti.png', true], ['3303-50x70-Siyah-Urun-1.png', false], ['3303-30x42-Beyaz-Urun-2.png', false]]);
+    assert.strictEqual(q[0].w, 100); assert.strictEqual(q[0].h, 100);
     assert.strictEqual(F.orderPieces(rt).get(3303).total, 2);                                       // kart parca degil: baskilar 1/2, 2/2
     assert.strictEqual(F.listOrders(rt, 7)[0].files.length, 2); assert.strictEqual(F.listOrders(rt, 7, true)[0].files.length, 3);
-    assert.strictEqual(F.fileTimes(rt).has('3303-10x15-NotKarti.png'), true);                       // kart degisince sayfasi "guncellendi" uyarisi versin
-    assert.deepStrictEqual(F.filesOfOrders(rt, (n) => n === 3303).map((f) => f.name).sort(), ['3303-10x15-NotKarti.png', '3303-30x42-Beyaz-Urun-2.png', '3303-50x70-Siyah-Urun-1.png']);   // iptalde kart da silinir
+    assert.strictEqual(F.fileTimes(rt).has('3303-10x10-NotKarti.png'), true);                       // kart degisince sayfasi "guncellendi" uyarisi versin
+    assert.deepStrictEqual(F.filesOfOrders(rt, (n) => n === 3303).map((f) => f.name).sort(), ['3303-10x10-NotKarti.png', '3303-30x42-Beyaz-Urun-2.png', '3303-50x70-Siyah-Urun-1.png']);   // iptalde kart da silinir
+    // Eski surumde kaydedilmis 10x15 kart: kart olarak taninir ve kendi ebadinda dizilir
+    fs.writeFileSync(path.join(day, '10x15', N.noteName(3304, '10x15')), 'x');
+    const eski = F.pendingItems(rt, [], {}).items.find((i) => i.order === 3304);
+    assert.ok(eski.note); assert.strictEqual(eski.w, 100); assert.strictEqual(eski.h, 150);
     fs.rmSync(rt, { recursive: true, force: true });
   });
   await t('Shopify\'da duzenlenen siparis: eski tasarim kenara alinir, not karti yerinde kalir', async () => {
@@ -809,7 +879,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const first = await runDownload({ ...conf, downloadDir: dl3 }, dn, () => {});
     const old1 = first.files.find((f) => f.startsWith('2266-')); assert.ok(old1, '2266 inmedi');
     const dirOf = (n) => F.workDirs(first.folder).find((d) => fs.existsSync(path.join(d, n)));
-    const d0 = dirOf(old1), nd = path.join(first.folder, '10x15'); fs.mkdirSync(nd, { recursive: true });
+    const d0 = dirOf(old1), nd = path.join(first.folder, '10x10'); fs.mkdirSync(nd, { recursive: true });
     fs.writeFileSync(path.join(nd, N.noteName(2266)), 'kart');
     const o = orders.find((x) => x.name === '#2266'), was = o.lineItems.nodes[0].variantTitle;
     o.edited = true; o.lineItems.nodes[0].variantTitle = 'Çerçeveli Poster / Siyah / 50x70 cm';

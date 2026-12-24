@@ -16,7 +16,7 @@ const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
 const { createUpdater } = require('./updater');
-const { parseName, noteName, isNote, NOTE_SIZE, buildName } = require('./naming');
+const { parseName, noteName, noteNames, isNote, NOTE_SIZE, buildName } = require('./naming');
 const K = require('./kargo');
 const Shared = require('./shared');
 const Kod = require('./kod');
@@ -1237,22 +1237,23 @@ ipcMain.handle('stations', () => {
   return { me: stationName(), host: os.hostname(), list, file: root ? Shared.fileOf(root) : '' };
 });
 // ---------- Not karti ----------
-// Musterinin notundan uretilen 10x15 cm kart. Ekranda cizilir (notkarti.js), buraya PNG olarak gelir ve siparisin
-// klasorune NNNN-10x15-NotKarti.png adiyla yazilir; oradan sonra her baski dosyasi gibi dizilir, basilir, iptalde silinir.
+// Musterinin notundan uretilen 10x10 cm kart. Ekranda cizilir (notkarti.js), buraya PNG olarak gelir ve siparisin
+// klasorune NNNN-10x10-NotKarti.png adiyla yazilir; oradan sonra her baski dosyasi gibi dizilir, basilir, iptalde silinir.
+// Eski ebatta (10x15) kaydedilmis kart da kart sayilir (naming.js noteNames); ikisi birden varsa guncel ebattaki gecerlidir.
 function noteState(no) {
   no = Number(no);
   const out = { no, state: 'yok', pending: null, done: null, sheets: [], printed: false };
   const root = downloadDir();
   if (!no || !root || !fs.existsSync(root)) return out;
-  const name = noteName(no);
   try {
-    for (const f of F.listDayFolders(root)) for (const d of F.workDirs(f.path)) {
+    const dirs = F.listDayFolders(root).flatMap((f) => F.workDirs(f.path));
+    for (const name of noteNames(no).reverse()) for (const d of dirs) {   // eski ebattan guncele: sonra bulunan gecerli olur
       const p = path.join(d, name), q = path.join(d, '_Dizildi', name);
       if (fs.existsSync(p)) out.pending = p;
       if (fs.existsSync(q)) out.done = q;
     }
     if (!out.pending && !out.done) return out;   // kart yok (siparislerin cogu): sayfalara bakmaya gerek yok
-    const sh = F.sheetIndex(root, state.data.printed).get(name) || [];
+    const sh = F.sheetIndex(root, state.data.printed).get(path.basename(out.done || out.pending)) || [];
     out.sheets = sh.map((x) => ({ name: x.sheet, path: x.path, printedAt: x.printedAt }));
     out.printed = !!out.done && sh.length > 0 && sh.every((x) => x.printedAt);
   } catch { /* klasor okunamadi */ }
@@ -1286,12 +1287,16 @@ ipcMain.handle('note-save', async (_e, o) => {
     if (status.job || purging) return { error: 'Başka bir işlem sürüyor, birazdan tekrar deneyin.' };
     const st = noteState(no);
     // Sirada bekleyen kart varsa o degisir. Dizilmis ama basilmamis kart yerinde degisir (sayfa "tasarimi guncellendi" uyarisi verir).
-    // Basilmis kartin yenisi yeniden siraya girer.
-    let target = st.pending || (st.done && !st.printed ? st.done : null);
-    if (!target) {
-      if (st.done) await trash(st.done);   // basilmis eski kart: yenisi siraya girer, ayni adla iki dosya kalmaz
-      const dir = path.join(noteFolder(no), NOTE_SIZE); fs.mkdirSync(dir, { recursive: true }); target = path.join(dir, noteName(no));
-    }
+    // Basilmis kartin yenisi yeniden siraya girer. Eski ebatta (10x15) kaydedilmis kartin yerine yeni ebatta kart yazilir:
+    // dosya adi ebadi tasir, eski adla yeni gorsel yazilmaz.
+    const same = (p) => path.basename(p) === noteName(no);
+    let target = null;
+    if (st.pending) { if (same(st.pending)) target = st.pending; else await trash(st.pending); }
+    else if (st.done && !st.printed) {
+      if (!same(st.done)) return { error: `Kart eski ebatta ve ${st.sheets.map((x) => x.name).join(', ') || 'bir'} sayfasına dizilmiş. Önce “Baskı al” ekranında o sayfayı yeniden dizin, sonra kartı kaydedin.` };
+      target = st.done;
+    } else if (st.done) await trash(st.done);   // basilmis eski kart: yenisi siraya girer, ayni adla iki dosya kalmaz
+    if (!target) { const dir = path.join(noteFolder(no), NOTE_SIZE); fs.mkdirSync(dir, { recursive: true }); target = path.join(dir, noteName(no)); }
     const tmp = target + '.tmp';
     fs.writeFileSync(tmp, bytes); fs.renameSync(tmp, target);
     state.data.noteCards = { ...(state.data.noteCards || {}), [no]: { text, at: Date.now(), by: stationName() } };

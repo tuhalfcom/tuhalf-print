@@ -55,11 +55,14 @@ function parseName(fileName) {
   };
 }
 
-// Not karti: musterinin notundan uretilen kart (10x15 cm). Dosyasi 2266-10x15-NotKarti.png; siparisin bir "urunu" degildir
+// Not karti: musterinin notundan uretilen kart (10x10 cm). Dosyasi 2266-10x10-NotKarti.png; siparisin bir "urunu" degildir
 // (parca sayisina, cerceve rengine, baski alti koduna girmez) ama baski dosyasi gibi dizilir ve basilir.
-const NOTE_TAG = 'NotKarti', NOTE_SIZE = '10x15';
-const noteName = (orderNo) => `${Number(orderNo)}-${NOTE_SIZE}-${NOTE_TAG}.png`;
+// 1.21'e kadar kart 10x15 cm idi: o adla kaydedilmis kartlar (sirada, dizilmis ya da basilmis) kart olarak taninmaya
+// devam eder ve kendi ebadinda basilir (ebat dosya adindan okunur).
+const NOTE_TAG = 'NotKarti', NOTE_SIZE = '10x10', NOTE_SIZES_OLD = ['10x15'];
+const noteName = (orderNo, size = NOTE_SIZE) => `${Number(orderNo)}-${size}-${NOTE_TAG}.png`;
+const noteNames = (orderNo) => [NOTE_SIZE, ...NOTE_SIZES_OLD].map((sz) => noteName(orderNo, sz));   // guncel ebat once
 const isNote = (x) => String((x && typeof x === 'object' ? x.color : x) || '').toLowerCase() === 'notkarti';
 const isNoteName = (fileName) => isNote(parseName(String(fileName || '')));
 
-module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE, NOTE_TAG, NOTE_SIZE, noteName, isNote, isNoteName };
+module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE, NOTE_TAG, NOTE_SIZE, NOTE_SIZES_OLD, noteName, noteNames, isNote, isNoteName };

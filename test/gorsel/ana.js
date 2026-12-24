@@ -572,6 +572,10 @@ app.whenReady().then(async () => {
       // 3) sirada bekleyen siparise kart: posteriyle ayni yaziciya dizilir
       await js(`setView('plan')`); await sleep(1200);
       console.log('2 once              ', await plan());
+      // Sayfalarin basilacak boyu (son tasarimin alti): kart bosluga girdiyse degismez
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const boylar = () => js(`window.api.plan(true).then((p) => JSON.stringify(p.sheets.map((s) => ({ yazici: s.printerName, boy: Math.round(Math.max(...s.items.map((i) => i.yMm + i.hMm)) * 10) / 10, not: s.items.filter((i) => i.note).map((i) => '#' + i.order + ' ' + i.sizeLabel + ' @' + Math.round(i.xMm) + ',' + Math.round(i.yMm) + (i.rotated ? ' yatik' : '')), parca: s.items.length }))))`).then(JSON.parse);
+      const once = await boylar();
       console.log('  not karti dugmesi ', await click('#btnNoteNew')); await sleep(600);
       await js(`(() => { const e = document.querySelector('#noteNo'); e.value = '3321'; e.dispatchEvent(new Event('input')); })()`); await sleep(1200);
       console.log('  pencere           ', await modal());
@@ -581,9 +585,34 @@ app.whenReady().then(async () => {
       await sleep(15500);   // klasor onbellegi
       await js(`refreshAll()`); await sleep(2500);
       console.log('3 sonra             ', await plan()); await shot('n5-sirada');
-      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), f = path.join(ROOT, 'BASKI', day, '10x15', '3321-10x15-NotKarti.png');
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), f = path.join(ROOT, 'BASKI', day, '10x10', '3321-10x10-NotKarti.png');
       console.log('  dosya             ', fs.existsSync(f) ? fs.statSync(f).size + ' bayt' : 'YOK');
       if (fs.existsSync(f)) fs.copyFileSync(f, path.join(OUT, 'n-kart-3321.png'));
+      const olcu = fs.existsSync(f) ? require('electron').nativeImage.createFromPath(f).getSize() : {};
+      beklenen('kart dosyasi 10x10 cm / 300 dpi degil', olcu.width === 1181 && olcu.height === 1181, olcu);
+      const sonra = await boylar();
+      console.log('  sayfa boylari     ', JSON.stringify(once.map((x) => x.boy)), '->', JSON.stringify(sonra.map((x) => x.boy)), '| kart:', JSON.stringify(sonra.map((x) => x.not)));
+      beklenen('kart posterinin sayfasindaki bosluga girmedi', sonra.length === once.length && sonra.some((x) => /4600/.test(x.yazici) && x.not.length === 1 && /^#3321 10x10/.test(x.not[0])), sonra);
+      beklenen('kart ruloyu uzatti', JSON.stringify(sonra.map((x) => x.boy)) === JSON.stringify(once.map((x) => x.boy)), sonra);
+      // 3b) eski surumde kaydedilmis 10x15 kart: kart olarak taninir, kendi ebadinda dizilir; guncellenince 10x10 olur
+      const eskiDir = path.join(ROOT, 'BASKI', day, '10x15'), eski = path.join(eskiDir, '3320-10x15-NotKarti.png'), yeni = path.join(ROOT, 'BASKI', day, '10x10', '3320-10x10-NotKarti.png');
+      fs.mkdirSync(eskiDir, { recursive: true }); fs.copyFileSync(f, eski);
+      await sleep(15500); await js(`refreshAll()`); await sleep(2500);
+      const eskiPlan = await boylar(), eskiDurum = JSON.parse(await js(`window.api.noteGet(3320).then((r) => JSON.stringify({ state: r.state, thumb: (r.thumb || '').split(/[\\\\/]/).pop() }))`));
+      console.log('3b eski ebat kart   ', JSON.stringify(eskiDurum), '|', JSON.stringify(eskiPlan.map((x) => x.yazici.replace('Canon ', '') + ' ' + x.boy + ' ' + x.not.join(';'))));
+      beklenen('eski ebattaki kart taninmadi', eskiDurum.state === 'sirada' && eskiDurum.thumb === '3320-10x15-NotKarti.png', eskiDurum);
+      beklenen('eski kart kendi ebadinda, 30x42 nin yanindaki bosluga dizilmedi', eskiPlan.some((x) => /2600/.test(x.yazici) && x.not.length === 1 && /^#3320 10x15/.test(x.not[0])) && JSON.stringify(eskiPlan.map((x) => x.boy)) === JSON.stringify(once.map((x) => x.boy)), eskiPlan);
+      await js(`openNote(3320)`); await sleep(1300);
+      console.log('  pencere           ', await modal());
+      console.log('  yazi              ', await setText('Kaan, 22 yaşın kutlu olsun!\nFormanı duvarında görmek için sabırsızlanıyorum.'));
+      console.log('  guncelle          ', await click('#noteSave')); await sleep(2500);
+      console.log('  toast             ', await js(`document.querySelector('#toast').textContent`), '| eski dosya:', fs.existsSync(eski) ? 'DURUYOR' : 'kalkti', '| yeni dosya:', fs.existsSync(yeni) ? 'var' : 'YOK');
+      beklenen('eski ebattaki kartin yerine 10x10 kart yazilmadi', !fs.existsSync(eski) && fs.existsSync(yeni));
+      await sleep(15500); await js(`refreshAll()`); await sleep(2500);
+      const yeniPlan = await boylar();
+      console.log('  sonra             ', JSON.stringify(yeniPlan.map((x) => x.yazici.replace('Canon ', '') + ' ' + x.boy + ' ' + x.not.join(';')))); await shot('n5b-iki-kart');
+      beklenen('guncellenen kart 10x10 olarak dizilmedi / rulo uzadi', yeniPlan.some((x) => /2600/.test(x.yazici) && x.not.length === 1 && /^#3320 10x10/.test(x.not[0])) && JSON.stringify(yeniPlan.map((x) => x.boy)) === JSON.stringify(once.map((x) => x.boy)), yeniPlan);
+      if (fs.existsSync(yeni)) fs.copyFileSync(yeni, path.join(OUT, 'n-kart-3320.png'));
       // 4) yeniden ac: guncelle / sil
       await click('#btnNoteNew'); await sleep(400);
       await js(`(() => { const e = document.querySelector('#noteNo'); e.value = '3321'; e.dispatchEvent(new Event('input')); })()`); await sleep(1200);

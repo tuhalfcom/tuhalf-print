@@ -7,6 +7,7 @@
 //  - Bir satir ancak "tam" ise basilir: satirda baska bir tasarimin (en kucuk 15x21) sigacagi bosluk kalmamalidir.
 //    Tam satir kuramayan fazla tasarimlar bekletilir, sonra gelen siparislerin yanina dizilir (force ile hepsi dizilir).
 //  - Kalan bosluklara (sayfanin alti, 50x70 yani vb.) tesekkur karti otomatik yerlesir.
+//  - Not karti (item.note) satirlara girmez: posterlerden sonra once bos araliklara, yoksa sayfanin altina yerlesir.
 
 const EPS = 1e-6;
 const MIN_DESIGN = { w: 150, h: 210 }; // en kucuk urun: 15x21
@@ -40,12 +41,16 @@ function fitsIn(f, w, h, g, lock) {
 }
 
 // ---------- Bolge doldurma (giyotin, en cok alan) ----------
+// En kucuk parcanin kisa kenarindan dar / kisa bir bolgeye hicbir sey sigmaz. Posterlerde bu 150 mm'dir (eskiden beri
+// 100 mm alinir); not karti 100 mm'den kucuk olabildigi icin sinir parcalardan hesaplanir.
+const minSide = (types) => Math.min(100, ...types.map((t) => Math.min(t.w, t.h)));
 function makeFiller(types, g, budget) {
+  const lim = minSide(types);
   const memo = new Map();
   const EMPTY = { area: 0, used: null, parts: null };
   let steps = 0;
   function fill(W, H, counts) {
-    if (W < 100 - EPS || H < 100 - EPS) return EMPTY;
+    if (W < lim - EPS || H < lim - EPS) return EMPTY;
     const c = counts.map((n, i) => {
       if (!n) return 0;
       const cap = Math.max(0, ...orients(types[i]).map((o) => (o.w <= W + EPS && o.h <= H + EPS ? Math.floor(((W + g) * (H + g)) / ((o.w + g) * (o.h + g))) : 0)));
@@ -150,20 +155,56 @@ function placeCards(occupied, region, card, g, max) {
   return placed;
 }
 
-// ---------- Ana fonksiyon ----------
-// items: eskiden yeniye sirali {w, h, lockPortrait, ...}
-// cfg: {width, maxLength, margin, gap, rowSlack?, card?: {w, h, file, max}}
-// opts.force: tam satir olusmasa da bekleyenleri de diz
-function packAll(items, cfg, opts = {}) {
-  // Yan yana / ust uste gelen tasarimlar arasinda her zaman en az 1 mm bosluk
-  cfg = { rowSlack: 6, ...cfg, gap: Math.max(1, Number(cfg.gap) || 0) };
+// ---------- Not kartlari ----------
+// Not karti kucuk bir parcadir; posterlerden SONRA yerlesir ki kagit harcamasin:
+//   1) Once sayfanin zaten basilacak kismindaki bos araliklara (rulo boyu uzamaz); kendi siparisinin sayfasi once denenir.
+//   2) Bosluk yoksa bir sayfanin altina eklenir: rulonun en az uzadigi sayfa, esitse yine kendi siparisinin sayfasi.
+//   3) Hicbir sayfada yer yoksa (ya da sirada yalnizca kart varsa) geri doner; packAll onlari kendi sayfasina dizer.
+// Kartla komsulari arasinda da en az g kadar bosluk kalir (bos alanlar, dolu parcalar g kadar buyutulerek hesaplanir).
+function noteSpot(sheet, region, card, g, lowest) {
+  const occ = sheet.items.map((p) => ({ x: p.x, y: p.y, w: p.w + g, h: p.h + g }));
+  const free = freeRects({ x: region.x, y: region.y, w: region.w + g, h: region.h + g }, occ);
+  let best = null;
+  for (const f of free) {
+    for (const o of orients({ w: card.w, h: card.h, lock: !!card.lockPortrait })) {
+      if (o.w + g > f.w + EPS || o.h + g > f.h + EPS) continue;
+      const c = { x: f.x, y: f.y, w: o.w, h: o.h, rotated: o.rot };
+      // lowest: alt kenari en yukarida kalan yer (rulo en az uzasin); degilse en ustteki, sonra en soldaki bosluk
+      const a = lowest ? c.y + c.h : c.y, b = best ? (lowest ? best.y + best.h : best.y) : 0;
+      if (!best || a < b - EPS || (Math.abs(a - b) < EPS && c.x < best.x - EPS)) best = c;
+    }
+  }
+  return best;
+}
+function placeNotes(sheets, notes, m, g, W, L) {
+  const left = [];
+  const bottom = (sh) => Math.max(...sh.items.map((p) => p.y + p.h));
+  for (const n of notes) {
+    const own = n.order == null ? -1 : sheets.findIndex((sh) => sh.items.some((p) => !p.item.note && !p.item.isCard && p.item.order === n.order));
+    const order = sheets.map((_, i) => i);
+    if (own > 0) { order.splice(own, 1); order.unshift(own); }
+    let pick = null;
+    for (const i of order) {
+      const p = noteSpot(sheets[i], { x: m, y: m, w: W, h: bottom(sheets[i]) - m }, n, g, false);
+      if (p) { pick = { i, p }; break; }
+    }
+    if (!pick) {
+      let ext = Infinity;
+      for (const i of order) {
+        const p = noteSpot(sheets[i], { x: m, y: m, w: W, h: L }, n, g, true);
+        if (p && p.y + p.h - bottom(sheets[i]) < ext - EPS) { ext = p.y + p.h - bottom(sheets[i]); pick = { i, p }; }
+      }
+    }
+    if (pick) sheets[pick.i].items.push({ item: n, ...pick.p }); else left.push(n);
+  }
+  return left;
+}
+
+// ---------- Satirlara dizme ----------
+// Havuzdaki parcalari satir satir sayfalara dizer. Dizilenler havuzdan CIKAR; havuzda kalanlar bekleyenlerdir.
+function packRows(pool, cfg, force) {
   const m = cfg.margin, g = cfg.gap;
   const W = cfg.width - 2 * m, L = cfg.maxLength - 2 * m;
-  const skipped = [], pool = [];
-  for (const it of items) {
-    const ok = (it.w <= W + EPS && it.h <= L + EPS) || (!it.lockPortrait && it.h <= W + EPS && it.w <= L + EPS);
-    (ok ? pool : skipped).push(it);
-  }
   const sheets = [];
   while (pool.length) {
     const sheet = { items: [], length: cfg.maxLength, width: cfg.width, cards: 0 };
@@ -176,7 +217,7 @@ function packAll(items, cfg, opts = {}) {
         typeMap.get(k).items.push(it);
       }
       const types = Array.from(typeMap.values());
-      const row = types.length && L - y >= 100 ? buildRow(types, types.map((t) => t.items.length), W, L - y, cfg, !!opts.force) : null;
+      const row = types.length && L - y >= minSide(types) - EPS ? buildRow(types, types.map((t) => t.items.length), W, L - y, cfg, force) : null;
       if (!row) break;
       for (const p of row.list) {
         const it = types[p.ti].items.shift();
@@ -188,6 +229,33 @@ function packAll(items, cfg, opts = {}) {
     if (!sheet.items.length) break;
     sheets.push(sheet);
   }
+  return sheets;
+}
+
+// ---------- Ana fonksiyon ----------
+// items: eskiden yeniye sirali {w, h, lockPortrait, note?, order?, ...}
+// cfg: {width, maxLength, margin, gap, rowSlack?, card?: {w, h, file, max}}
+// opts.force: tam satir olusmasa da bekleyenleri de diz
+function packAll(items, cfg, opts = {}) {
+  // Yan yana / ust uste gelen tasarimlar arasinda her zaman en az 1 mm bosluk
+  cfg = { rowSlack: 6, ...cfg, gap: Math.max(1, Number(cfg.gap) || 0) };
+  const m = cfg.margin, g = cfg.gap, force = !!opts.force;
+  const W = cfg.width - 2 * m, L = cfg.maxLength - 2 * m;
+  const skipped = [], pool = [], notes = [];
+  for (const it of items) {
+    const ok = (it.w <= W + EPS && it.h <= L + EPS) || (!it.lockPortrait && it.h <= W + EPS && it.w <= L + EPS);
+    (ok ? (it.note ? notes : pool) : skipped).push(it);
+  }
+  const sheets = packRows(pool, cfg, force);
+  // Not kartlari: once bosluklara / sayfanin altina (placeNotes). Yer bulamayanlar, ya da sirada yalnizca kart varsa
+  // hepsi, kendi sayfasina satir satir dizilir. Yerlestirmedeki beklenmeyen bir hata dizimi durdurmaz: yerlesmemis
+  // kartlar eskisi gibi satirlara dizilir.
+  let late = [];
+  if (notes.length) {
+    try { late = placeNotes(sheets, notes, m, g, W, L); }
+    catch (e) { late = notes.filter((n) => !sheets.some((sh) => sh.items.some((p) => p.item === n))); }
+    if (late.length) sheets.push(...packRows(late, cfg, force));   // late'te kalanlar bekler ("bekleyenleri de diz" kapaliyken)
+  }
   if (cfg.card && cfg.card.w > 0 && cfg.card.h > 0) {
     for (const s of sheets) {
       const cards = placeCards(s.items, { x: m, y: m, w: W, h: L }, cfg.card, g, cfg.card.max || 0);
@@ -195,7 +263,7 @@ function packAll(items, cfg, opts = {}) {
       for (const c of cards) s.items.push({ item: { isCard: true, name: 'Teşekkür kartı', file: cfg.card.file, w: cfg.card.w, h: cfg.card.h }, ...c });
     }
   }
-  return { sheets, skipped, waiting: pool };
+  return { sheets, skipped, waiting: pool.concat(late) };
 }
 
 module.exports = { packAll, freeRects };
