@@ -52,6 +52,20 @@ function info(d, no) {
 }
 
 /**
+ * Paketlenmis siparis: paketi kapanmis, yani tasarimi basilmis demektir. Shopify'da "Gonderildi" olan siparis gibi
+ * isi bitmistir: tasarimi dizilmez, yeniden indirilmez; sorulmaz da (paketleyen kisi zaten soylemistir).
+ * Paketlendikten SONRA tasarimi duzeltilen ya da bilerek yeniden indirilen ("yeniden bas") siparis bunun disindadir.
+ * "Geri al" ile paketlendi isareti kalkinca tasarim kendiliginden siraya doner.
+ * @returns paketlenme ani | 0
+ */
+function packed(d, no) {
+  no = Number(no);
+  const at = time(((d && d.packed) || {})[no]);
+  if (!at) return 0;
+  return Math.max(time((d.refreshed || {})[no]), time((d.forceLay || {})[no])) >= at ? 0 : at;
+}
+
+/**
  * Fisi yazdirilmis bir siparisin sirada duran tasarimi "daha once basilmis" sayilir mi?
  * @param li        info() sonucu
  * @param fileTime  tasarim dosyasinin indirildigi an
@@ -68,4 +82,4 @@ function judge(li, fileTime, now = Date.now()) {
   return { at: li.at, sure: false };
 }
 
-module.exports = { collect, info, judge, SHIPPED, FRESH_MS };
+module.exports = { collect, info, packed, judge, SHIPPED, FRESH_MS };

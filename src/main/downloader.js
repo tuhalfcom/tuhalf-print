@@ -158,7 +158,10 @@ async function runDownload(cfg, done, log) {
     if (redo) { if (orderNo < redo) continue; if (cfg.redownloadOnly && orderNo !== Number(cfg.redownloadOnly)) continue;
       if (cfg.redownloadUnshipped && o.displayFulfillmentStatus === 'FULFILLED') { result.shipped = (result.shipped || 0) + 1; continue; }
       // Kargo fisi yazdirilmis / paketlenmis siparis: hazirlanmis, yeniden basilmasin diye inmez
-      if (cfg.redownloadSkip && cfg.redownloadSkip.has(orderNo)) { result.prepared = (result.prepared || 0) + 1; continue; } }
+      if (cfg.redownloadSkip && cfg.redownloadSkip.has(orderNo)) {
+        if (cfg.redownloadPacked && cfg.redownloadPacked.has(orderNo)) result.packedSkip = (result.packedSkip || 0) + 1; else result.prepared = (result.prepared || 0) + 1;
+        continue;
+      } }
     else {
       if (done.has(o.id)) {
         // Indirildikten sonra Shopify'da duzenlendiyse (olcu/renk/urun degisikligi) dosyalari guncelle

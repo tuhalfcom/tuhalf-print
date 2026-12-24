@@ -741,6 +741,14 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(Hz.info(d, '5'), { at: 4000, known: true });   // paketlenmis
     assert.strictEqual(Hz.info({}, 1), null); assert.strictEqual(Hz.info(null, 1), null);
   });
+  await t('paketlenmis siparis: isi bitmis sayilir; sonradan duzeltilen ya da bilerek yeniden indirilen haric', () => {
+    const d = { packed: { 1: 5000, 2: 5000, 3: 5000, 4: 5000 }, refreshed: { 2: 6000, 3: 4000 }, forceLay: { 4: 7000, 1: 100 } };
+    assert.strictEqual(Hz.packed(d, 1), 5000);   // "dizilsin" karari paketlemeden ONCE verilmis: paketleme gecerli
+    assert.strictEqual(Hz.packed(d, 2), 0);      // paketlendikten sonra tasarim duzeltilmis: yeniden basilacak
+    assert.strictEqual(Hz.packed(d, 3), 5000);   // duzeltme paketlemeden once
+    assert.strictEqual(Hz.packed(d, 4), 0);      // paketlendikten sonra bilerek yeniden indirilmis
+    assert.strictEqual(Hz.packed(d, '1'), 5000); assert.strictEqual(Hz.packed(d, 9), 0); assert.strictEqual(Hz.packed({}, 1), 0); assert.strictEqual(Hz.packed(null, 1), 0);
+  });
   await t('karar: yeniden indirilmis kesin; fisi az once yazdirilan (once fis, sonra baski) sorulmaz', () => {
     const H = 3600e3, now = 100 * H;
     assert.deepStrictEqual(Hz.judge({ at: now - 8 * H, known: true }, now - H, now), { at: now - 8 * H, sure: true });    // dosya fisten sonra inmis
@@ -752,8 +760,12 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   });
   await t('yeniden indirme: kargo fisi yazdirilmis siparis inmez', async () => {
     const r = await runDownload({ ...conf, downloadDir: path.join(root, 'dl-hazir'), redownloadFrom: 2266, redownloadUnshipped: true, redownloadSkip: new Set([2267]) }, new Set(), () => {});
-    assert.strictEqual(r.prepared, 1);
+    assert.strictEqual(r.prepared, 1); assert.ok(!r.packedSkip);
     assert.ok(r.files.some((f) => f.startsWith('2266-')), '2266 inmedi'); assert.ok(!r.files.some((f) => f.startsWith('2267-')), '2267 indi');
+    // paketlenmis siparis de inmez; ayri sayilir
+    const r2 = await runDownload({ ...conf, downloadDir: path.join(root, 'dl-paket'), redownloadFrom: 2266, redownloadUnshipped: true, redownloadSkip: new Set([2266, 2267]), redownloadPacked: new Set([2266]) }, new Set(), () => {});
+    assert.strictEqual(r2.packedSkip, 1); assert.strictEqual(r2.prepared, 1);
+    assert.ok(!r2.files.some((f) => /^226[67]-/.test(f)), 'paketlenmis ya da fisli siparis indi');
   });
   await t('siradaki tasarimin indirilme zamani tasinir (fisle karsilastirmak icin)', () => {
     const rt = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-mt-')), dir = path.join(rt, '24-12-26-SIPARISLER', '30x42');

@@ -821,6 +821,12 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .od-warn.small { font-size: 12px; padding: 7px 10px; margin-top: 6px; }
 .od-warn.lab { display: flex; flex-direction: column; gap: 2px; background: rgba(242,169,59,.1); border-color: rgba(242,169,59,.45); color: #e9c98f; }
 .od-warn.lab b { color: #f6c26b; }
+/* Siralanabilir sutun basligi */
+.th-sort { all: unset; cursor: pointer; display: inline-flex; align-items: center; gap: 4px; font: inherit; color: inherit; }
+.th-sort:hover { color: var(--text); }
+.th-sort:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 3px; }
+.th-sort.on { color: var(--text); }
+.th-sort i { font-style: normal; min-width: 9px; color: var(--accent); }
 /* Siradaki notlu siparisler */
 .note-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0 0 14px; font-size: 12.5px; }
 .note-hint b { font-weight: 600; margin-right: 2px; }

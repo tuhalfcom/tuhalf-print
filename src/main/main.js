@@ -312,12 +312,13 @@ async function checkNow(opts = {}) {
     }
     log('info', redo ? `#${redo} ve sonraki siparişler yeniden indiriliyor…` : 'Yeni siparişler kontrol ediliyor…');
     // "Sadece hazirlanmamis siparisler": kargo fisi yazdirilmis / paketlenmis olanlar da inmez (yeniden basilmasin)
-    let skipNos = null;
+    let skipNos = null, packNos = null;
     if (redo && opts.unshipped && !opts.only) {
       try { await loadKargo(true); } catch (e) { log('warn', 'Kargo bilgisi okunamadı; kargo fişi yazdırılmış siparişler ayrılamadı: ' + e.message); }
-      skipNos = new Set([...Object.keys(state.data.labeled || {}), ...Object.keys(state.data.packed || {})].map(Number).filter((n) => labelInfo(n)));
+      skipNos = new Set([...Object.keys(state.data.labeled || {}), ...Object.keys(state.data.packed || {})].map(Number).filter((n) => packedDone(n) || labelInfo(n)));
+      packNos = new Set([...skipNos].filter((n) => packedDone(n)));
     }
-    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, redownloadSkip: skipNos, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
+    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, redownloadSkip: skipNos, redownloadPacked: packNos, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
       : { ...config.data, ignoreBefore: state.data.resetAt || 0 };
     const r = await runDownload(cfg, done, log);
     retryIn = r.retryInMs || 0;   // yeni siparisin dosyasi hazir olunca beklemeden tekrar bak
@@ -334,7 +335,7 @@ async function checkNow(opts = {}) {
     if (r.force.length) { const u = await freshen(r.force, true); r.updated = u; r.same = r.force.length - u.length; }
     syncShared();
     if (redo) {
-      log('ok', `Yeniden indirme bitti: ${r.files.length + ((r.updated || []).length)} dosya indi` + (r.same ? `, ${r.same} dosya zaten güncel` : '') + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.shipped ? `, gönderilmiş ${r.shipped} sipariş atlandı` : '') + (r.prepared ? `, kargo fişi yazdırılmış ${r.prepared} sipariş atlandı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
+      log('ok', `Yeniden indirme bitti: ${r.files.length + ((r.updated || []).length)} dosya indi` + (r.same ? `, ${r.same} dosya zaten güncel` : '') + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.shipped ? `, gönderilmiş ${r.shipped} sipariş atlandı` : '') + (r.packedSkip ? `, paketlenmiş ${r.packedSkip} sipariş atlandı` : '') + (r.prepared ? `, kargo fişi yazdırılmış ${r.prepared} sipariş atlandı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
       if (r.files.length) send('refresh');
     } else
     log(r.files.length ? 'ok' : 'info', r.files.length ? `${r.files.length} dosya indi → ${r.folderName}` : 'Yeni baskı dosyası yok.');
@@ -454,6 +455,8 @@ const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped;
 // Fisi yazdirilmis ama tasarimi hala dizilecekler arasinda duran siparis buyuk olasilikla daha once basilmistir
 // (mesaide Photoshop'tan, ya da dosyalar yeniden indirilmeden once). Kendiliginden cikarilmaz: personele sorulur.
 const labelInfo = (no) => Hazir.info(state.data, no);
+// Paketlenmis siparis: isi bitmis (gonderilmis gibi). Tasarimi dizilmez, yeniden indirilmez
+const packedDone = (no) => Hazir.packed(state.data, no);
 // Kargo listesindeki fis kanitlarini durum dosyasina isler
 function syncLabeled(out, codOk = true, gelOk = true) {
   const next = Hazir.collect(state.data.labeled, out, codOk, gelOk);
@@ -476,7 +479,11 @@ function plan() {
   const { bad, newestFolder } = all;
   const held = [], items = [];
   const shipped = new Set();
-  for (const it of all.items) { if (isShipped(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; } const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
+  const packedSet = new Set();
+  for (const it of all.items) { if (isShipped(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; }
+    // Paketlenmis siparis basilmis demektir, dizilmez (not karti sonradan eklenebilir, o dizilir)
+    if (!it.note && packedDone(it.order) && !sorunluOf(it.order)) { packedSet.add(it.order); continue; }
+    const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
   // Kargo fisi yazdirilmis siparisler: sure = dosya fisten SONRA inmis (yeniden indirilmis), neredeyse kesin basilmis
   const lab = new Map();
   for (const it of items) {
@@ -512,7 +519,7 @@ function plan() {
     sheets, skipped, waiting: [], waitingFiles: [], bad, newestFolder,
     printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
     mode: printerMode(), allPrinters: printerList().map((p) => ({ id: p.id, name: p.name })),
-    labeled: [...lab.values()].sort((a, b) => a.order - b.order),
+    labeled: [...lab.values()].sort((a, b) => a.order - b.order), packed: [...packedSet].sort((a, b) => a - b),
     shipped: [...shipped].sort((a, b) => b - a), held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
@@ -686,17 +693,20 @@ function sheetLabeled(meta, times) {
   const items = ((meta && meta.items) || []).filter((i) => !i.card && !i.note && i.order);
   const nos = [...new Set(items.map((i) => Number(i.order)))];
   if (!nos.length) return null;
-  const made = Number(meta.created) || 0, hit = [], strong = [];
+  const made = Number(meta.created) || 0, hit = [], strong = [], pk = [];
   for (const n of nos) {
+    if (packedDone(n)) { hit.push(n); strong.push(n); pk.push(n); continue; }   // paketlenmis: sayfa "basildi" isaretlenmemis olsa da basilmistir
     const li = labelInfo(n);
     if (!li || (li.known && made && li.at >= made)) continue;
     const ft = Math.max(0, ...items.filter((i) => Number(i.order) === n).map((i) => (times && times.get(i.fileName)) || 0));
     const j = Hazir.judge(li, ft); if (!j) continue;
     hit.push(n); if (j.sure) strong.push(n);
   }
-  if (hit.length === nos.length) return { nos, all: true, sure: strong.length === nos.length };
-  return strong.length ? { nos: strong, all: false, sure: true } : null;
+  if (hit.length === nos.length) return { nos, all: true, sure: strong.length === nos.length, packed: pk };
+  return strong.length ? { nos: strong, all: false, sure: true, packed: pk } : null;
 }
+// Uyari metni: siparisler neden "daha once basilmis" gorunuyor (p: paketlenmis olanlarin sayisi, n: hepsi)
+const doneWhy = (p, n, sure) => (p === n ? 'paketlenmiş' : p ? 'paketlenmiş ya da kargo fişleri yazdırılmış' : `kargo fişi ${sure ? 'tasarım dosyası yeniden indirilmeden önce ' : ''}yazdırılmış`);
 function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
 async function printSheets(paths) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
@@ -727,22 +737,24 @@ async function printSheets(paths) {
   let marked = 0;
   if (part.length) {
     const c = await ask({ type: 'warning', title: 'Sayfada daha önce basılmış sipariş olabilir', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de bas'],
-      message: part.map((x) => `${path.basename(x.p, '.psd')}: ${x.m.nos.map((n) => '#' + n).join(', ')}`).join('\n') + '\nBu siparişlerin kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış.',
+      message: part.map((x) => `${path.basename(x.p, '.psd')}: ${x.m.nos.map((n) => '#' + n).join(', ')}`).join('\n')
+        + (() => { const all = part.flatMap((x) => x.m.nos), p = all.filter((n) => part.some((x) => x.m.packed.includes(n))).length; const one = all.length === 1; return p ? `\n${one ? 'Bu sipariş' : 'Bu siparişler'} ${doneWhy(p, all.length, true)}.` : `\n${one ? 'Bu siparişin' : 'Bu siparişlerin'} kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış.`; })(),
       detail: 'Daha önce basıldılarsa vazgeçip sayfa kartındaki “Basılmışı çıkar, yeniden diz”e basın; kalan tasarımlar yeniden dizilir.' });
     if (c.response !== 1) return { canceled: true, files: [] };
     keepLaid(part.flatMap((x) => x.m.nos));
   }
   if (maybe.length) {
     const sure = maybe.every((x) => x.m.sure), nos = [...new Set(maybe.flatMap((x) => x.m.nos))];
+    const pkN = nos.filter((n) => maybe.some((x) => x.m.packed.includes(n))).length;
     const c = await ask({ type: 'warning', title: maybe.length === 1 ? 'Bu sayfa daha önce basılmış olabilir' : 'Bu sayfalar daha önce basılmış olabilir', noLink: true, defaultId: sure ? 2 : 0, cancelId: 0,
       buttons: ['Vazgeç', 'Yine de bas', 'Basıldı işaretle'],
-      message: `${maybe.map((x) => path.basename(x.p, '.psd')).join(', ')}: sayfadaki bütün siparişlerin kargo fişi ${sure ? 'tasarım dosyası yeniden indirilmeden önce ' : ''}yazdırılmış.`,
+      message: `${maybe.map((x) => path.basename(x.p, '.psd')).join(', ')}: ${pkN ? `sayfadaki bütün siparişler ${doneWhy(pkN, nos.length, sure)}.` : `sayfadaki bütün siparişlerin ${doneWhy(0, nos.length, sure)}.`}`,
       detail: nos.map((n) => '#' + n).join(', ') + '\n\nTasarımlar program dışında basılmış ya da dosyalar yeniden indirilmiş olabilir. Emin değilseniz kargo rafına bakın: paketi hazır olan sipariş basılmıştır.' });
     if (c.response === 0) return { canceled: true, files: [] };
     if (c.response === 2) {
       syncShared();
       const printed = { ...(state.data.printed || {}) }, off = { ...(state.data.printedOff || {}) };
-      for (const { p } of maybe) { printed[p] = Date.now(); delete off[p]; log('ok', `${path.basename(p)} basıldı olarak işaretlendi (siparişlerinin kargo fişi yazdırılmış).`); }
+      for (const { p } of maybe) { printed[p] = Date.now(); delete off[p]; log('ok', `${path.basename(p)} basıldı olarak işaretlendi (siparişleri ${pkN ? 'paketlenmiş ya da ' : ''}kargo fişi yazdırılmış).`); }
       state.data.printed = printed; state.data.printedOff = off; state.save(); syncShared(); send('refresh');
       paths = paths.filter((p) => !maybe.some((x) => x.p === p)); marked = maybe.length;
       if (!paths.length) return { files: [], marked };
@@ -1002,6 +1014,8 @@ ipcMain.handle('orders', async () => {
     f.waiting = f.status === 'pending' && waiting.has(f.name);
     f.isNew = f.mtime > seenAt;
     f.hold = f.status === 'pending' ? holdOf(f.info && f.info.order) : null;
+    const fno = f.info && f.info.order;
+    f.done = f.status === 'pending' && fno && !isNote(f.info) && !sorunluOf(fno) ? (isShipped(fno) ? 'Gönderildi' : packedDone(fno) ? 'Paketlendi' : '') : '';
     const sh = idx.get(f.name) || [];
     const qty = (f.info && f.info.qty) || 1;
     const allPlaced = f.status === 'arranged';
@@ -1281,7 +1295,7 @@ async function phoneSnapshot() {
   out.siparisler = orders.slice().sort((a, b) => b.no - a.no).filter((o, i) => i < 20 || (Date.parse(o.createdAt) || 0) > since).slice(0, 80).map((o) => {
     const l = local.get(o.no);
     const kapida = (o.gateways || []).concat(o.shipping || '').some((x) => /cash on delivery|\bcod\b|kap[ıi]da/i.test(x));
-    const baski = holdReason(o) ? 'tutuldu' : !l ? 'dosyayok' : l.all ? 'basildi' : l.arranged ? 'dizildi' : 'bekliyor';
+    const baski = holdReason(o) ? 'tutuldu' : !l ? 'dosyayok' : l.all || packedDone(o.no) ? 'basildi' : l.arranged ? 'dizildi' : 'bekliyor';
     const dosyalar = l ? l.files.slice(0, 8).map((f) => ({ olcu: f.olcu, renk: f.renk, adet: f.adet, path: f.path })) : [];
     return { yenilendi: !!(state.data.refreshed || {})[o.no], not: o.note || '', il: o.il || '', ilce: o.ilce || '', yontem: (o.gateways || []).join(', '), urunler: (o.items || []).slice(0, 10).map((x) => ({ ad: [x.title, x.variant].filter(Boolean).join(' / '), adet: x.qty })), dosyalar, no: o.no, ad: o.name, sehir: o.city, tarih: Date.parse(o.createdAt) || null, tutar: o.total, odeme: o.financial === 'PAID' ? 'Ödendi' : (o.gateways || []).join(', ') || o.financial, odendi: o.financial === 'PAID', kapida, urun: (o.items || []).reduce((a, x) => a + (Number(x.qty) || 1), 0), baski, paket: (state.data.packed || {})[o.no] || null, iptal: !!o.cancelled };
   });

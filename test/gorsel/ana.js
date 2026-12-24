@@ -136,6 +136,12 @@ if (process.env.H_SCEN === 'hazir') {
   const back = (size, name) => fs.copyFileSync(path.join(dp, size, '_Dizildi', name), path.join(dp, size, name));
   back('30x42', '3306-30x42-Siyah.png'); back('30x42', '3290-30x42-Siyah.png'); back('50x70', '3291-50x70-Naturel.png');   // fisi programdan yazdirilmis (zamani belli)
   back('30x42', '3312-30x42-Siyah-2Adet.png'); byNo.get(3312).tags.push('dhl-etiket');                                        // yalnizca DHL etiketi var (zamani belirsiz)
+  // Paketlendi isareti: #3306 ve #3291'in yalnizca fisi yazdirilmis (sorulur); #3290 ve #3321 paketlenmis (sorulmadan dizilmez).
+  // #3321 icin eskiden "dizilsin" denmis olsa da sonradan paketlendigi icin paketleme gecerlidir.
+  { const sp = path.join(ROOT, 'ud', 'state.json'), st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    delete st.packed['3306']; delete st.packed['3291'];
+    st.packed['3321'] = Date.now() - 20 * 60000; st.packedBy['3321'] = 'Paket-1'; st.forceLay = { 3321: Date.now() - 5 * 3600e3 };
+    fs.writeFileSync(sp, JSON.stringify(st)); }
   // Havalesi beklenen siparisin kargosu alinmamis (teklif bekliyor); iptal edilen siparisin kargosu alinmis
   Object.assign(SHIP.get(3310), { statusCode: 'GOT_OFFERS', providerCode: '', providerServiceCode: '', totalAmount: null, offers: { cheapest: HJ(3310), list: [HJ(3310)] }, responsiveLabelURL: null, labelURL: null, trackingNumber: '' });
   SHIP.set(3304, { ...SHIP.get(3301), id: 'S3304', createdAt: byNo.get(3304).createdAt, order: { orderCode: '#3304', orderNumber: gid(3304).replace(/\D/g, ''), sourceIdentifier: 'tuhalf' }, trackingNumber: 'HJ88003304' });
@@ -209,10 +215,10 @@ app.whenReady().then(async () => {
   if (process.env.H_SCEN === 'hazir') {
     try {
       const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
-      const plan = () => js(`window.api.plan(true).then((p) => JSON.stringify({ labeled: p.labeled, sira: [...new Set(p.sheets.flatMap((s) => s.items).map((i) => Number(i.order)))].sort() }))`);
+      const plan = () => js(`window.api.plan(true).then((p) => JSON.stringify({ labeled: p.labeled, sira: [...new Set(p.sheets.flatMap((s) => s.items).map((i) => Number(i.order)))].sort(), paketlenmis: p.packed }))`);
       const ask = () => js(`document.querySelector('#askBg').classList.contains('hidden') ? null : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent), odak: document.activeElement && document.activeElement.textContent })`);
       await js(`setView('plan')`); await sleep(1500);
-      console.log('1 dizilecekler      ', await plan()); await shot('h1-fisi-yazdirilmis');
+      console.log('1 dizilecekler      ', await plan(), '|', await js(`document.querySelector('#planSummary').textContent`)); await shot('h1-fisi-yazdirilmis');
       console.log('  listeden sec      ', await click('#btnHandPick')); await sleep(400); await click('[data-hand="3321"]');
       await js(`document.querySelector('#handForm').scrollIntoView({ block: 'center' })`); await shot('h2-listeden-sec');
       await click('[data-hand="3321"]'); await js(`document.querySelector('.main').scrollTop = 0`);
@@ -252,8 +258,22 @@ app.whenReady().then(async () => {
       console.log('  kargo tumu        ', await js(`JSON.stringify([...document.querySelectorAll('#kargoRows tr')].map((r) => (r.querySelector('.no span') || {}).textContent))`), '|', await js(`document.querySelector('#kargoInfo').textContent`));
       await js(`setView('home')`); await sleep(600); await js(`setView('kargo')`); await sleep(900);
       console.log('  yeniden acilinca  ', await js('KSTATE'));
-      // yeniden indir (sadece hazirlanmamis): gonderilmis ve fisi yazdirilmis siparisler inmez
-      console.log('7 yeniden indir     ', await js(`window.api.redownload(3290, true).then((r) => JSON.stringify({ indi: r.files, vardi: r.skipped || 0, gonderilmis: r.shipped || 0, hazirlanmis: r.prepared || 0, hata: r.error || null }))`));
+      // yeniden indir (sadece hazirlanmamis): gonderilmis, paketlenmis ve fisi yazdirilmis siparisler inmez
+      const day7 = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d));
+      fs.rmSync(path.join(ROOT, 'BASKI', day7, '50x70', '3321-50x70-Naturel.png'), { force: true });   // paketlenmis siparisin dosyasi yok: yeniden inmemeli
+      console.log('7 yeniden indir     ', await js(`window.api.redownload(3290, true).then((r) => JSON.stringify({ indi: r.files, vardi: r.skipped || 0, gonderilmis: r.shipped || 0, paketlenmis: r.packedSkip || 0, fisli: r.prepared || 0, hata: r.error || null }))`), '| 3321 dosyasi:', fs.existsSync(path.join(ROOT, 'BASKI', day7, '50x70', '3321-50x70-Naturel.png')) ? 'INDI' : 'inmedi');
+      console.log('  etkinlik          ', await js(`(document.querySelector('#toast') || {}).textContent`));
+      // "Geri al": paketlendi isareti kalkinca tasarim kendiliginden siraya doner
+      console.log('8 geri al once      ', await plan());
+      await js(`window.api.packUndo(3290)`); await sleep(1200);
+      console.log('  geri al sonra     ', await plan());
+      // Paketleme listesi: siparis numarasina gore sirali, basliga tiklaninca degisir
+      await js(`setView('pack')`); await sleep(1500); await click('#pkTab [data-t="shelf"]'); await sleep(900);
+      const rows = () => js(`JSON.stringify({ sira: [...document.querySelectorAll('#pkRows tr .no span:not(.qty-badge)')].map((x) => x.textContent), baslik: [...document.querySelectorAll('#pkHead .th-sort')].map((b) => b.textContent.trim() + (b.classList.contains('on') ? '*' : '')) })`);
+      console.log('9 rafta bekleyen    ', await rows()); await shot('h11-paketleme-sirali');
+      await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
+      await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
+      await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
