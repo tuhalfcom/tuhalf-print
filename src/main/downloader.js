@@ -156,7 +156,9 @@ async function runDownload(cfg, done, log) {
     const orderNo = parseInt(String(o.name).replace(/\D/g, ''), 10);
     if (o.cancelledAt) continue;
     if (redo) { if (orderNo < redo) continue; if (cfg.redownloadOnly && orderNo !== Number(cfg.redownloadOnly)) continue;
-      if (cfg.redownloadUnshipped && o.displayFulfillmentStatus === 'FULFILLED') { result.shipped = (result.shipped || 0) + 1; continue; } }
+      if (cfg.redownloadUnshipped && o.displayFulfillmentStatus === 'FULFILLED') { result.shipped = (result.shipped || 0) + 1; continue; }
+      // Kargo fisi yazdirilmis / paketlenmis siparis: hazirlanmis, yeniden basilmasin diye inmez
+      if (cfg.redownloadSkip && cfg.redownloadSkip.has(orderNo)) { result.prepared = (result.prepared || 0) + 1; continue; } }
     else {
       if (done.has(o.id)) {
         // Indirildikten sonra Shopify'da duzenlendiyse (olcu/renk/urun degisikligi) dosyalari guncelle
@@ -306,6 +308,7 @@ async function syncEdited(cfg, o, orderNo, result, log) {
       fs.mkdirSync(dst, { recursive: true });
       const file = await downloadFile(it.url, dst, bn);
       result.files.push(file); result.folder = outDir;
+      if (!(result.edited = result.edited || []).includes(orderNo)) result.edited.push(orderNo);
     } catch (e) { result.errors.push(`#${orderNo}: ${e.message}`); return; }
   }
   log('warn', `#${orderNo} Shopify'da düzenlenmiş; baskı dosyası güncellendi (${items.map((x) => [x.size, x.color].filter(Boolean).join(' ')).join(', ')}).${moved ? ' Eski dosya dizilecek tasarımlardan çıkarıldı.' : ''}${printedOld ? ' DİKKAT: eski ölçü sayfaya dizilmişti, basılmadıysa sayfayı kontrol edin.' : ''}`);

@@ -7,7 +7,8 @@
 //   npx electron test/gorsel/ana.js                     # Linux'ta: xvfb-run -a npx electron --no-sandbox test/gorsel/ana.js
 //
 // Ortam degiskenleri: H_ROOT (veri klasoru), H_OUT (resim klasoru), H_ONLY=02,10 (yalnizca bu resimler),
-// H_SCEN=fail H_PRINTFAIL=1 (yazici hatasi, yazici secilmemis, Shopify'a ulasilamiyor).
+// H_SCEN=fail H_PRINTFAIL=1 (yazici hatasi, yazici secilmemis, Shopify'a ulasilamiyor),
+// H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu").
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -128,6 +129,29 @@ global.fetch = async (url, opts = {}) => {
   return json({}, 404);
 };
 
+// H_SCEN=hazir: fisi yazdirilmis siparislerin tasarimlari yeniden indirilmis gibi siraya geri konur
+if (process.env.H_SCEN === 'hazir') {
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+  const back = (size, name) => fs.copyFileSync(path.join(dp, size, '_Dizildi', name), path.join(dp, size, name));
+  back('30x42', '3306-30x42-Siyah.png'); back('30x42', '3290-30x42-Siyah.png'); back('50x70', '3291-50x70-Naturel.png');   // fisi programdan yazdirilmis (zamani belli)
+  back('30x42', '3312-30x42-Siyah-2Adet.png'); byNo.get(3312).tags.push('dhl-etiket');                                        // yalnizca DHL etiketi var (zamani belirsiz)
+  // Havalesi beklenen siparisin kargosu alinmamis (teklif bekliyor); iptal edilen siparisin kargosu alinmis
+  Object.assign(SHIP.get(3310), { statusCode: 'GOT_OFFERS', providerCode: '', providerServiceCode: '', totalAmount: null, offers: { cheapest: HJ(3310), list: [HJ(3310)] }, responsiveLabelURL: null, labelURL: null, trackingNumber: '' });
+  SHIP.set(3304, { ...SHIP.get(3301), id: 'S3304', createdAt: byNo.get(3304).createdAt, order: { orderCode: '#3304', orderNumber: gid(3304).replace(/\D/g, ''), sourceIdentifier: 'tuhalf' }, trackingNumber: 'HJ88003304' });
+  // Hazir ama "basildi" isaretlenmemis sayfa: siparisinin fisi sayfadan ONCE yazdirilmis
+  const sh = path.join(dp, '_Sayfalar', 'Sayfa-09-2600S');
+  fs.writeFileSync(sh + '.psd', '8BPS');
+  fs.writeFileSync(sh + '.json', JSON.stringify({ title: 'Sayfa-09-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3296-50x70-Siyah', fileName: '3296-50x70-Siyah.png', order: 3296, size: '50x70', color: 'Siyah', xMm: 3, yMm: 3, wMm: 500, hMm: 700 }] }));
+  // Karisik sayfa: biri daha once hazirlanmis (#3295), digeri yeni (#3320)
+  fs.renameSync(path.join(dp, '30x42', '3320-30x42-Siyah.png'), path.join(dp, '30x42', '_Dizildi', '3320-30x42-Siyah.png'));
+  const sh2 = path.join(dp, '_Sayfalar', 'Sayfa-10-2600S');
+  fs.writeFileSync(sh2 + '.psd', '8BPS');
+  fs.writeFileSync(sh2 + '.json', JSON.stringify({ title: 'Sayfa-10-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3295-30x42-Siyah', fileName: '3295-30x42-Siyah.png', order: 3295, size: '30x42', color: 'Siyah', xMm: 3, yMm: 3, wMm: 300, hMm: 420 },
+      { name: '3320-30x42-Siyah', fileName: '3320-30x42-Siyah.png', order: 3320, size: '30x42', color: 'Siyah', xMm: 304, yMm: 3, wMm: 300, hMm: 420 }] }));
+}
+
 // Yazici yok: yazdirma basarili sayilir, etiket yazicisi kurulu gorunur
 const PRINTED = [];
 app.on('web-contents-created', (_e, wc) => {
@@ -175,6 +199,58 @@ app.whenReady().then(async () => {
       await submit(Kod.pieceCode(3305, 0, 1, '50x70', 'Siyah'), 1200); await log('cevrimdisi + sorunlu'); await shot('f4-cevrimdisi-sorunlu');
       await submit(Kod.pieceCode(3313, 0, 1, '50x70', 'Ceviz'), 1200); await log('cevrimdisi'); await shot('f5-cevrimdisi');
       await submit('9999', 1200); await log('cevrimdisi + yok'); await shot('f6-cevrimdisi-yok');
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'hazir') {
+    try {
+      const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
+      const plan = () => js(`window.api.plan(true).then((p) => JSON.stringify({ labeled: p.labeled, sira: [...new Set(p.sheets.flatMap((s) => s.items).map((i) => Number(i.order)))].sort() }))`);
+      const ask = () => js(`document.querySelector('#askBg').classList.contains('hidden') ? null : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent), odak: document.activeElement && document.activeElement.textContent })`);
+      await js(`setView('plan')`); await sleep(1500);
+      console.log('1 dizilecekler      ', await plan()); await shot('h1-fisi-yazdirilmis');
+      console.log('  listeden sec      ', await click('#btnHandPick')); await sleep(400); await click('[data-hand="3321"]');
+      await js(`document.querySelector('#handForm').scrollIntoView({ block: 'center' })`); await shot('h2-listeden-sec');
+      await click('[data-hand="3321"]'); await js(`document.querySelector('.main').scrollTop = 0`);
+      console.log('  secili gelenler   ', await js(`[...document.querySelectorAll('#labList .pick')].map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')).join(' ') + ' | ' + document.querySelector('#btnLabMark').textContent`)); await shot('h3-secim');
+      console.log('  basildi isaretle  ', await click('#btnLabMark')); await sleep(2200);
+      console.log('2 isaretten sonra   ', await plan(), '| toast:', await js(`document.querySelector('#toast').textContent`)); await shot('h4-isaretlendi');
+      await js(`setView('sheets')`); await sleep(1300); await shot('h5-baski-al');
+      // yazdirma: siparisinin fisi sayfadan once yazdirilmis sayfa
+      console.log('3 Sayfa-09 yazdir   ', await js(`(() => { const b = [...document.querySelectorAll('[data-print]')].find((x) => /Sayfa-09/.test(x.dataset.print)); if (!b) return 'dugme yok'; b.click(); return 'ok'; })()`)); await sleep(1500);
+      console.log('  soru              ', await ask()); await shot('h6-sayfa-sorusu');
+      console.log('  basildi isaretle  ', await click('#askBtns [data-ask="2"]')); await sleep(1500);
+      console.log('  toast             ', await js(`document.querySelector('#toast').textContent`), '| basilmamis sayfa:', await js(`SHEETS.filter((s) => !s.printedAt).map((s) => s.name).join(',') || '-'`));
+      // karisik sayfa: yalnizca biri daha once hazirlanmis
+      await js(`SHEET_TAB = 'todo'; loadSheets()`); await sleep(1000); await shot('h6b-karisik-sayfa');
+      console.log('3b Sayfa-10 yazdir  ', await js(`(() => { const b = [...document.querySelectorAll('[data-print]')].find((x) => /Sayfa-10/.test(x.dataset.print)); if (!b) return 'dugme yok'; b.click(); return 'ok'; })()`)); await sleep(1500);
+      console.log('  soru              ', await ask()); await shot('h6c-karisik-soru');
+      console.log('  vazgec            ', await click('#askBtns [data-ask="0"]')); await sleep(600);
+      console.log('  basilmisi cikar   ', await js(`(() => { const b = [...document.querySelectorAll('.od-warn.lab [data-relay]')].find((x) => /Sayfa-10/.test(x.dataset.relay)); if (!b) return 'dugme yok'; b.click(); return 'ok'; })()`)); await sleep(1200);
+      console.log('  onay              ', (JSON.parse(await ask() || '{}')).t, await click('#askBtns [data-ask="1"]')); await sleep(2500);
+      console.log('  toast             ', await js(`document.querySelector('#toast').textContent`), '|', await plan());
+      await js(`SHEET_TAB = 'done'; loadSheets()`); await sleep(1200); await shot('h7-basilanlar');
+      // dizme sorusu: fisi yazdirilmis bir siparis yeniden siraya girer
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      fs.copyFileSync(path.join(dp, '30x42', '_Dizildi', '3306-30x42-Siyah.png'), path.join(dp, '30x42', '3306-30x42-Siyah.png'));
+      await sleep(16000);   // klasor onbellegi (15 sn)
+      await js(`setView('plan')`); await sleep(1500); await shot('h7b-yeniden-sirada');
+      console.log('4 yeniden sirada    ', await plan());
+      console.log('  sayfalari hazirla ', await click('#btnBuild')); await sleep(1800);
+      console.log('  soru              ', await ask()); await shot('h8-dizme-sorusu');
+      console.log('  basildi, dizme    ', await click('#askBtns [data-ask="2"]')); await sleep(3500);
+      console.log('5 sonra             ', await plan(), '| toast:', await js(`document.querySelector('#toast').textContent`), '| soru acik:', !!(await ask()));
+      if (await ask()) { console.log('  kalan soru        ', await ask()); await click('#askBtns [data-ask="0"]'); await sleep(500); }
+      // Kargo fisleri
+      await js(`setView('kargo')`); await sleep(2500); await shot('h9-kargo-gonderilmedi');
+      console.log('6 kargo gonderilmedi', await js(`JSON.stringify({ durum: KSTATE, dugme: [...document.querySelectorAll('#kargoState button')].map((b) => b.textContent + (b.classList.contains('active') ? '*' : '')), sira: [...document.querySelectorAll('#kargoRows tr')].map((r) => r.classList.contains('k-div') ? '|' : (r.querySelector('.no span') || {}).textContent) })`));
+      await click('#kargoState [data-ks="all"]'); await sleep(600); await shot('h10-kargo-tumu');
+      console.log('  kargo tumu        ', await js(`JSON.stringify([...document.querySelectorAll('#kargoRows tr')].map((r) => (r.querySelector('.no span') || {}).textContent))`), '|', await js(`document.querySelector('#kargoInfo').textContent`));
+      await js(`setView('home')`); await sleep(600); await js(`setView('kargo')`); await sleep(900);
+      console.log('  yeniden acilinca  ', await js('KSTATE'));
+      // yeniden indir (sadece hazirlanmamis): gonderilmis ve fisi yazdirilmis siparisler inmez
+      console.log('7 yeniden indir     ', await js(`window.api.redownload(3290, true).then((r) => JSON.stringify({ indi: r.files, vardi: r.skipped || 0, gonderilmis: r.shipped || 0, hazirlanmis: r.prepared || 0, hata: r.error || null }))`));
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

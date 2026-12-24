@@ -42,7 +42,7 @@ function mapShipment(s) {
   const cheapest = s.offers && s.offers.cheapest;
   const hj = preferredOffer(s);
   return {
-    id: s.id, owner: s.owner || s.organizationID || null, no, gid: o.orderNumber || null, store: o.sourceIdentifier || '', createdAt: s.createdAt,
+    id: s.id, owner: s.owner || s.organizationID || null, no, gid: o.orderNumber || null, store: o.sourceIdentifier || '', createdAt: s.createdAt, updatedAt: s.updatedAt || null,
     name: a.name || '', city: a.cityName || a.city || '', district: a.districtName || a.district || '', address: [a.address1, a.address2].filter(Boolean).join(' '),
     phone: a.phone || '', status: s.statusCode || '', statusText: STATUS_TR[s.statusCode] || s.statusCode || '',
     provider: s.providerCode || (cheapest && cheapest.providerCode) || '', service: s.providerServiceCode || (cheapest && cheapest.providerServiceCode) || '',

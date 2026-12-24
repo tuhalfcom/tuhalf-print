@@ -100,7 +100,7 @@ function pendingItems(root, lockList, arranged) {
         items.push({
           id: `${img.name}#${c}`,
           name: img.name.replace(/\.[^.]+$/, '') + (i.qty > 1 ? ` (${c}/${i.qty})` : ''),
-          file: img.path, fileName: img.name, folder: f.path,
+          file: img.path, fileName: img.name, folder: f.path, mtime: img.mtime,
           order: i.order, urun: i.urun, copy: c, size: i.size, color: i.color,
           w: i.wCm * 10, h: i.hCm * 10,
           lockPortrait: lock.has(i.size.toLowerCase()),

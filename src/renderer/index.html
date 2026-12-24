@@ -61,12 +61,19 @@
         </header>
       <div class="pmode hidden" id="pMode"><b>Yazıcı</b><div class="seg" id="pModeSeg"></div><span class="muted small" id="pModeNote"></span></div>
       <div class="infobar" id="planSummary">—</div>
+        <div class="waiting lab hidden" id="labBox">
+          <div class="waiting-head"><b id="labTitle"></b><span class="muted small">Daha önce basılmış olabilirler: mesaide, Photoshop’tan ya da dosyalar yeniden indirilmeden önce. Basılmış olanları seçip işaretleyin; işaretlenenler dizilmez. Numaraya tıklayarak seçimi değiştirebilirsiniz.</span></div>
+          <div class="waiting-list" id="labList"></div>
+          <div class="lab-act"><button type="button" class="btn primary small" id="btnLabMark"></button><button type="button" class="btn ghost small" id="btnLabKeep">Hiçbiri basılmadı, hepsi dizilsin</button></div>
+        </div>
         <div class="kod-tip hidden" id="kodTip"></div>
         <div class="artboards" id="plan"></div>
         <form class="sor-add hand-add" id="handForm" autocomplete="off">
           <b>Elle bastığınız sipariş var mı?</b>
           <input id="handNos" placeholder="Sipariş numaraları (ör. 3231, 3238)" />
           <button class="btn" type="submit">Basıldı işaretle</button>
+          <button class="btn ghost small" type="button" id="btnHandPick">Listeden seç</button>
+          <div class="hand-pick hidden" id="handPick"></div>
         </form>
         <div class="waiting held sor hidden" id="sorBox">
           <div class="waiting-head"><b id="sorTitle">Sorunlu siparişler</b><span class="muted small">Müşteri değişiklik istediği için baskıdan çıkarıldı. Sorun çözülünce “Sorunlu siparişler” ekranından geri alın.</span></div>
@@ -152,14 +159,14 @@
     <section class="view hidden" id="view-kargo">
       <header class="page-head">
           <div class="page-icon blue"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg></div>
-          <div class="page-titles"><h1>Kargo fişleri</h1><p>Tüm siparişler tek listede, sipariş numarasına göre. Kapıda ödeme fişleri DHL, standart kargo fişleri Geliver üzerinden yazdırılır.</p></div>
+          <div class="page-titles"><h1>Kargo fişleri</h1><p>Gönderilmeyi bekleyen siparişler, en eskisi en üstte: önce o çıkmalı. Kapıda ödeme fişleri DHL, standart kargo fişleri Geliver üzerinden yazdırılır.</p></div>
           <div class="today-pill" data-today title="Bugün gelen siparişler (iptaller hariç)"><span class="tp-num">–</span><span class="tp-txt"><b>Bugünkü sipariş</b><small>yükleniyor…</small></span></div>
           <div class="page-actions"><button class="btn ghost" id="btnKargoTest" title="Kargo firmasına hiçbir şey göndermeden yazıcıya 100×100 deneme fişi yazdırır"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5"/></svg>Deneme fişi</button><button class="btn" id="btnKargoRefresh"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Yenile</button><button class="btn primary" id="btnKargoPrint" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Seçilenleri yazdır</span></button></div>
         </header>
       <div class="setup hidden" id="kargoSetup"></div>
         <div class="k-summary" id="kargoSum"></div>
         <div class="kargo-sub">
-          <select id="kargoDays" class="days" title="Hangi tarihteki siparişler gösterilsin"><option value="today">Bugün</option><option value="yesterday">Dün</option><option value="3">Son 3 gün</option><option value="7">Son 7 gün</option><option value="14">Son 14 gün</option><option value="30">Son 30 gün</option><option value="60">Son 60 gün</option><option value="90">Son 90 gün</option></select>
+          <div class="seg" id="kargoState"><button type="button" data-ks="open" class="active" title="Kargo firmasına henüz verilmemiş siparişler; en eski sipariş en üstte">Gönderilmedi</button><button type="button" data-ks="all" title="Gönderilenler dahil bütün siparişler; en yeni sipariş en üstte">Tümü</button></div>
           <span class="grow"></span>
           <button class="btn small buy hidden" id="btnBulkBuy" title="Ödemesi alınmış tüm teklifleri tek onayla HepsiJet ile alır"></button>
           <span class="muted small" id="kargoInfo"></span>
@@ -376,7 +383,7 @@
         <label>Kapıda ödeme etiket sunucusu<input name="kargo.codUrl" placeholder="https://tuhalf-etiket.….workers.dev" /></label>
         <label>Sunucu anahtarı<input name="kargo.codKey" type="password" autocomplete="off" /></label>
       </div>
-      <label>Kaç günlük gönderi gösterilsin<input name="kargo.days" type="number" min="1" max="60" /></label>
+      <label>Kaç günlük gönderi gösterilsin<input name="kargo.days" type="number" min="14" max="60" /></label>
       <div class="reset-box">
         <b>Ayar dosyası</b>
         <p class="muted small">Ofisteki diğer bilgisayarları tek seferde kurmak için: bir bilgisayarda “Dışa aktar” deyip dosyayı diğerlerinde “İçe aktar” ile açın. Dosyada Shopify ve kargo anahtarları vardır; paylaşmayın, iş bitince silin.</p>
@@ -413,7 +420,7 @@
           <label>Bu siparişten itibaren<input id="redoFrom" type="number" min="1" placeholder="ör. 2266" /></label>
           <button type="button" class="btn" id="btnRedownload">Yeniden indir</button>
         </div>
-        <label class="check"><input type="checkbox" id="redoUnshipped" checked /> Sadece gönderilmemiş siparişler</label>
+        <label class="check"><input type="checkbox" id="redoUnshipped" checked /> Sadece hazırlanmamış siparişler <span class="muted small">— gönderilmiş ya da kargo fişi yazdırılmış olanlar inmez</span></label>
       </div>
       <div class="reset-box danger">
         <b>Dosyaları resetle</b>

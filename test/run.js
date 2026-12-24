@@ -664,6 +664,56 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(F.listSheets(rt).length, 0); assert.ok(fs.existsSync(path.join(day, '50x70', '3300-50x70-Siyah.png')));
     fs.rmSync(rt, { recursive: true, force: true });
   });
+  console.log('Hazirlanmis siparisler (kargo fisi yazdirilmis)');
+  const Hz = require('../src/main/hazir');
+  await t('kanit: programdan yazdirilan fis, DHL etiketi, Geliver "etiket basildi", yolda', () => {
+    const T = 1_800_000_000_000, upd = new Date(T - 5000).toISOString();
+    const out = { cod: [{ no: 10, etiketli: true }, { no: 11, printedAt: T - 100 }, { no: 12 }, { no: 13, gonderim: 'FULFILLED' }],
+      geliver: [{ no: 20, printedAt: T - 50, status: 'TRACKING_CODE_CREATED' }, { no: 21, status: 'LABEL_PRINTED', updatedAt: upd }, { no: 22, status: 'SHIPPED' },
+        { no: 23, status: 'TRACKING_CODE_CREATED' }, { no: 24, status: 'GOT_OFFERS' }, { no: null, status: 'LABEL_PRINTED' }] };
+    const m = Hz.collect({}, out, true, true, T);
+    assert.deepStrictEqual(Object.keys(m).map(Number), [10, 11, 13, 20, 21, 22]);
+    assert.deepStrictEqual(m[10], { at: 0, seen: T, t: 'cod' }); assert.strictEqual(m[11].at, T - 100);
+    assert.strictEqual(m[20].at, T - 50); assert.strictEqual(m[21].at, T - 5000); assert.strictEqual(m[22].at, 0);
+  });
+  await t('kanit: okunamayan kaynagin son bilinen hali kalir, ilk gorulme zamani korunur', () => {
+    const prev = { 10: { at: 0, seen: 500, t: 'cod' }, 20: { at: 700, seen: 700, t: 'gel' } };
+    const m = Hz.collect(prev, { cod: [], geliver: [{ no: 20, printedAt: 700 }] }, false, true, 9000);
+    assert.deepStrictEqual(m, { 10: { at: 0, seen: 500, t: 'cod' }, 20: { at: 700, seen: 700, t: 'gel' } });
+    assert.deepStrictEqual(Hz.collect(prev, { cod: [{ no: 10, etiketli: true }], geliver: [] }, true, true, 9000), { 10: { at: 0, seen: 500, t: 'cod' } });   // fisi geri alinan duser
+    // ayni siparisin iki gonderisi: en son yazdirilan zaman
+    assert.strictEqual(Hz.collect({}, { geliver: [{ no: 5, printedAt: 100 }, { no: 5, printedAt: 900 }, { no: 5, status: 'SHIPPED' }] }, true, true, 1000)[5].at, 900);
+  });
+  await t('fisi yazdirilmis mi: "dizilsin" denen ve fisten sonra duzeltilen tasarim sayilmaz', () => {
+    const d = { labeled: { 1: { at: 1000, seen: 1000, t: 'gel' }, 2: { at: 0, seen: 2000, t: 'cod' }, 3: { at: 1000, seen: 1000, t: 'gel' }, 4: { at: 1000, seen: 1000, t: 'gel' } },
+      packed: { 5: 4000 }, forceLay: { 3: 5000 }, refreshed: { 4: 1500, 1: 900 } };
+    assert.deepStrictEqual(Hz.info(d, 1), { at: 1000, known: true });     // tasarim fisten ONCE duzeltilmis: sayilir
+    assert.deepStrictEqual(Hz.info(d, 2), { at: 2000, known: false });    // DHL etiketi var, zamani bilinmiyor
+    assert.strictEqual(Hz.info(d, 3), null); assert.strictEqual(Hz.info(d, 4), null); assert.strictEqual(Hz.info(d, 9), null);
+    assert.deepStrictEqual(Hz.info(d, '5'), { at: 4000, known: true });   // paketlenmis
+    assert.strictEqual(Hz.info({}, 1), null); assert.strictEqual(Hz.info(null, 1), null);
+  });
+  await t('karar: yeniden indirilmis kesin; fisi az once yazdirilan (once fis, sonra baski) sorulmaz', () => {
+    const H = 3600e3, now = 100 * H;
+    assert.deepStrictEqual(Hz.judge({ at: now - 8 * H, known: true }, now - H, now), { at: now - 8 * H, sure: true });    // dosya fisten sonra inmis
+    assert.deepStrictEqual(Hz.judge({ at: now - 10 * 60000, known: true }, now - 60000, now), { at: now - 10 * 60000, sure: true });
+    assert.strictEqual(Hz.judge({ at: now - H, known: true }, now - 5 * H, now), null);                                   // olagan akis, ayni vardiya
+    assert.deepStrictEqual(Hz.judge({ at: now - 7 * H, known: true }, now - 9 * H, now), { at: now - 7 * H, sure: false }); // dun aksam fis, tasarim hala sirada
+    assert.deepStrictEqual(Hz.judge({ at: now - 60000, known: false }, now - 9 * H, now), { at: now - 60000, sure: false }); // zamani bilinmeyen (baska bilgisayar)
+    assert.strictEqual(Hz.judge(null, now, now), null);
+  });
+  await t('yeniden indirme: kargo fisi yazdirilmis siparis inmez', async () => {
+    const r = await runDownload({ ...conf, downloadDir: path.join(root, 'dl-hazir'), redownloadFrom: 2266, redownloadUnshipped: true, redownloadSkip: new Set([2267]) }, new Set(), () => {});
+    assert.strictEqual(r.prepared, 1);
+    assert.ok(r.files.some((f) => f.startsWith('2266-')), '2266 inmedi'); assert.ok(!r.files.some((f) => f.startsWith('2267-')), '2267 indi');
+  });
+  await t('siradaki tasarimin indirilme zamani tasinir (fisle karsilastirmak icin)', () => {
+    const rt = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-mt-')), dir = path.join(rt, '24-12-26-SIPARISLER', '30x42');
+    fs.mkdirSync(dir, { recursive: true }); const f = path.join(dir, '3300-30x42-Siyah.png'); fs.writeFileSync(f, 'x'); fs.utimesSync(f, 1700000000, 1700000000);
+    const it = F.pendingItems(rt, [], {}).items[0];
+    assert.strictEqual(it.order, 3300); assert.strictEqual(it.mtime, 1700000000000);
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

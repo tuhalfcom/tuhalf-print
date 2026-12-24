@@ -22,6 +22,7 @@ const Shared = require('./shared');
 const Kod = require('./kod');
 const Paket = require('./paket');
 const Yazdir = require('./yazdir');
+const Hazir = require('./hazir');
 const { labelPdf } = require('./etiket');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -57,7 +58,7 @@ function defaults() {
     autoPrint: { enabled: false, time: '06:30', printer: 'b', max: 5, deviceA: '', deviceB: '' },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
-    photoshopPath: '', schema: 4,
+    photoshopPath: '', schema: 5,
     station: '', roles: { download: true }, sound: true,
   };
 }
@@ -310,10 +311,17 @@ async function checkNow(opts = {}) {
       return { files: [], pending: [], skippedRole: true };
     }
     log('info', redo ? `#${redo} ve sonraki siparişler yeniden indiriliyor…` : 'Yeni siparişler kontrol ediliyor…');
-    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
+    // "Sadece hazirlanmamis siparisler": kargo fisi yazdirilmis / paketlenmis olanlar da inmez (yeniden basilmasin)
+    let skipNos = null;
+    if (redo && opts.unshipped && !opts.only) {
+      try { await loadKargo(true); } catch (e) { log('warn', 'Kargo bilgisi okunamadı; kargo fişi yazdırılmış siparişler ayrılamadı: ' + e.message); }
+      skipNos = new Set([...Object.keys(state.data.labeled || {}), ...Object.keys(state.data.packed || {})].map(Number).filter((n) => labelInfo(n)));
+    }
+    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, redownloadSkip: skipNos, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
       : { ...config.data, ignoreBefore: state.data.resetAt || 0 };
     const r = await runDownload(cfg, done, log);
     retryIn = r.retryInMs || 0;   // yeni siparisin dosyasi hazir olunca beklemeden tekrar bak
+    if (r.edited && r.edited.length) keepLaid(r.edited);   // Shopify'da degisen siparisin yeni dosyasi: fisi yazdirilmis olsa da basilacak
     updatePay(r.payments);
     try { await refreshHeld(new Set((r.payments || []).map((p) => p.no))); } catch (e) { log('warn', 'Ödeme durumu kontrol edilemedi: ' + e.message); }
     state.set({ downloaded: Array.from(done).slice(-8000) });
@@ -326,7 +334,7 @@ async function checkNow(opts = {}) {
     if (r.force.length) { const u = await freshen(r.force, true); r.updated = u; r.same = r.force.length - u.length; }
     syncShared();
     if (redo) {
-      log('ok', `Yeniden indirme bitti: ${r.files.length + ((r.updated || []).length)} dosya indi` + (r.same ? `, ${r.same} dosya zaten güncel` : '') + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
+      log('ok', `Yeniden indirme bitti: ${r.files.length + ((r.updated || []).length)} dosya indi` + (r.same ? `, ${r.same} dosya zaten güncel` : '') + (r.skipped ? `, ${r.skipped} dosya zaten vardı` : '') + (r.shipped ? `, gönderilmiş ${r.shipped} sipariş atlandı` : '') + (r.prepared ? `, kargo fişi yazdırılmış ${r.prepared} sipariş atlandı` : '') + (r.files.length ? ` → ${r.folderName}` : '') + '.');
       if (r.files.length) send('refresh');
     } else
     log(r.files.length ? 'ok' : 'info', r.files.length ? `${r.files.length} dosya indi → ${r.folderName}` : 'Yeni baskı dosyası yok.');
@@ -445,12 +453,41 @@ const toSheet = (p, s) => ({
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
 // Shopify'da "gonderildi" = basildi, paketlendi, gonderildi: siparisin isi bitmistir, tekrar dizilmez
 const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped;
+// ---------- Kargo fisi yazdirilmis siparisler (hazir.js) ----------
+// Fisi yazdirilmis ama tasarimi hala dizilecekler arasinda duran siparis buyuk olasilikla daha once basilmistir
+// (mesaide Photoshop'tan, ya da dosyalar yeniden indirilmeden once). Kendiliginden cikarilmaz: personele sorulur.
+const labelInfo = (no) => Hazir.info(state.data, no);
+// Kargo listesindeki fis kanitlarini durum dosyasina isler
+function syncLabeled(out, codOk = true, gelOk = true) {
+  const next = Hazir.collect(state.data.labeled, out, codOk, gelOk);
+  if (JSON.stringify(next) === JSON.stringify(state.data.labeled || {})) return false;
+  state.data.labeled = next; state.save();
+  return true;
+}
+// "Bu basilmadi, dizilsin": fisi yazdirilmis olsa da bir daha sorulmaz
+function keepLaid(nos) {
+  const f = { ...(state.data.forceLay || {}) }, now = Date.now();
+  for (const n of nos) if (Number(n)) f[Number(n)] = now;
+  for (const k of Object.keys(f)) if (now - f[k] > 60 * 864e5) delete f[k];
+  state.data.forceLay = f; state.save();
+}
+// Fis bilgisi eskiyse tazeler; baski isini uzun sure bekletmez
+const kargoSoon = (ms = 5000) => (kargoCache && Date.now() - kargoCache.at < 5 * 60000 ? Promise.resolve()
+  : Promise.race([loadKargo(false), new Promise((r) => setTimeout(r, ms))]).catch(() => {}));
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
   const held = [], items = [];
   const shipped = new Set();
   for (const it of all.items) { if (isShipped(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; } const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
+  // Kargo fisi yazdirilmis siparisler: sure = dosya fisten SONRA inmis (yeniden indirilmis), neredeyse kesin basilmis
+  const lab = new Map();
+  for (const it of items) {
+    const j = Hazir.judge(labelInfo(it.order), it.mtime); if (!j) continue;
+    const x = lab.get(it.order) || { order: it.order, at: j.at, sure: true };
+    if (!j.sure) x.sure = false;
+    lab.set(it.order, x);
+  }
   const printers = activePrinters();
   const base = packCfg();
   const memoKey = JSON.stringify([items.map((i) => i.id + ':' + i.w + 'x' + i.h + (i.lockPortrait ? 'L' : '')), base, printers]);
@@ -473,6 +510,7 @@ function plan() {
     sheets, skipped, waiting: [], waitingFiles: [], bad, newestFolder,
     printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
     mode: printerMode(), allPrinters: printerList().map((p) => ({ id: p.id, name: p.name })),
+    labeled: [...lab.values()].sort((a, b) => a.order - b.order),
     shipped: [...shipped].sort((a, b) => b - a), held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
@@ -532,6 +570,26 @@ ipcMain.handle('printer-mode', async (_e, mode) => {
 });
 
 async function buildSheets(force) {
+  if (!status.job && !purging) {
+    // Kargo fisi yazdirilmis siparis hala sirada: daha once basilmis olabilir, dizmeden once sor.
+    // Once kesin olanlar (dosyasi fisten sonra inmis), sonra yalnizca fisi yazdirilmis olanlar sorulur.
+    await kargoSoon();
+    const lab = plan(force).labeled;
+    let marked = 0;
+    for (const sure of [true, false]) {
+      const nos = lab.filter((x) => !!x.sure === sure).map((x) => x.order), one = nos.length === 1;
+      if (!nos.length) continue;
+      const c = await ask({ type: 'warning', title: one ? 'Bu sipariş daha önce basıldı mı?' : 'Bu siparişler daha önce basıldı mı?', noLink: true, defaultId: sure ? 2 : 0, cancelId: 0,
+        buttons: ['Vazgeç', one ? 'Basılmadı, diz' : 'Basılmadı, hepsini diz', one ? 'Basıldı, dizme' : 'Basıldı, bunları dizme'],
+        message: sure ? `${nos.length} siparişin kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış. Büyük olasılıkla daha önce basılıp ${one ? 'paketlendi' : 'paketlendiler'}.`
+          : `${nos.length} siparişin kargo fişi yazdırılmış, ama tasarımı hâlâ dizilecekler arasında.`,
+        detail: nos.map((n) => '#' + n).join(', ') + `\n\n“Basıldı” derseniz ${one ? 'bu tasarım' : 'bu tasarımlar'} dizilmez; “Baskı al › Basılanlar”da “Elle” sayfası olarak görünür.\nEmin değilseniz kargo rafına bakın: paketi hazır olan sipariş basılmıştır.` });
+      if (c.response === 0) { if (marked) send('refresh'); return { canceled: true }; }
+      if (c.response === 2) { const r = handPrint(nos, 'kargo fişi yazdırılmış'); if (r.error) throw new Error(r.error); marked += nos.length; }
+      else { keepLaid(nos); log('info', `Kargo fişi yazdırılmış olsa da dizilecek: ${nos.map((n) => '#' + n).join(', ')}`); }
+    }
+    if (lab.length && !plan(force).sheets.length) { send('refresh'); return { sheets: [], marked }; }
+  }
   if (!status.job) await freshenSoon(plan(force).sheets.flatMap((s) => s.items.map((i) => i.order)));
   if (purging) throw new Error('Baskı dosyaları düzenleniyor, birkaç saniye sonra tekrar deneyin.');
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
@@ -620,6 +678,23 @@ async function buildSheetsInner(force) {
 }
 
 function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd$/i, '.json'), 'utf8')); } catch { return null; } }
+// Sayfada "daha once basilmis olabilir" siparis var mi? Fisi sayfa hazirlandiktan SONRA yazdirilan siparis sayilmaz (olagan akis).
+// all: butun siparisler oyle (sayfanin kendisi basilmis olabilir) | degilse yalnizca kesin olanlar (dosyasi fisten sonra inmis)
+function sheetLabeled(meta, times) {
+  const items = ((meta && meta.items) || []).filter((i) => !i.card && i.order);
+  const nos = [...new Set(items.map((i) => Number(i.order)))];
+  if (!nos.length) return null;
+  const made = Number(meta.created) || 0, hit = [], strong = [];
+  for (const n of nos) {
+    const li = labelInfo(n);
+    if (!li || (li.known && made && li.at >= made)) continue;
+    const ft = Math.max(0, ...items.filter((i) => Number(i.order) === n).map((i) => (times && times.get(i.fileName)) || 0));
+    const j = Hazir.judge(li, ft); if (!j) continue;
+    hit.push(n); if (j.sure) strong.push(n);
+  }
+  if (hit.length === nos.length) return { nos, all: true, sure: strong.length === nos.length };
+  return strong.length ? { nos: strong, all: false, sure: true } : null;
+}
 function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
 async function printSheets(paths) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
@@ -644,6 +719,33 @@ async function printSheets(paths) {
   });
   paths = paths.filter((p) => fs.existsSync(p));   // dogrudan basilan sayfanin PSD'si yoktur
   if (!paths.length) return { files: [] };
+  // Butun siparislerinin kargo fisi yazdirilmis ama "basildi" isaretlenmemis sayfa: daha once basilmis olabilir
+  const labs = paths.map((p) => ({ p, m: (state.data.printed || {})[p] ? null : sheetLabeled(sheetMeta(p), times) })).filter((x) => x.m);
+  const maybe = labs.filter((x) => x.m.all), part = labs.filter((x) => !x.m.all);
+  let marked = 0;
+  if (part.length) {
+    const c = await ask({ type: 'warning', title: 'Sayfada daha önce basılmış sipariş olabilir', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de bas'],
+      message: part.map((x) => `${path.basename(x.p, '.psd')}: ${x.m.nos.map((n) => '#' + n).join(', ')}`).join('\n') + '\nBu siparişlerin kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış.',
+      detail: 'Daha önce basıldılarsa vazgeçip sayfa kartındaki “Basılmışı çıkar, yeniden diz”e basın; kalan tasarımlar yeniden dizilir.' });
+    if (c.response !== 1) return { canceled: true, files: [] };
+    keepLaid(part.flatMap((x) => x.m.nos));
+  }
+  if (maybe.length) {
+    const sure = maybe.every((x) => x.m.sure), nos = [...new Set(maybe.flatMap((x) => x.m.nos))];
+    const c = await ask({ type: 'warning', title: maybe.length === 1 ? 'Bu sayfa daha önce basılmış olabilir' : 'Bu sayfalar daha önce basılmış olabilir', noLink: true, defaultId: sure ? 2 : 0, cancelId: 0,
+      buttons: ['Vazgeç', 'Yine de bas', 'Basıldı işaretle'],
+      message: `${maybe.map((x) => path.basename(x.p, '.psd')).join(', ')}: sayfadaki bütün siparişlerin kargo fişi ${sure ? 'tasarım dosyası yeniden indirilmeden önce ' : ''}yazdırılmış.`,
+      detail: nos.map((n) => '#' + n).join(', ') + '\n\nTasarımlar program dışında basılmış ya da dosyalar yeniden indirilmiş olabilir. Emin değilseniz kargo rafına bakın: paketi hazır olan sipariş basılmıştır.' });
+    if (c.response === 0) return { canceled: true, files: [] };
+    if (c.response === 2) {
+      syncShared();
+      const printed = { ...(state.data.printed || {}) }, off = { ...(state.data.printedOff || {}) };
+      for (const { p } of maybe) { printed[p] = Date.now(); delete off[p]; log('ok', `${path.basename(p)} basıldı olarak işaretlendi (siparişlerinin kargo fişi yazdırılmış).`); }
+      state.data.printed = printed; state.data.printedOff = off; state.save(); syncShared(); send('refresh');
+      paths = paths.filter((p) => !maybe.some((x) => x.p === p)); marked = maybe.length;
+      if (!paths.length) return { files: [], marked };
+    } else keepLaid(nos);
+  }
   // Az dolu sayfa uyarisi + hangi yaziciya basilacagi
   const metas = new Map(paths.map((p) => [p, sheetMeta(p)]));
   const minFill = Number(config.data.print.minFill) || 0;
@@ -681,7 +783,7 @@ async function printSheets(paths) {
     }
     state.data.printed = printed; state.data.printedOff = off; state.save();
     syncShared();
-    return res;
+    return { ...res, marked };
   } finally { status.job = null; pushStatus(); send('refresh'); }
 }
 
@@ -708,7 +810,7 @@ async function autoPlan(printerId, range) {
   updatePay(det.orders);
   if (!(await waitIdle(5 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
   const links = state.data.links || [], known = new Set(links.map((l) => l.order));
-  const el = Yazdir.eligible(det.orders, { ...(range || { from: Date.now() - 5 * 864e5 }), hold: (o) => holdReason(o) || holdOf(o.no) || packedOf(o.no) || (state.data.labelsPrinted || {})['cod:' + o.no] });
+  const el = Yazdir.eligible(det.orders, { ...(range || { from: Date.now() - 5 * 864e5 }), hold: (o) => holdReason(o) || holdOf(o.no) || packedOf(o.no) || labelInfo(o.no) });
   const p = printerList().find((x) => x.id === printerId);
   if (!p || !activePrinters().some((x) => x.id === printerId)) throw new Error('Seçili yazıcı “Tasarımları diz” ekranında kapalı.');
   // Teeinblue'da duzeltilen tasarimlar yenilenir; yenilenemeyen siparis basilmaz
@@ -924,7 +1026,7 @@ ipcMain.handle('sheets', async () => {
     const meta = s.meta ? { ...s.meta, items: (s.meta.items || []).map((i) => ({ ...i })) } : null;
     if (meta) for (const i of meta.items) { if (i.card) i.thumb = cardThumb; else items.push(i); }
     const cancelled = [...new Set(((meta && meta.items) || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => Number(i.order)))];
-    return { ...s, meta, cancelled, stale: (state.data.printed || {})[s.path] ? [] : F.staleOrders(meta, times), printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
+    return { ...s, meta, cancelled, maybe: (state.data.printed || {})[s.path] ? null : sheetLabeled(meta, times), stale: (state.data.printed || {})[s.path] ? [] : F.staleOrders(meta, times), printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
   });
   await thumbAll(items, (i) => thumbs.get(i.fileName));
   return out;
@@ -963,6 +1065,7 @@ ipcMain.handle('order-info', async (_e, no) => {
 ipcMain.handle('redownload-one', (_e, no) => {
   const n = parseInt(no, 10);
   if (!(n > 0)) return { error: 'Geçersiz sipariş no' };
+  keepLaid([n]);   // bilerek yeniden indiriliyor: yeniden basilacak, "daha once basildi mi" diye sorulmaz
   return checkNow({ redownloadFrom: n, only: n });
 });
 // Gun ozeti (Bugun sayfasi)
@@ -1248,7 +1351,9 @@ async function loadKargo(force) {
   const printed = state.data.labelsPrinted || {};
   const pay = state.data.pay || {};
   const out = { cod: [], geliver: [], errors: [], codError: null, geliverError: null, codTest: false, at: Date.now() };
-  const [g, c] = await Promise.allSettled([K.geliverShipments(k.geliverToken, k.days || 14), K.codOrders(k, k.days || 14)]);
+  // En az 14 gun: gonderilmemis eski bir siparis listeden dusmesin
+  const days = Math.min(60, Math.max(14, Number(k.days) || 14));
+  const [g, c] = await Promise.allSettled([K.geliverShipments(k.geliverToken, days), K.codOrders(k, days)]);
   // Bakiye: Geliver panelinin kullandigi organizasyon bakiyesi (organizasyon kimligi gonderilerden ya da ayardan)
   const orgId = (g.status === 'fulfilled' && (g.value.find((x) => x.owner) || {}).owner) || k.geliverOrgId || GELIVER_ORG;
   putBalance(out);
@@ -1310,6 +1415,7 @@ async function loadKargo(force) {
   for (const e of out.errors) delete e.row;
   out.errors.sort((a, b) => (b.no || 0) - (a.no || 0));
   kargoCache = lastKargo = { at: Date.now(), data: out };
+  if (syncLabeled(out, c.status === 'fulfilled', g.status === 'fulfilled')) send('refresh');
   return out;
 }
 
@@ -1341,7 +1447,15 @@ function markLabels(keys) {
   for (const k of Object.keys(printed)) if (now - printed[k] > 90 * 864e5) delete printed[k];
   state.data.labelsPrinted = printed; state.save();
   syncShared();
-  if (kargoCache) for (const r of [...kargoCache.data.cod, ...kargoCache.data.geliver]) { const key = r.id && r.provider !== undefined ? 'geliver:' + r.id : 'cod:' + r.no; if (keys.includes(key)) r.printedAt = now; }
+  setRowsPrinted(keys, now);
+}
+// Eldeki kargo listesinde fislerin "yazdirildi" bilgisini gunceller (liste yeniden okunana kadar ekran ve dizilim dogru kalsin)
+const labelKey = (r) => (r.id && r.provider !== undefined ? 'geliver:' + r.id : 'cod:' + r.no);
+function setRowsPrinted(keys, at) {
+  const seen = (kargoCache || lastKargo || {}).data;
+  if (!seen) return;
+  for (const r of [...seen.cod, ...seen.geliver]) if (keys.includes(labelKey(r))) r.printedAt = at;
+  if (syncLabeled(seen)) send('refresh');
 }
 
 // Shopify'da duzeltilen adresi Geliver gonderisine aktar
@@ -1619,16 +1733,9 @@ ipcMain.handle('labels-print', async (_e, o) => {
     return { ok: true };
   } catch (e) { log('error', `Kargo fişi yazdırılamadı (${printer || 'varsayılan'}): ${e.message}`); return { error: e.message }; }
 });
-// Tarih araligi: today | yesterday | 3 | 7 | 14 | 30 | 60 | 90 (sunucudan cekilecek gun sayisi buna gore)
-const RANGE_DAYS = { today: 1, yesterday: 2 };
-ipcMain.handle('kargo-days', (_e, d) => {
-  const range = String(d || '14');
-  config.set({ kargo: { ...(config.data.kargo || {}), range, days: RANGE_DAYS[range] || Number(range) || 14 } });
-  kargoCache = null; return true;
-});
 ipcMain.handle('label-mark', (_e, keys, on) => {
   if (on) markLabels(keys);
-  else { syncShared(); const p = { ...(state.data.labelsPrinted || {}) }; const off = { ...(state.data.labelsOff || {}) }; for (const k of keys) { delete p[k]; off[k] = Date.now(); } state.data.labelsPrinted = p; state.data.labelsOff = off; state.save(); syncShared(); kargoCache = null; }
+  else { syncShared(); const p = { ...(state.data.labelsPrinted || {}) }; const off = { ...(state.data.labelsOff || {}) }; for (const k of keys) { delete p[k]; off[k] = Date.now(); } state.data.labelsPrinted = p; state.data.labelsOff = off; state.save(); syncShared(); setRowsPrinted(keys, null); kargoCache = null; }
   return true;
 });
 ipcMain.handle('open-url', (_e, u) => { if (/^https:\/\//.test(String(u))) shell.openExternal(u); return true; });
@@ -1988,7 +2095,7 @@ ipcMain.handle('reset-files', async () => {
   const failed = [];
   for (const d of days) { try { fs.rmSync(d.path, { recursive: true, force: true }); } catch (e) { failed.push(d.name); } }
   try { fs.rmSync(path.join(app.getPath('userData'), 'thumbs'), { recursive: true, force: true }); } catch { /* */ }
-  state.data.downloaded = []; state.data.arranged = {}; state.data.printed = {}; state.data.printedOff = {}; state.data.arrangedAt = Date.now();
+  state.data.downloaded = []; state.data.arranged = {}; state.data.printed = {}; state.data.printedOff = {}; state.data.arrangedAt = Date.now(); state.data.forceLay = {};
   try { fs.rmSync(Shared.fileOf(root), { force: true }); } catch { /* */ }
   state.data.resetAt = Date.now(); state.data.ordersSeenAt = Date.now();
   state.save(); detailCache = null;
@@ -2038,8 +2145,8 @@ ipcMain.handle('redownload', (_e, from, unshipped) => {
 ipcMain.handle('build', async (_e, force) => { try { return await buildSheets(force); } catch (e) { log('error', e.message); return { error: e.message }; } });
 ipcMain.handle('print', async (_e, paths) => { try { return await printSheets(paths); } catch (e) { log('error', e.message); return { error: e.message }; } });
 // Program disinda (Bridge / Photoshop) basilan siparisler: dosyalari siradan cikar, "Elle" adli basilmis sayfa olarak kaydedilir
-ipcMain.handle('hand-printed', (_e, text) => {
-  const nos = [...new Set((String(text || '').match(/\d+/g) || []).map(Number))];
+function handPrint(list, why) {
+  const nos = [...new Set((list || []).map(Number).filter((n) => n > 0))];
   if (!nos.length) return { error: 'Sipariş numarası yazın (ör. 3231, 3238).' };
   if (status.job || purging) return { error: 'Başka bir işlem sürüyor, birazdan tekrar deneyin.' };
   const root = downloadDir(), lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
@@ -2051,8 +2158,9 @@ ipcMain.handle('hand-printed', (_e, text) => {
     if (items.length) {
       const outDir = path.join(all.newestFolder, '_Sayfalar'); fs.mkdirSync(outDir, { recursive: true });
       let no = F.nextSheetNo(outDir);
-      for (const p of printerList()) {
-        const its = items.filter((i) => (printerList().find((x) => x.sizes && x.sizes.map(normSize).includes(normSize(i.size))) || printerList()[0]).id === p.id);
+      const list2 = printerList(), prOf = (i) => (list2.find((x) => x.sizes && x.sizes.map(normSize).includes(normSize(i.size))) || list2[0]).id;
+      for (const p of list2) {
+        const its = items.filter((i) => prOf(i) === p.id);
         if (!its.length) continue;
         for (const x of packAll(its, { ...packCfg(), card: null, width: p.width, maxLength: p.maxLength }, { force: true }).sheets) {
           const s = toSheet(p, x); s.fill = sheetFill(s); s.title = `Sayfa-${F.pad(no++)}-Elle`; s.out = path.join(outDir, s.title + '.psd');
@@ -2068,11 +2176,21 @@ ipcMain.handle('hand-printed', (_e, text) => {
       const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => !i.card && Number(i.order) === n));
       if (on.some((s) => printed[s.path])) ok.add(n); else if (on.length) onSheet[n] = on.map((s) => s.name); else missing.push(n);
     }
-    if (ok.size) log('ok', `Elle basıldı olarak işaretlendi: ${[...ok].map((n) => '#' + n).join(', ')}`);
+    if (ok.size) log('ok', `${why ? `Basıldı sayıldı (${why})` : 'Elle basıldı olarak işaretlendi'}: ${[...ok].sort((a, b) => a - b).map((n) => '#' + n).join(', ')}`);
     send('refresh');
     return { ok: [...ok], onSheet, missing };
   } catch (e) { return { error: e.message }; }
   finally { Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
+}
+ipcMain.handle('hand-printed', (_e, text) => handPrint((String(text || '').match(/\d+/g) || []).map(Number)));
+// Kargo fisi yazdirilmis siparisler icin karar: basilanlar "Elle" sayfasi olur, basilmayanlar bir daha sorulmaz
+ipcMain.handle('labeled-resolve', (_e, o) => {
+  const printed = ((o && o.printed) || []).map(Number).filter((n) => n > 0), keep = ((o && o.keep) || []).map(Number).filter((n) => n > 0);
+  let r = { ok: [], onSheet: {}, missing: [] };
+  if (printed.length) { r = handPrint(printed, 'kargo fişi yazdırılmış'); if (r.error) return r; }
+  if (keep.length) { keepLaid(keep); log('info', `Kargo fişi yazdırılmış olsa da dizilecek: ${keep.map((n) => '#' + n).join(', ')}`); }
+  send('refresh');
+  return { ...r, kept: keep };
 });
 ipcMain.handle('mark-printed', (_e, p, on) => {
   syncShared();
@@ -2178,6 +2296,14 @@ app.whenReady().then(() => {
     const im = Number(config.data.intervalMin) || 30;
     config.set({ schema: 4, intervalMin: im >= 30 ? 5 : im });
     if (im >= 30) log('info', 'Sipariş kontrol sıklığı 5 dakikaya indirildi.');
+  }
+  if (savedSchema < 5) {
+    // Kargo fislerindeki gun filtresi kalkti: liste "Gonderilmedi / Tumu". Filtrenin daralttigi gun sayisi toparlanir
+    const k = { ...(config.data.kargo || {}) };
+    const n = k.range !== undefined ? Number(k.range) || 14 : Number(k.days) || 14;
+    delete k.range;
+    k.days = Math.min(60, Math.max(14, n));
+    config.data.kargo = k; config.set({ schema: 5 });
   }
   updater = createUpdater({
     log, send, notify,

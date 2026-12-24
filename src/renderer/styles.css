@@ -805,7 +805,7 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .sheet-card.is-printed { border-color: rgba(62,207,142,.5); }
 .sheet-orders { margin-top: 8px; border-top: 1px solid var(--line); padding-top: 6px; }
 .so-head { font-size: 11px; color: var(--muted); margin-bottom: 4px; }
-.so-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; font-size: 12.5px; min-height: 30px; }
+.so-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; padding: 4px 0; font-size: 12.5px; min-height: 30px; }
 .so-row + .so-row { border-top: 1px dashed var(--line); }
 .so-row.sor .so-no { color: var(--bad); }
 .so-no { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -816,6 +816,24 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .od-warn.sor b { color: #ff8a98; }
 .od-warn.sor small { color: var(--muted); font-size: 11px; }
 .od-warn.small { font-size: 12px; padding: 7px 10px; margin-top: 6px; }
+.od-warn.lab { display: flex; flex-direction: column; gap: 2px; background: rgba(242,169,59,.1); border-color: rgba(242,169,59,.45); color: #e9c98f; }
+.od-warn.lab b { color: #f6c26b; }
+/* Kargo fisi yazdirilmis ama hala sirada duran siparisler */
+.kargo-table tr.k-div td { padding: 14px 12px 6px; font-size: 11.5px; font-weight: 600; color: var(--muted); background: transparent; border-bottom: 1px solid var(--line-2); }
+.kargo-table tr.k-div:hover td { background: transparent; }
+.waiting.lab { margin-top: 0; margin-bottom: 16px; border-color: rgba(242,169,59,.5); background: rgba(242,169,59,.07); }
+.waiting.lab .waiting-head b { color: #f6c26b; }
+.lab-act { display: flex; gap: 8px; margin-top: 12px; }
+.pick { all: unset; box-sizing: border-box; cursor: pointer; font-size: 12px; font-weight: 600; line-height: 18px; padding: 2px 9px; border-radius: 6px; border: 1px solid var(--line-2); color: var(--muted); font-variant-numeric: tabular-nums; user-select: none; }
+.pick:hover { border-color: var(--muted); color: var(--text); }
+.pick:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pick.on { background: rgba(242,169,59,.16); border-color: rgba(242,169,59,.6); color: #f6c26b; }
+.pick.on::before { content: '✓ '; }
+.hand-add { flex-wrap: wrap; }
+.hand-pick { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hand-pick .pick.on { background: rgba(79,107,237,.2); border-color: var(--accent); color: #c9d1ff; }
+.pick.bought::after, .pick-note i { content: ''; display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); margin-left: 6px; vertical-align: 1px; }
+.pick-note i { margin: 0 5px 0 8px; }
 .od-sorform { display: flex; gap: 8px; margin-top: 8px; }
 .od-sorform input { flex: 1; }
 .sor-add { display: flex; gap: 8px; margin: 0 0 14px; }

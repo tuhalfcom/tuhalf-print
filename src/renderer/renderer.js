@@ -174,6 +174,7 @@ async function loadPlan() {
   const sor = (p.held || []).filter((h) => h.sorunlu), pay = (p.held || []).filter((h) => !h.sorunlu);
   $('#planSummary').textContent = (p.count ? `${p.placed} baskı → ${p.sheets.length} sayfa` : 'Dizilecek dosya yok')
     + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '') + (p.shipped.length ? ` · gönderilmiş ${p.shipped.length} sipariş dizilmedi` : '');
+  renderLab(p); renderHandPick();
   $('#sorBox').classList.toggle('hidden', !sor.length);
   $('#sorTitle').textContent = `Sorunlu siparişler (${new Set(sor.map((h) => h.order)).size})`;
   $('#sorList').innerHTML = sor.map((h) => `<span class="tag err" title="${esc(h.reason)}">${esc(h.name)} · ${esc(h.reason.replace(/^Sorunlu:?\s*/, '') || 'sorunlu')}</span>`).join('');
@@ -252,16 +253,67 @@ document.addEventListener('click', async (e) => {
   else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Sayfaları hazırla”ya basın.`);
   refreshAll();
 });
+// Kargo fisi yazdirilmis ama tasarimi hala sirada duran siparisler: secili kalanlar "basildi" isaretlenir
+const LAB_PICK = new Map();   // siparis no -> secili mi (elle degistirilenler); yoksa kesin olanlar secili gelir
+const labOn = (x) => (LAB_PICK.has(x.order) ? LAB_PICK.get(x.order) : !!x.sure);
+function renderLab(p) {
+  const lab = (p && p.labeled) || [];
+  for (const n of [...LAB_PICK.keys()]) if (!lab.some((x) => x.order === n)) LAB_PICK.delete(n);
+  $('#labBox').classList.toggle('hidden', !lab.length);
+  if (!lab.length) return;
+  const on = lab.filter(labOn).length;
+  $('#labTitle').textContent = `Kargo fişi yazdırılmış ${lab.length} sipariş hâlâ dizilecekler arasında`;
+  $('#labList').innerHTML = lab.map((x) => `<button type="button" class="pick${labOn(x) ? ' on' : ''}" data-lab="${x.order}" title="${x.sure ? 'Kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış' : 'Kargo fişi yazdırılmış'}">#${x.order}</button>`).join('');
+  $('#btnLabMark').textContent = on ? `Seçilen ${on} siparişi basıldı işaretle` : 'Basıldı işaretle';
+  $('#btnLabMark').disabled = !on;
+}
+const handMsg = (r) => {
+  const l = (a) => a.map((n) => '#' + n).join(', '), on = Object.entries(r.onSheet || {}), msg = [];
+  if ((r.ok || []).length) msg.push(r.ok.length > 6 ? `${r.ok.length} sipariş basıldı işaretlendi` : `Basıldı işaretlendi: ${l(r.ok)}`);
+  for (const [n, s] of on) msg.push(`#${n} hazır sayfada (${s.join(', ')}): “Baskı al” ekranından işaretleyin`);
+  if ((r.missing || []).length) msg.push(`Dosyası bulunamadı: ${l(r.missing)}`);
+  if ((r.kept || []).length) msg.push(r.kept.length > 6 ? `${r.kept.length} sipariş dizilecek` : `Dizilecek: ${l(r.kept)}`);
+  toast(msg.join(' · ') || 'İşaretlenecek sipariş yok', !!(on.length || (r.missing || []).length));
+};
+async function resolveLab(keepAll) {
+  const lab = (PLAN && PLAN.labeled) || [];
+  const keep = lab.filter((x) => keepAll || !labOn(x)).map((x) => x.order), printed = keepAll ? [] : lab.filter(labOn).map((x) => x.order);
+  for (const b of [$('#btnLabMark'), $('#btnLabKeep')]) b.disabled = true;
+  try {
+    const r = await window.api.labeledResolve({ printed, keep });
+    if (r.error) return toast(r.error, true);
+    LAB_PICK.clear(); handMsg(r);
+  } finally { $('#btnLabKeep').disabled = false; refreshAll(); }
+}
+$('#labList').onclick = (e) => { const b = e.target.closest('[data-lab]'); if (!b) return; const x = ((PLAN && PLAN.labeled) || []).find((y) => y.order === Number(b.dataset.lab)); if (!x) return; LAB_PICK.set(x.order, !labOn(x)); renderLab(PLAN); };
+$('#btnLabMark').onclick = () => resolveLab(false);
+$('#btnLabKeep').onclick = () => resolveLab(true);
+// Elle basilanlar: numara yazilir ya da siradaki siparisler listesinden secilir
+const handSet = () => new Set(($('#handNos').value.match(/\d+/g) || []).map(Number));
+function renderHandPick() {
+  const box = $('#handPick');
+  if (box.classList.contains('hidden')) return;
+  const lab = new Set(((PLAN && PLAN.labeled) || []).map((x) => x.order));
+  const nos = [...new Set(((PLAN && PLAN.sheets) || []).flatMap((s) => s.items).filter((i) => !i.card && i.order).map((i) => Number(i.order)))].filter((n) => !lab.has(n)).sort((a, b) => a - b);
+  const sel = handSet(), bought = (n) => !!(KG && (KG.geliver || []).some((r) => Number(r.no) === n && r.kind === 'ready'));
+  box.innerHTML = nos.length
+    ? nos.map((n) => `<button type="button" class="pick${sel.has(n) ? ' on' : ''}${bought(n) ? ' bought' : ''}" data-hand="${n}"${bought(n) ? ' title="Kargosu alınmış"' : ''}>#${n}</button>`).join('') + (nos.some(bought) ? '<span class="muted small pick-note"><i></i>kargosu alınmış</span>' : '')
+    : '<span class="muted small">Dizilecek başka sipariş yok.</span>';
+}
+$('#btnHandPick').onclick = () => { const h = $('#handPick').classList.toggle('hidden'); $('#btnHandPick').textContent = h ? 'Listeden seç' : 'Listeyi gizle'; renderHandPick(); };
+$('#handPick').onclick = (e) => {
+  const b = e.target.closest('[data-hand]'); if (!b) return;
+  const s = handSet(), n = Number(b.dataset.hand);
+  if (s.has(n)) s.delete(n); else s.add(n);
+  $('#handNos').value = [...s].sort((a, b) => a - b).join(', '); renderHandPick();
+};
+$('#handNos').oninput = renderHandPick;
 $('#handForm').onsubmit = async (e) => {
   e.preventDefault();
   const r = await window.api.handPrinted($('#handNos').value);
   if (r.error) return toast(r.error, true);
-  const l = (a) => a.map((n) => '#' + n).join(', '), on = Object.entries(r.onSheet), msg = [];
-  if (r.ok.length) msg.push(`Basıldı işaretlendi: ${l(r.ok)}`);
-  for (const [n, s] of on) msg.push(`#${n} hazır sayfada (${s.join(', ')}): “Baskı al” ekranından işaretleyin`);
-  if (r.missing.length) msg.push(`Dosyası bulunamadı: ${l(r.missing)}`);
-  toast(msg.join(' · '), !!(on.length || r.missing.length));
-  $('#handNos').value = [...on.map(([n]) => n), ...r.missing].join(', ');
+  handMsg(r);
+  $('#handNos').value = [...Object.keys(r.onSheet || {}), ...(r.missing || [])].join(', ');
   refreshAll();
 };
 let SHEET_TAB = 'todo';
@@ -298,6 +350,8 @@ function sheetCard(s) {
       <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card).length} baskı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
       ${bad.length ? `<div class="od-warn sor small"><b>Sorunlu sipariş var: ${bad.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın; Photoshop'ta o tasarımı çıkarın ya da sorun çözülünce basın.</span></div>` : ''}
       ${!s.printedAt && s.cancelled && s.cancelled.length ? `<div class="od-warn sor small"><b>İptal edilen sipariş var: ${s.cancelled.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">İptali çıkar, yeniden diz</button></div>` : ''}
+      ${!s.printedAt && s.maybe && s.maybe.all ? `<div class="od-warn lab small"><b>Daha önce basılmış olabilir</b><span>Sayfadaki bütün siparişlerin kargo fişi ${s.maybe.sure ? 'tasarım dosyası yeniden indirilmeden önce ' : ''}yazdırılmış. Basıldıysa “Basıldı işaretle”ye basın.</span></div>` : ''}
+      ${!s.printedAt && s.maybe && !s.maybe.all ? `<div class="od-warn lab small"><b>Daha önce basılmış olabilir: ${s.maybe.nos.map((n) => '#' + n).join(', ')}</b><span>Kargo fişi, tasarım dosyası yeniden indirilmeden önce yazdırılmış.</span><button class="btn small" data-relay="${esc(s.path)}">Basılmışı çıkar, yeniden diz</button></div>` : ''}
       ${s.stale && s.stale.length ? `<div class="od-warn sor small"><b>Tasarımı güncellenen sipariş var: ${s.stale.map((n) => '#' + n).join(', ')}</b><span>Bu sayfada eski hali duruyor, basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">Yeni tasarımla yeniden diz</button></div>` : ''}
       ${sheetOrders(m)}
       <div class="sheet-actions">
@@ -479,8 +533,9 @@ async function doPrint(paths) {
   const r = await window.api.print(paths);
   if (r.error) return toast(r.error, true);
   if (r.canceled) return;
-  const ok = r.files.filter((f) => f.ok).length;
-  toast(ok === paths.length ? `${ok} sayfa yazıcıya gönderildi` : `${ok}/${paths.length} sayfa gönderildi, hatalar etkinlikte`, ok !== paths.length);
+  if (r.marked && !r.files.length) return toast(`${r.marked} sayfa basıldı olarak işaretlendi`);
+  const ok = r.files.filter((f) => f.ok).length, total = paths.length - (r.marked || 0);
+  toast(ok === total ? `${ok} sayfa yazıcıya gönderildi` : `${ok}/${total} sayfa gönderildi, hatalar etkinlikte`, ok !== total);
 }
 
 $('#btnCheck').onclick = async () => {
@@ -494,6 +549,8 @@ $('#btnCheck').onclick = async () => {
 $('#btnBuild').onclick = async () => {
   const r = await window.api.build(FORCE);
   if (r.error) toast(r.error, true);
+  else if (r.canceled) { /* vazgecildi */ }
+  else if (!(r.sheets || []).length) { toast(r.marked ? `${r.marked} sipariş basıldı işaretlendi · dizilecek başka tasarım yok` : 'Dizilecek tasarım yok'); refreshAll(); }
   else { toast(`${(r.sheets || []).filter((s) => s.ok).length} sayfa hazır · Photoshop'ta kontrol edip Print'e basın`); setView('sheets'); }
   FORCE = false;
 };
@@ -507,7 +564,7 @@ function setView(v) {
   document.querySelector('.main').scrollTop = 0;
   if (v === 'home') renderHome();
   if (v === 'orders') loadOrdersPage(false, true);
-  if (v === 'kargo') { if (!KGO_HOLD) { KFILTER = 'all'; KSEL.clear(); KPAGE = 1; } KGO_HOLD = false; }
+  if (v === 'kargo') { if (!KGO_HOLD) { KFILTER = 'all'; KSEL.clear(); KPAGE = 1; } KGO_HOLD = false; KSTATE = 'open'; }
   if (v === 'kargo' || v === 'adres') loadKargo(false);
   if (v === 'sorunlu') loadSorunlu(true);
   if (v === 'pack') openPack();
@@ -699,6 +756,8 @@ $('#btnOrdRefresh').onclick = async () => {
 };
 // ---------- Kargo fisleri ----------
 let KG = null, KFILTER = 'all';   // all | cod | geliver — Kargo fişleri her açılışta 'Tüm siparişler' ile başlar
+// open = gonderilmemis siparisler, en eskisi en ustte (once o cikmali) | all = eldeki butun gonderiler, en yenisi ustte
+let KSTATE = 'open';
 // Sayfalama: sayfa basina 10/25/50/100 siparis (secim hatirlanir)
 let KPAGE = 1, KSIZE = 25;
 try { KSIZE = Number(localStorage.getItem('kargoPageSize')) || 25; } catch { /* */ }
@@ -726,29 +785,32 @@ const fmtD = (t) => { if (!t) return '—'; const d = new Date(t); return d.toLo
 const kKey = (r) => `${r.type}:${r.id}`;
 const kSplit = (k) => { const i = k.indexOf(':'); return [k.slice(0, i), k.slice(i + 1)]; };
 function kSelectable(r) { return r.type === 'cod' ? !r.sorun && (r.etiketli || r.gonderim !== 'FULFILLED') : !!r.pdfUrl; }
-// Tarih araligi filtresi (Bugun / Dun / Son N gun)
-function inRange(t) {
-  const r = String(((CFG && CFG.kargo) || {}).range || ((CFG && CFG.kargo && CFG.kargo.days) || 14));
-  const x = Date.parse(t); if (!x) return true;
-  const d0 = new Date(); d0.setHours(0, 0, 0, 0);
-  if (r === 'today') return x >= d0.getTime();
-  if (r === 'yesterday') return x >= d0.getTime() - 864e5 && x < d0.getTime();
-  return x >= Date.now() - (Number(r) || 14) * 864e5;
-}
 const codTodo = (o) => o.gonderim !== 'FULFILLED' && !o.sorun && !o.printedAt;
 const gelTodo = (s) => s.kind === 'ready' && !s.printedAt && !s.shipped && s.status !== 'LABEL_PRINTED';
-function allKRows() {
-  const cod = (KG.cod || []).filter((o) => inRange(o.tarih)).map((o) => ({ ...o, type: 'cod', date: o.tarih, nm: o.ad }));
-  const gel = (KG.geliver || []).filter((r) => inRange(r.createdAt)).map((r) => ({ ...r, type: 'geliver', date: r.createdAt, nm: r.name }));
+// Gonderilmemis: kargo firmasina henuz verilmemis siparis (Shopify'da "Gönderildi" degil)
+const GEL_OPEN = ['CREATED', 'GOT_OFFERS', 'OFFER_ACCEPTED', 'TRACKING_CODE_CREATED', 'LABEL_PRINTED', 'FAILED'];
+const kCancelled = (r) => !!(r.pay && /iptal/i.test(r.pay.hold || ''));
+// Odemesi gelmemis (havale) ya da iade edilmis: su an gonderilemez, listenin sonunda durur
+const kWaiting = (r) => r.type === 'geliver' && r.kind === 'offer' && !!(r.pay && r.pay.hold);
+const kOpen = (r) => (r.type === 'cod' ? r.gonderim !== 'FULFILLED' : GEL_OPEN.includes(r.status) && !r.shipped && !(r.kind === 'offer' && kCancelled(r)));
+const byNoAsc = (a, b) => (Number(a.no) || 0) - (Number(b.no) || 0) || String(a.date).localeCompare(String(b.date));
+function kRowsAll() {
+  const cod = (KG.cod || []).map((o) => ({ ...o, type: 'cod', date: o.tarih, nm: o.ad }));
+  const gel = (KG.geliver || []).map((r) => ({ ...r, type: 'geliver', date: r.createdAt, nm: r.name }));
   let rows = cod.concat(gel);
   if (KFILTER === 'cod') rows = rows.filter((r) => r.type === 'cod');
   else if (KFILTER === 'geliver') rows = rows.filter((r) => r.type === 'geliver');
-  return rows.sort((a, b) => (Number(b.no) || 0) - (Number(a.no) || 0) || String(b.date).localeCompare(String(a.date)));
+  return rows;
+}
+function allKRows() {
+  const rows = kRowsAll();
+  if (KSTATE === 'open') return rows.filter(kOpen).sort((a, b) => (kWaiting(a) - kWaiting(b)) || byNoAsc(a, b));
+  return rows.sort((a, b) => byNoAsc(b, a));
 }
 function setCounts() {
-  const todoCod = (KG.cod || []).filter((o) => inRange(o.tarih) && codTodo(o)).length;
-  const todoGel = (KG.geliver || []).filter((s) => inRange(s.createdAt) && gelTodo(s)).length;
-  const offers = (KG.geliver || []).filter((s) => inRange(s.createdAt) && s.kind === 'offer').length;
+  const todoCod = (KG.cod || []).filter(codTodo).length;
+  const todoGel = (KG.geliver || []).filter(gelTodo).length;
+  const offers = (KG.geliver || []).filter((s) => s.kind === 'offer' && !kCancelled(s)).length;
   const errs = (KG.errors || []).length;
   for (const el of document.querySelectorAll('[data-count="labels"]')) { el.textContent = todoCod + todoGel; el.classList.toggle('hidden', !(todoCod + todoGel)); }
   for (const el of document.querySelectorAll('[data-count="errors"]')) { el.textContent = errs; el.classList.toggle('hidden', !errs); }
@@ -780,9 +842,9 @@ function balanceHtml() {
 }
 // Ust sekmeler: Tum siparisler | Kapida odeme | Geliver (sayi = yazdirilacak fis)
 function renderSummaryStrip(c) {
-  const tab = (f, label, n, sub) => `<button class="ks-tab ${f}${KFILTER === f ? ' on' : ''}" data-kf="${f}"><span>${label}</span>${n ? `<b>${n}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</button>`;
+  const tab = (f, label, n, sub) => `<button class="ks-tab ${f}${KFILTER === f ? ' on' : ''}" data-kf="${f}"><span>${label}</span>${n ? `<b title="Yazdırılacak kargo fişi">${n}</b>` : ''}${sub ? `<small>${sub}</small>` : ''}</button>`;
   $('#kargoSum').innerHTML = `
-    <div class="ks-tabs">${tab('all', 'Tüm siparişler', c.todoCod + c.todoGel)}${tab('cod', 'Kapıda ödeme · DHL', c.todoCod)}${tab('geliver', 'Standart kargo · Geliver', c.todoGel, c.offers ? c.offers + ' teklif bekliyor' : '')}</div>
+    <div class="ks-tabs">${tab('all', 'Tüm kargolar', c.todoCod + c.todoGel)}${tab('cod', 'Kapıda ödeme · DHL', c.todoCod)}${tab('geliver', 'Standart kargo · Geliver', c.todoGel, c.offers ? c.offers + ' teklif bekliyor' : '')}</div>
     ${c.errs ? `<button class="ks-item err" data-view="adres"><small>Adres hatası</small><b>${c.errs}</b><span class="ks-sub">fişi alınamıyor</span></button>` : ''}
     <span class="grow"></span>${balanceHtml()}`;
 }
@@ -805,14 +867,17 @@ function renderKargo() {
   if (KG.geliverError && k.geliverToken) notes.push('Geliver: ' + KG.geliverError);
   if (KG.codTest) notes.push('Etiket sunucusu DENEME modunda: kapıda ödeme fişleri “ÖRNEK” yazılı çıkar, DHL\'e kaydedilmez.');
   $('#kargoNote').classList.toggle('hidden', !notes.length); $('#kargoNote').textContent = notes.join(' · ');
-  const rows = allKRows();
+  const rows = allKRows(), openN = kRowsAll().filter(kOpen).length;
+  for (const b of $('#kargoState').children) { b.classList.toggle('active', b.dataset.ks === KSTATE); if (b.dataset.ks === 'open') b.textContent = openN ? `Gönderilmedi (${openN})` : 'Gönderilmedi'; }
   for (const key of [...KSEL]) if (!rows.some((r) => kKey(r) === key)) KSEL.delete(key);
   const pg = pageRows(rows);
   const all = pg.list.filter(kSelectable);
   $('#kargoHead').innerHTML = `<tr><th class="cb">${all.length ? `<input type="checkbox" id="kAll" title="Bu sayfadakilerin hepsini seç (${all.length})" ${all.every((r) => KSEL.has(kKey(r))) ? 'checked' : ''}>` : ''}</th><th>Sipariş</th><th>Tarih</th><th>Alıcı</th><th>Adres</th><th>Kargo · ödeme</th><th>Durum</th><th class="act-h">Fiş</th></tr>`;
   renderPager(pg);
-  $('#kargoRows').innerHTML = pg.list.map((r) => {
+  $('#kargoRows').innerHTML = pg.list.map((r, ix) => {
     const key = kKey(r), can = kSelectable(r), sr = sorOf(r.no);
+    // Gonderilmeyenlerde odemesi beklenenler sonda, ayri baslik altinda
+    const div = KSTATE === 'open' && kWaiting(r) && (ix === 0 || !kWaiting(pg.list[ix - 1])) ? '<tr class="k-div"><td colspan="8">Ödemesi beklenenler · havale gelince gönderilir</td></tr>' : '';
     let st, act = '', extra = '';
     if (r.type === 'cod') {
       st = r.sorun ? `<span class="chip err">Adres hatası</span><div class="sub">${esc(r.sorun)}</div>`
@@ -830,6 +895,8 @@ function renderKargo() {
         : r.kind === 'offer' ? offerStatus(r)
         : `<span class="chip pending">${esc(r.statusText)}</span>`;
       if (r.shipped && !r.printedAt) st = '<span class="chip pending">Gönderildi</span>';
+      // Kargosu alinmis ama siparis iptal edilmis: gonderilmesin, Geliver'deki gonderi iptal edilsin
+      if (ready && !r.shipped && kCancelled(r)) st = '<span class="chip err">Sipariş iptal</span><div class="sub warn-text">Göndermeyin · Geliver\'deki gönderiyi iptal edin</div>';
       if (can) act = kBtn(key, !(ready && !r.printedAt), sr, 'Geliver fişi · önizleyip yazdırır (ücret yok)');
       else if (r.kind === 'offer' && r.pay && r.pay.paid && !r.pay.hold && r.hepsijet) act = `<button class="btn kfis buyk" data-gbuy="${esc(r.id)}" title="HepsiJet teklifini kabul edip etiketi satın alır (Geliver bakiyesinden düşer)"><span>HepsiJet ile al · ${money(r.hepsijet.total)}</span></button>`;
       if (r.printedAt) extra += `<button class="btn ghost small" data-kunmark="geliver:${esc(r.id)}" title="Yazdırılmadı olarak işaretle">↺</button>`;
@@ -843,18 +910,17 @@ function renderKargo() {
       : `<span class="chip ship">Standart kargo</span><div class="sub">Geliver · ${esc(r.provider || 'teklif bekliyor')}${r.price != null ? ' · ' + money(r.price) : ''}${r.pay && r.pay.paid ? ' · ödendi' : ''}</div>`;
     const place = r.type === 'cod' ? [r.ilce, r.il].filter(Boolean).join(' / ') || r.sehir : [r.district, r.city].filter(Boolean).join(' / ');
     const held = r.type === 'geliver' && r.kind === 'offer' && r.pay && r.pay.hold;
-    return `<tr class="k-${r.type}${KSEL.has(key) ? ' sel' : ''}${held || sr ? ' held' : ''}${qtyOf(r.no) > 1 ? ' is-multi' : ''}${noteOf(r.no) ? ' has-note' : ''}">
+    return `${div}<tr class="k-${r.type}${KSEL.has(key) ? ' sel' : ''}${held || sr ? ' held' : ''}${qtyOf(r.no) > 1 ? ' is-multi' : ''}${noteOf(r.no) ? ' has-note' : ''}">
       <td class="cb">${can ? `<input type="checkbox" data-ksel="${esc(key)}" ${KSEL.has(key) ? 'checked' : ''}>` : ''}</td>
       <td class="no"><div class="no-wrap">${r.no ? eyeBtn(r.no) : ''}<span>#${esc(r.no || '?')}</span>${r.no ? multiBadge(r.no) : ''}</div></td><td>${fmtD(r.date)}</td>
       <td>${esc(r.nm) || '—'}${r.no ? noteHtml(r.no) : ''}</td>
       <td class="addr">${esc(r.adres || r.address || '')}${place ? `<div class="sub">${esc(place)}</div>` : ''}</td>
       <td>${ship}</td><td>${st}</td><td class="act-c"><div class="act">${extra}${act}</div></td></tr>`;
-  }).join('') || `<tr><td colspan="8" class="muted">Bu tarih aralığında gösterilecek sipariş yok.</td></tr>`;
+  }).join('') || `<tr><td colspan="8" class="muted">${KSTATE === 'open' ? '✓ Gönderilmeyi bekleyen sipariş yok.' : 'Gösterilecek sipariş yok.'}</td></tr>`;
   $('#btnKargoPrint').disabled = !KSEL.size;
   $('#btnKargoPrint').lastChild.textContent = KSEL.size ? `Seçilenleri yazdır (${KSEL.size})` : 'Seçilenleri yazdır';
-  $('#kargoDays').value = String(k.range || k.days || 14);
-  $('#kargoInfo').textContent = KG.at ? `Güncellendi ${fmtTime(KG.at)}` : '';
-  const bulk = KFILTER !== 'cod' ? (KG.geliver || []).filter((x) => inRange(x.createdAt) && x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet) : [];
+  $('#kargoInfo').textContent = `Son ${Math.min(60, Math.max(14, Number(k.days) || 14))} gün` + (KG.at ? ` · güncellendi ${fmtTime(KG.at)}` : '');
+  const bulk = KFILTER !== 'cod' ? (KG.geliver || []).filter((x) => x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet) : [];
   $('#btnBulkBuy').classList.toggle('hidden', bulk.length < 2);
   if (bulk.length >= 2) $('#btnBulkBuy').textContent = `Ödenmişlerin hepsini HepsiJet ile al (${bulk.length} · ${money(bulk.reduce((a, x) => a + x.hepsijet.total, 0))})`;
   watchAlerts();
@@ -890,7 +956,7 @@ async function loadKargo(force) {
   KG = r; renderKargo(); renderHome();
 }
 $('#kargoSum').onclick = (e) => { const b = e.target.closest('[data-kf]'); if (!b) return; KFILTER = b.dataset.kf; KSEL.clear(); KPAGE = 1; renderKargo(); };
-$('#kargoDays').onchange = async (e) => { const v = e.target.value; KPAGE = 1; await window.api.kargoDays(v); if (CFG) CFG.kargo = { ...(CFG.kargo || {}), range: v, days: ({ today: 1, yesterday: 2 })[v] || Number(v) || 14 }; KSEL.clear(); renderKargo(); loadKargo(true); };
+$('#kargoState').onclick = (e) => { const b = e.target.closest('[data-ks]'); if (!b || b.dataset.ks === KSTATE) return; KSTATE = b.dataset.ks; KSEL.clear(); KPAGE = 1; renderKargo(); };
 async function refreshKargoBtn(b) {
   const label = b.lastChild.textContent;
   b.disabled = true; b.lastChild.textContent = 'Yenileniyor…';
@@ -1129,7 +1195,7 @@ $('#btnRedownload').onclick = async () => {
     const r = await window.api.redownload(n, $('#redoUnshipped').checked);
     if (r && r.busy) toast('Şu an kontrol yapılıyor, birazdan tekrar deneyin.', true);
     else if (r && r.error) toast(r.error, true);
-    else { toast(`#${n} ve sonrası: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} zaten vardı` : '') + (r.shipped ? `, ${r.shipped} gönderilmiş sipariş atlandı` : '')); refreshAll(); }
+    else { toast(`#${n} ve sonrası: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} zaten vardı` : '') + (r.shipped ? `, ${r.shipped} gönderilmiş sipariş atlandı` : '') + (r.prepared ? `, kargo fişi yazdırılmış ${r.prepared} sipariş atlandı` : '')); refreshAll(); }
   } finally { b.disabled = false; b.textContent = 'Yeniden indir'; }
 };
 $('#btnPrintAll').onclick = () => doPrint(SHEETS.filter((s) => !s.printedAt).map((s) => s.path).reverse());
@@ -1154,7 +1220,7 @@ $('#btnCopyLog').onclick = async () => {
 $('#btnAllLogs').onclick = () => $('#activity').classList.add('open');
 // Toplu HepsiJet alimi
 $('#btnBulkBuy').onclick = async () => {
-  const ids = (KG.geliver || []).filter((x) => inRange(x.createdAt) && x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet).map((x) => x.id);
+  const ids = (KG.geliver || []).filter((x) => x.kind === 'offer' && x.pay && x.pay.paid && !x.pay.hold && x.hepsijet).map((x) => x.id);
   if (!ids.length) return;
   const b = $('#btnBulkBuy'); const label = b.textContent; b.disabled = true; b.textContent = 'Kontrol ediliyor…';
   try {
