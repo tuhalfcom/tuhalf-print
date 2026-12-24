@@ -9,7 +9,8 @@
 // Ortam degiskenleri: H_ROOT (veri klasoru), H_OUT (resim klasoru), H_ONLY=02,10 (yalnizca bu resimler),
 // H_SCEN=fail H_PRINTFAIL=1 (yazici hatasi, yazici secilmemis, Shopify'a ulasilamiyor),
 // H_SCEN=hazir (kargo fisi yazdirilmis siparislerin yeniden basilmamasi + Kargo fisleri "Gonderilmedi / Tumu"),
-// H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi).
+// H_SCEN=not (not karti: musteri notundan kart, siraya girmesi, paketleme hatirlatmasi),
+// H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme).
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -159,6 +160,14 @@ if (process.env.H_SCEN === 'hazir') {
       { name: '3320-30x42-Siyah', fileName: '3320-30x42-Siyah.png', order: 3320, size: '30x42', color: 'Siyah', xMm: 304, yMm: 3, wMm: 300, hMm: 420 }] }));
 }
 
+// H_SCEN=tekrar: #3301'in tasarimi hazirlanmis ama henuz basilmamis bir sayfada bekliyor
+if (process.env.H_SCEN === 'tekrar') {
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), sh = path.join(ROOT, 'BASKI', day, '_Sayfalar', 'Sayfa-09-2600S');
+  fs.writeFileSync(sh + '.psd', '8BPS');
+  fs.writeFileSync(sh + '.json', JSON.stringify({ title: 'Sayfa-09-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3301-30x42-Siyah', fileName: '3301-30x42-Siyah.png', order: 3301, size: '30x42', color: 'Siyah', xMm: 3, yMm: 3, wMm: 300, hMm: 420 }] }));
+}
+
 if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
 
 // Yazici yok: yazdirma basarili sayilir, etiket yazicisi kurulu gorunur
@@ -274,6 +283,77 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'tekrar') {
+    try {
+      const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
+      const ask = () => js(`document.querySelector('#askBg').classList.contains('hidden') ? null : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent), odak: document.activeElement && document.activeElement.textContent })`);
+      const plan = () => js(`window.api.plan(true).then((p) => JSON.stringify({ sira: p.sheets.flatMap((s) => s.items).map((i) => '#' + i.order + (i.tekrar ? ' TEKRAR' : '')).sort(), tekrar: p.tekrar, gonderilmis: p.shipped, paketlenmis: p.packed, labeled: p.labeled.map((x) => x.order) }))`);
+      const send = async (text) => { await js(`(() => { document.querySelector('#byNoNos').value = ${JSON.stringify(text)}; document.querySelector('#byNoForm').requestSubmit(); })()`); };
+      const result = () => js(`JSON.stringify({ satir: [...document.querySelectorAll('#byNoResult .tag')].map((x) => x.textContent), kutu: document.querySelector('#byNoNos').value, toast: document.querySelector('#toast').textContent, dugme: document.querySelector('#byNoForm button[type=submit]').textContent })`);
+      const st = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const where = (size, name) => (fs.existsSync(path.join(dp, size, name)) ? 'sirada' : '') + (fs.existsSync(path.join(dp, size, '_Dizildi', name)) ? ' dizildi' : '');
+      await js(`setView('plan')`); await sleep(1500);
+      console.log('1 once              ', await plan(), '|', await js(`document.querySelector('#planSummary').textContent`));
+      console.log('  baslik dugmesi    ', await click('#btnByNo'), '| odak:', await js(`document.activeElement && document.activeElement.id`));
+      // 1) karisik liste: gonderilmis, paketlenmis, sayfada bekleyen, basilmis, sirada, iptal, olmayan
+      await send('3295, 3296 3301,3311; 3320 3304 9999 3295'); await sleep(2500);
+      console.log('2 soru              ', await ask());
+      await js(`document.querySelector('#byNoForm').scrollIntoView({ block: 'center' })`); await shot('t1-tekrar-sorusu');
+      console.log('  tekrar bas        ', await click('#askBtns [data-ask="1"]')); await sleep(4500);
+      console.log('  sonuc             ', await result());
+      console.log('  dizilecekler      ', await plan(), '|', await js(`document.querySelector('#planSummary').textContent`));
+      console.log('  dosyalar          ', JSON.stringify({ 3295: where('30x42', '3295-30x42-Siyah.png'), 3296: where('50x70', '3296-50x70-Siyah.png'), 3301: where('30x42', '3301-30x42-Siyah.png'), 3311: where('50x70', '3311-50x70-Beyaz.png'), 3320: where('30x42', '3320-30x42-Siyah.png'), 3304: where('30x42', '3304-30x42-Siyah.png') }));
+      console.log('  durum             ', JSON.stringify({ tekrar: Object.keys(st().tekrar || {}), dizilsin: Object.keys(st().forceLay || {}), gecici: fs.readdirSync(path.join(dp, '30x42')).concat(fs.readdirSync(path.join(dp, '50x70'))).filter((x) => x.startsWith('.')) }));
+      await js(`document.querySelector('#byNoForm').scrollIntoView({ block: 'center' })`); await shot('t2-sonuc');
+      await js(`document.querySelector('.main').scrollTop = 0`); await sleep(300); await shot('t3-dizilecekler');
+      // 2) vazgecilen tekrar baski: hicbir sey degismez
+      await send('3291'); await sleep(2200);
+      console.log('3 soru (tek)        ', await ask());
+      console.log('  vazgec            ', await click('#askBtns [data-ask="0"]')); await sleep(1200);
+      console.log('  sonuc             ', await result(), '| 3291:', where('50x70', '3291-50x70-Naturel.png'), '| tekrar:', Object.keys(st().tekrar || {}).join(','));
+      // cok urunlu, kapida odeme (fisi yazdirilmis, paketlenmemis) ve havalesi bekleyen siparis
+      await send('3303 3312 3310'); await sleep(2200);
+      console.log('3b soru             ', await ask());
+      console.log('  tekrar bas        ', await click('#askBtns [data-ask="1"]')); await sleep(4000);
+      console.log('  sonuc             ', await result());
+      console.log('  dizilecekler      ', await plan(), '| bekletilen:', await js(`window.api.plan(true).then((p) => JSON.stringify(p.held.map((h) => h.order + ' ' + h.reason)))`));
+      // 3) bos / gecersiz
+      await send('abc'); await sleep(500); console.log('4 gecersiz          ', await js(`document.querySelector('#toast').textContent`));
+      // 4) dosya listesi ve siparis listesi
+      await js(`setView('orders')`); await sleep(2200);
+      console.log('5 siparis listesi   ', await js(`JSON.stringify([...document.querySelectorAll('#ordRows tr')].filter((r) => /3295|3296|3301|3311/.test((r.querySelector('.no span') || {}).textContent || '')).map((r) => (r.querySelector('.no span') || {}).textContent + ': ' + [...r.querySelectorAll('.chip')].map((c) => c.textContent).join('/')))`));
+      await shot('t4-siparisler');
+      await click('#ordMode [data-m="files"]'); await sleep(1500);
+      console.log('  dosyalar          ', await js(`JSON.stringify([...document.querySelectorAll('.order.pending')].map((r) => r.querySelector('.order-file').textContent.trim() + ': ' + [...r.querySelectorAll('.chip')].map((c) => c.textContent).join('/') + ' · ' + r.querySelector('.order-right .muted').textContent))`));
+      await shot('t5-dosyalar');
+      // 5) baski sonrasi paketleme: once basilmamisken, sonra basilinca
+      await js(`setView('pack')`); await sleep(1500);
+      const rows = (tab) => js(`(async () => { document.querySelector('#pkTab [data-t="${tab}"]').click(); await new Promise((r) => setTimeout(r, 500)); return JSON.stringify([...document.querySelectorAll('#pkRows tr')].map((r) => (r.querySelector('.no span') ? r.querySelector('.no span').textContent + (r.querySelector('.chip.tekrar') ? ' TEKRAR' : '') + (/Kargoya verildi/.test(r.textContent) ? ' KARGODA' : '') : r.textContent.trim().slice(0, 40)))); })()`);
+      console.log('6 bekleyen (once)   ', await rows('waiting'));
+      console.log('  elle basildi      ', await js(`window.api.handPrinted('3295, 3296, 3311').then((r) => JSON.stringify(r))`)); await sleep(1500);
+      await js(`loadPackList(true)`); await sleep(1800);
+      console.log('  bekleyen (sonra)  ', await rows('waiting')); await shot('t6-paketlenecek');
+      const card = () => js(`JSON.stringify(PK && PK.info ? { no: PK.info.no, st: document.querySelector('#pkCard').className, baslik: (document.querySelector('.pk-bt b') || {}).textContent, alt: (document.querySelector('.pk-bt span') || document.querySelector('.pk-bt small') || {}).textContent, uyari: PK.info.verdict.warns.map((w) => w.code), dur: PK.info.verdict.stops.map((x) => x.code), dugme: (document.querySelector('.pk-go span') || {}).textContent, alt2: (document.querySelector('.pk-actsub') || {}).textContent, tekrar: !!PK.info.tekrar, yeniden: PK.info.verdict.resend } : PK)`);
+      const before = PRINTED.length;
+      await submit('3295', 2200); console.log('7 #3295 karti       ', await card()); await shot('t7-tekrar-gonderilmis');
+      await js(`pkGo()`); await sleep(2200);
+      console.log('  paketlendi        ', await state(), '| yazdirilan fis:', PRINTED.length - before, '| tekrar acik:', JSON.stringify(Object.keys(st().tekrar || {})), '| paket ani yeni:', Date.now() - st().packed['3295'] < 60000);
+      await submit('3295', 2000); console.log('  yeniden okutunca  ', await card());
+      await js(`pkClose()`); await sleep(300);
+      await submit('3296', 2200); console.log('8 #3296 karti       ', await card()); await shot('t8-tekrar-paketlenmis');
+      await js(`pkGo()`); await sleep(2200);
+      console.log('  paketlendi        ', await state(), '| yazdirilan fis:', PRINTED.length - before);
+      await js(`pkClose()`); await sleep(300); await js(`loadPackList(true)`); await sleep(1800);
+      console.log('9 bekleyen          ', await rows('waiting'));
+      console.log('  rafta             ', await rows('shelf'));
+      console.log('  bugun             ', await rows('today')); await shot('t9-bugun');
+      await js(`setView('plan')`); await sleep(1500);
+      console.log('10 son              ', await plan(), '|', await js(`document.querySelector('#planSummary').textContent`));
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

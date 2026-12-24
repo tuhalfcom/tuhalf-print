@@ -57,7 +57,7 @@
       <header class="page-head">
           <div class="page-icon violet"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="8" height="11" rx="1"/><rect x="13" y="3" width="8" height="5" rx="1"/><rect x="13" y="10" width="8" height="4" rx="1"/><rect x="3" y="16" width="18" height="5" rx="1"/></svg></div>
           <div class="page-titles"><h1>Tasarımları diz</h1><p>Her tasarım hemen bir sayfaya yerleşir; ebadına göre doğru yazıcıya ayrılır. <span id="rollInfo"></span></p></div>
-          <div class="page-actions"><button class="btn" id="btnNoteNew" title="Müşterinin notundan çerçeveli bir kart hazırlar; tasarımlarla birlikte basılır"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>Not kartı</button><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
+          <div class="page-actions"><button class="btn" id="btnByNo" title="Sipariş numarası yazarak tasarım indirir: tasarımı eksik kalan, baskısı bozulan ya da kırık, kayıp giden sipariş için"><svg viewBox="0 0 24 24"><path d="M12 4v11M7 11l5 5 5-5M5 20h14"/></svg>Numarayla indir</button><button class="btn" id="btnNoteNew" title="Müşterinin notundan çerçeveli bir kart hazırlar; tasarımlarla birlikte basılır"><svg viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="1.5"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>Not kartı</button><button class="btn primary" id="btnBuild" disabled><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 12h18M12 3v18"/></svg>Sayfaları hazırla</button></div>
         </header>
       <div class="pmode hidden" id="pMode"><b>Yazıcı</b><div class="seg" id="pModeSeg"></div><span class="muted small" id="pModeNote"></span></div>
       <div class="infobar" id="planSummary">—</div>
@@ -75,6 +75,13 @@
           <button class="btn" type="submit">Basıldı işaretle</button>
           <button class="btn ghost small" type="button" id="btnHandPick">Listeden seç</button>
           <div class="hand-pick hidden" id="handPick"></div>
+        </form>
+        <form class="sor-add hand-add" id="byNoForm" autocomplete="off">
+          <b>Numarayla indir</b>
+          <input id="byNoNos" inputmode="numeric" placeholder="Sipariş numaraları (ör. 3155, 3215)" />
+          <button class="btn" type="submit">Tasarımını indir</button>
+          <span class="muted small by-note">Tasarımı eksik kalan, baskısı bozulan ya da kırık, kayıp giden sipariş için. Daha önce basılmış sipariş önce sorulur.</span>
+          <div class="hand-pick hidden" id="byNoResult"></div>
         </form>
         <div class="waiting held sor hidden" id="sorBox">
           <div class="waiting-head"><b id="sorTitle">Sorunlu siparişler</b><span class="muted small">Müşteri değişiklik istediği için baskıdan çıkarıldı. Sorun çözülünce “Sorunlu siparişler” ekranından geri alın.</span></div>
@@ -424,6 +431,7 @@
           <button type="button" class="btn" id="btnRedownload">Yeniden indir</button>
         </div>
         <label class="check"><input type="checkbox" id="redoUnshipped" checked /> Sadece hazırlanmamış siparişler <span class="muted small">— Shopify’da gönderilmiş, programda paketlenmiş ya da kargo fişi yazdırılmış olanlar inmez</span></label>
+        <p class="muted small">Tek tek sipariş indirmek ya da kırık, kayıp giden siparişi yeniden basmak için: Tasarımları diz › “Numarayla indir”.</p>
       </div>
       <div class="reset-box danger">
         <b>Dosyaları resetle</b>

@@ -43,6 +43,7 @@ function info(d, no) {
   no = Number(no);
   if (!no || !d) return null;
   if ((d.forceLay || {})[no]) return null;                       // "basilmadi, dizilsin" denmis
+  if (tekrar(d, no)) return null;                                // tekrar baski: bilerek yeniden basiliyor
   const l = (d.labeled || {})[no];
   const known = Math.max((l && l.at) || 0, time((d.packed || {})[no]));
   const at = known || (l && l.seen) || 0;
@@ -62,7 +63,23 @@ function packed(d, no) {
   no = Number(no);
   const at = time(((d && d.packed) || {})[no]);
   if (!at) return 0;
+  if (tekrar(d, no)) return 0;
   return Math.max(time((d.refreshed || {})[no]), time((d.forceLay || {})[no])) >= at ? 0 : at;
+}
+
+/**
+ * Tekrar baski: isi bitmis (gonderilmis ya da paketlenmis) bir siparisin tasarimi bilerek yeniden istenmis
+ * (urun kirik gitti, kargo kayboldu). Istek, siparis YENIDEN paketlenene kadar gecerlidir (en fazla TEKRAR_MS):
+ * o surede tasarim dizilir, "gonderildi / paketlendi / fisi yazdirildi" engeline takilmaz.
+ * @param d  durum: { tekrar: { no: istek ani }, packed }
+ * @returns istek ani | 0
+ */
+const TEKRAR_MS = 14 * 864e5;
+function tekrar(d, no, now = Date.now()) {
+  no = Number(no);
+  const t = time(((d && d.tekrar) || {})[no]);
+  if (!t || now - t > TEKRAR_MS) return 0;
+  return time((d.packed || {})[no]) > t ? 0 : t;
 }
 
 /**
@@ -82,4 +99,4 @@ function judge(li, fileTime, now = Date.now()) {
   return { at: li.at, sure: false };
 }
 
-module.exports = { collect, info, packed, judge, SHIPPED, FRESH_MS };
+module.exports = { collect, info, packed, tekrar, judge, SHIPPED, FRESH_MS, TEKRAR_MS };

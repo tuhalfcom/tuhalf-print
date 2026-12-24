@@ -11,12 +11,12 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText } = require('./downloader');
+const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, localCopies } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
 const { createUpdater } = require('./updater');
-const { parseName, noteName, isNote, NOTE_SIZE } = require('./naming');
+const { parseName, noteName, isNote, NOTE_SIZE, buildName } = require('./naming');
 const K = require('./kargo');
 const Shared = require('./shared');
 const Kod = require('./kod');
@@ -377,18 +377,18 @@ let sharedCache = null, sharedMtime = 0, sharedWarnAt = 0;
 function syncShared() {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return false;
-  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length]);
+  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length, state.data.tekrar]);
   try {
     const before = sig();
     const L = { downloaded: state.data.downloaded || [], printed: state.data.printed || {}, printedOff: state.data.printedOff || {},
       labels: state.data.labelsPrinted || {}, labelsOff: state.data.labelsOff || {}, packed: state.data.packed || {}, packedOff: state.data.packedOff || {},
-      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0 };
+      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0, tekrar: state.data.tekrar || {} };
     const { S, L: out } = Shared.merge(Shared.read(root), L, { root, station: stationName(), roles: config.data.roles || {}, version: app.getVersion() });
     Shared.write(root, S);
     sharedMtime = Shared.mtime(root); sharedCache = S;
     Object.assign(state.data, { downloaded: out.downloaded.slice(-8000), printed: out.printed, printedOff: out.printedOff, printedBy: out.printedBy,
       labelsPrinted: out.labels, labelsOff: out.labelsOff, labelsBy: out.labelsBy, packed: out.packed, packedOff: out.packedOff, packedBy: out.packedBy,
-      arranged: out.arranged, arrangedAt: out.arrangedAt });
+      arranged: out.arranged, arrangedAt: out.arrangedAt, tekrar: out.tekrar || {} });
     state.save();
     return before !== sig();
   } catch (e) {
@@ -445,7 +445,7 @@ const toSheet = (p, s) => ({
   printer: p.id, printerName: p.name, widthMm: s.width, lengthMm: s.length, cards: s.cards || 0,
   items: s.items.map((x) => ({ name: x.item.name, file: x.item.file, fileName: x.item.fileName || '', order: x.item.order || '',
     urun: x.item.urun || 0, copy: x.item.copy || 1, size: x.item.size || '', color: x.item.color || '',
-    card: !!x.item.isCard, note: !!x.item.note, xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
+    card: !!x.item.isCard, note: !!x.item.note, tekrar: !x.item.isCard && !x.item.note && !!tekrarAt(x.item.order), xMm: x.x, yMm: x.y, wMm: x.w, hMm: x.h, rotated: x.rotated,
     sizeLabel: x.item.isCard ? 'Kart' : `${x.item.w / 10}x${x.item.h / 10}` })),
 });
 // Her tasarim hemen bir sayfaya yerlesir (beklemez); ebadina gore dogru yaziciya ayrilir
@@ -457,6 +457,8 @@ const isShipped = (no) => !!((state.data.pay || {})[Number(no)] || {}).shipped;
 const labelInfo = (no) => Hazir.info(state.data, no);
 // Paketlenmis siparis: isi bitmis (gonderilmis gibi). Tasarimi dizilmez, yeniden indirilmez
 const packedDone = (no) => Hazir.packed(state.data, no);
+// Tekrar baski (kirik / kayip): isi bitmis siparisin tasarimi bilerek yeniden istenmis; yeniden paketlenene kadar acik sayilir
+const tekrarAt = (no) => Hazir.tekrar(state.data, no);
 // Kargo listesindeki fis kanitlarini durum dosyasina isler
 function syncLabeled(out, codOk = true, gelOk = true) {
   const next = Hazir.collect(state.data.labeled, out, codOk, gelOk);
@@ -480,7 +482,7 @@ function plan() {
   const held = [], items = [];
   const shipped = new Set();
   const packedSet = new Set();
-  for (const it of all.items) { if (isShipped(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; }
+  for (const it of all.items) { if (isShipped(it.order) && !tekrarAt(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; }
     // Paketlenmis siparis basilmis demektir, dizilmez (not karti sonradan eklenebilir, o dizilir)
     if (!it.note && packedDone(it.order) && !sorunluOf(it.order)) { packedSet.add(it.order); continue; }
     const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
@@ -520,6 +522,7 @@ function plan() {
     printers: printers.map((p) => ({ id: p.id, name: p.name, width: p.width, maxLength: p.maxLength, sizes: p.sizes })),
     mode: printerMode(), allPrinters: printerList().map((p) => ({ id: p.id, name: p.name })),
     labeled: [...lab.values()].sort((a, b) => a.order - b.order), packed: [...packedSet].sort((a, b) => a - b),
+    tekrar: [...new Set(items.filter((i) => !i.note && tekrarAt(i.order)).map((i) => i.order))].sort((a, b) => a - b),
     shipped: [...shipped].sort((a, b) => b - a), held, count: items.length, placed: sheets.reduce((a, s) => a + s.items.filter((i) => !i.card).length, 0), force: true,
   };
 }
@@ -622,7 +625,7 @@ function prepareStrips(jobSheets) {
         const pc = pieces.get(Number(i.order));
         const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
         const portraitW = i.rotated ? i.hMm : i.wMm;
-        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1) },
+        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1), tekrar: !!i.tekrar },
           { dpi, heightMm: strip.heightMm, maxWidthPx: Math.floor(((portraitW - 2 * strip.leftMm) * dpi) / 25.4) });
         if (!st) continue;
         const file = path.join(stripDir, `kod-${++stripCount}.png`);
@@ -691,7 +694,7 @@ function sheetMeta(p) { try { return JSON.parse(fs.readFileSync(p.replace(/\.psd
 // all: butun siparisler oyle (sayfanin kendisi basilmis olabilir) | degilse yalnizca kesin olanlar (dosyasi fisten sonra inmis)
 function sheetLabeled(meta, times) {
   const items = ((meta && meta.items) || []).filter((i) => !i.card && !i.note && i.order);
-  const nos = [...new Set(items.map((i) => Number(i.order)))];
+  const nos = [...new Set(items.map((i) => Number(i.order)))].filter((n) => !tekrarAt(n));   // tekrar baski bilerek yeniden basilir: sorulmaz
   if (!nos.length) return null;
   const made = Number(meta.created) || 0, hit = [], strong = [], pk = [];
   for (const n of nos) {
@@ -1015,7 +1018,8 @@ ipcMain.handle('orders', async () => {
     f.isNew = f.mtime > seenAt;
     f.hold = f.status === 'pending' ? holdOf(f.info && f.info.order) : null;
     const fno = f.info && f.info.order;
-    f.done = f.status === 'pending' && fno && !isNote(f.info) && !sorunluOf(fno) ? (isShipped(fno) ? 'Gönderildi' : packedDone(fno) ? 'Paketlendi' : '') : '';
+    f.tekrar = !!(fno && !isNote(f.info) && tekrarAt(fno));
+    f.done = f.status === 'pending' && fno && !isNote(f.info) && !sorunluOf(fno) && !f.tekrar ? (isShipped(fno) ? 'Gönderildi' : packedDone(fno) ? 'Paketlendi' : '') : '';
     const sh = idx.get(f.name) || [];
     const qty = (f.info && f.info.qty) || 1;
     const allPlaced = f.status === 'arranged';
@@ -1084,6 +1088,126 @@ ipcMain.handle('redownload-one', (_e, no) => {
   if (!(n > 0)) return { error: 'Geçersiz sipariş no' };
   keepLaid([n]);   // bilerek yeniden indiriliyor: yeniden basilacak, "daha once basildi mi" diye sorulmaz
   return checkNow({ redownloadFrom: n, only: n });
+});
+// ---------- Numarayla indir / tekrar baski ----------
+// Yazilan siparis numaralarinin tasarimi; baslangic numarasina, "gonderildi / paketlendi / fisi yazdirildi" durumuna
+// bakilmadan indirilir ve dizilecek tasarimlara girer. Tasarim daha once basilmissa once sorulur (yanlis yazilan numara
+// bos yere basilmasin). Siparisin isi bitmisse (gonderilmis ya da paketlenmis) bu bir TEKRAR BASKIdir (urun kirik gitti,
+// kargo kayboldu): siparis yeniden paketlenene kadar acik sayilir.
+const gunAy = (t) => { const d = new Date(t); return `${F.pad(d.getDate())}.${F.pad(d.getMonth() + 1)}`; };
+let byNoBusy = false;
+async function downloadByNo(list) {
+  const nos = [...new Set((list || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  if (!nos.length) return { error: 'Sipariş numarası yazın (ör. 3155, 3215).' };
+  if (nos.length > 20) return { error: 'Bir seferde en fazla 20 sipariş numarası yazın.' };
+  const c = config.data, root = downloadDir();
+  if (!c.shop || !c.clientId || !c.clientSecret) return { error: 'Shopify bağlı değil (Tercihler).' };
+  if (!root) return { error: 'İndirme klasörü ayarlanmamış (Tercihler).' };
+  if (byNoBusy) return { error: 'Önceki indirme sürüyor, bitince tekrar deneyin.' };
+  byNoBusy = true;
+  const rows = [];
+  try {
+    // 1) Siparislerin o anki hali
+    await syncSorunlu(false).catch(() => {});
+    syncShared();
+    const jobs = [];
+    for (const no of nos) {
+      let o;
+      try { o = await withTimeout(fetchOrderForPack(c, no), 15000, 'Shopify 15 saniyede yanıt vermedi'); }
+      catch (e) { rows.push({ no, state: 'hata', text: String(e.message || e).slice(0, 140) }); continue; }
+      if (!o) { rows.push({ no, state: 'hata', text: 'Shopify’da bulunamadı' }); continue; }
+      if (o.cancelled) { rows.push({ no, name: o.name, state: 'hata', text: 'iptal edilmiş, indirilmedi' }); continue; }
+      const { items, missing } = printItems(o.lineItems, c.colorWords);
+      if (!items.length) { rows.push({ no, name: o.name, state: 'hata', text: missing ? 'tasarım linki henüz oluşmamış' : 'bu siparişte baskı ürünü yok' }); continue; }
+      jobs.push({ no, o, items, missing: !!missing, names: items.map((it, i) => buildName(no, it, i + 1, items.length)) });
+    }
+    // 2) Daha once basilmis tasarim: bilerek mi isteniyor? (yanlis yazilan numara bos yere basilmasin)
+    //    tekrar: siparisin isi bitmis (gonderilmis / paketlenmis). Yalnizca basilmis olan siparis tekrar baski sayilmaz.
+    const sheets0 = fs.existsSync(root) ? F.listSheets(root) : [], printed0 = state.data.printed || {};
+    const onSheets = (name, done) => sheets0.filter((x) => !!printed0[x.path] === done && ((x.meta && x.meta.items) || []).some((i) => i.fileName === name)).map((x) => x.name);
+    const copies0 = fs.existsSync(root) ? localCopies(root, new Set(jobs.flatMap((j) => j.names))) : new Map();
+    for (const j of jobs) {
+      const pk = packedOf(j.no);
+      // dizilmis ve bekleyen (basilmamis) sayfasi olmayan tasarim: basilmis
+      const was = j.names.map((n) => copies0.get(n)).filter((cp) => cp && !cp.pending && cp.done && !onSheets(cp.done.name, false).length);
+      const on = [...new Set(was.flatMap((cp) => onSheets(cp.done.name, true)))];
+      j.tekrar = j.o.fulfillment === 'FULFILLED' || !!pk;
+      j.done = j.o.fulfillment === 'FULFILLED' ? 'Gönderildi' : pk ? `Paketlendi (${Paket.gunSaat(pk.at)})` : was.length ? 'Basıldı' + (on.length ? ` (${on.join(', ')})` : '') : '';
+    }
+    const fin = jobs.filter((j) => j.done);
+    if (fin.length) {
+      const line = (j) => [`#${j.no}`, j.o.name, j.items.map((it) => `${it.size} ${Paket.frameOf(it.color).label || it.color}${it.qty > 1 ? ' ×' + it.qty : ''}`).join(', '), gunAy(j.o.createdAt), j.done].filter(Boolean).join(' · ');
+      const r = await ask({ type: 'question', title: 'Tekrar baskı', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', fin.length === 1 ? 'Tekrar bas' : `${fin.length} siparişi tekrar bas`],
+        message: fin.length === 1 ? `#${fin[0].no} daha önce basılmış. Tasarımı yeniden basılsın mı?` : `${fin.length} sipariş daha önce basılmış. Tasarımları yeniden basılsın mı?`,
+        detail: fin.map(line).join('\n') + '\n\nBaskısı bozulan, kırık ya da kayıp giden sipariş için kullanın. Tasarım yeniden iner ve dizilecek tasarımlara girer.'
+          + (fin.some((j) => j.tekrar) ? ' Gönderilmiş ya da paketlenmiş sipariş “tekrar baskı” olarak dizilir; Paketleme ekranında yeniden paketlenir.' : '') });
+      if (r.response !== 1) for (const j of fin) { j.skip = true; rows.push({ no: j.no, name: j.o.name, state: 'vazgec', text: 'vazgeçildi' }); }
+    }
+    const todo = jobs.filter((j) => !j.skip);
+    if (!todo.length) return { ok: true, rows: rows.sort((a, b) => a.no - b.no) };
+    // 3) Indir (otomatik kontrol ve sayfa hazirlama ile ayni anda calismaz)
+    if (status.job || purging) return { error: 'Sayfa hazırlanıyor, bitince tekrar deneyin.', rows };
+    const t0 = Date.now(), checking = () => status.running && Date.now() - (status.runStart || 0) < RUN_LIMIT_MS;
+    while (checking() && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 400));
+    if (checking()) return { error: 'Sipariş kontrolü sürüyor; bitince tekrar deneyin.', rows };
+    const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
+    if (!lk.ok) return { error: `Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor. Bitince tekrar deneyin.`, rows };
+    const runId = (status.runId || 0) + 1;
+    status.running = true; status.runId = runId; status.runStart = Date.now(); pushStatus();
+    purging = true;
+    try {
+      syncShared();
+      fs.mkdirSync(root, { recursive: true });
+      const sheets = F.listSheets(root), printed = state.data.printed || {};
+      const openSheets = (name) => sheets.filter((x) => !printed[x.path] && ((x.meta && x.meta.items) || []).some((i) => i.fileName === name)).map((x) => x.name);
+      const arranged = { ...(state.data.arranged || {}) }, before = JSON.stringify(arranged);
+      const done = new Set(state.data.downloaded || []), tk = { ...(state.data.tekrar || {}) }, laid = [];
+      for (const j of todo) {
+        const row = { no: j.no, name: j.o.name, tekrar: j.tekrar };
+        try {
+          // Isi bitmis sipariste eski, basilmamis gorunen sayfa dikkate alinmaz (siparis hazirlanmis: o sayfa basilmistir)
+          const r = await fetchOrderDesigns({ root, no: j.no, createdAt: j.o.createdAt, items: j.items, arranged, trash, openSheets: j.tekrar ? null : openSheets });
+          done.add(j.o.gid);
+          if (r.files.length) laid.push(j.no);
+          if (j.tekrar && r.files.length) tk[j.no] = Date.now();
+          updatePay([{ no: j.no, cancelled: false, financial: j.o.financial, gateways: j.o.gateways, shipping: j.o.shipping, fulfillment: j.o.fulfillment }]);
+          row.files = r.files.length;
+          if (!r.files.length) { row.state = 'sayfada'; row.text = `Baskı al › ${r.onSheet.join(', ')} sayfasında basılmayı bekliyor`; }
+          else {
+            row.state = j.tekrar ? 'tekrar' : 'ok';
+            row.text = (j.tekrar ? 'tekrar baskıya alındı' : j.done ? 'yeniden basılacak' : r.kept === r.files.length ? 'zaten sıradaydı, dosyası yenilendi' : 'indi') + (r.files.length > 1 ? ` (${r.files.length} dosya)` : '')
+              + (r.onSheet.length ? ` · bir ürünü ${r.onSheet.join(', ')} sayfasında bekliyor` : '');
+          }
+          if (j.missing) row.text += ' · bir ürünün tasarım linki yok, o inmedi';
+        } catch (e) { row.state = 'hata'; row.text = 'indirilemedi: ' + String(e.message || e).slice(0, 120); }
+        rows.push(row);
+      }
+      for (const k of Object.keys(tk)) if (Date.now() - tk[k] > 30 * 864e5) delete tk[k];
+      state.data.tekrar = tk; state.data.downloaded = Array.from(done).slice(-8000);
+      if (JSON.stringify(arranged) !== before) { state.data.arranged = arranged; state.data.arrangedAt = Date.now(); }
+      state.save();
+      if (laid.length) keepLaid(laid);   // bilerek istendi: kargo fisi yazdirilmis olsa da "daha once basildi mi" diye sorulmaz
+      syncShared();
+    } finally {
+      purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName());
+      if (status.runId === runId) { status.running = false; schedule(); pushStatus(); }
+    }
+    for (const r of rows) {
+      const h = (r.state === 'ok' || r.state === 'tekrar') ? holdOf(r.no) : null;
+      if (h) r.text += ` · ${h}: dizilmez`;
+    }
+    rows.sort((a, b) => a.no - b.no);
+    const okRows = rows.filter((r) => r.state === 'ok' || r.state === 'tekrar');
+    if (okRows.length) log('ok', 'Numarayla indirildi: ' + okRows.map((r) => `#${r.no}${r.state === 'tekrar' ? ' (tekrar baskı)' : ''}`).join(', ') + '. Dizilecek tasarımlara eklendi.');
+    for (const r of rows) if (r.state === 'hata' || r.state === 'sayfada') log('warn', `#${r.no}: ${r.text}`);
+    detailCache = null; packListCache = null;
+    send('refresh');
+    return { ok: true, rows };
+  } finally { byNoBusy = false; }
+}
+ipcMain.handle('by-no', async (_e, text) => {
+  try { return await downloadByNo((String(text || '').match(/\d+/g) || []).map(Number)); }
+  catch (e) { log('error', 'Numarayla indirme: ' + e.message); return { error: e.message }; }
 });
 // Gun ozeti (Bugun sayfasi)
 ipcMain.handle('day-summary', () => {
@@ -1215,7 +1339,7 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
   for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
   const list = Array.from(rows.values()).sort((a, b) => b.no - a.no);
-  for (const r of list) { r.refreshedAt = (state.data.refreshed || {})[r.no] || null; const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; }
+  for (const r of list) { r.refreshedAt = (state.data.refreshed || {})[r.no] || null; const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; r.tekrarAt = tekrarAt(r.no) || null; }
   packListCache = null;
   return { rows: list, error, pii, fetchedAt: detailCache ? detailCache.at : null };
 });
@@ -1915,7 +2039,7 @@ function packFiles(no) {
     const root = downloadDir();
     if (!root || !fs.existsSync(root)) return files;
     const idx = F.sheetIndex(root, state.data.printed);
-    for (const g of F.listOrders(root, 45)) for (const f of g.files) {
+    for (const g of F.listOrders(root, tekrarAt(no) ? 400 : 45)) for (const f of g.files) {   // tekrar baski: siparisin klasoru eski olabilir
       if (!f.info || f.info.order !== no) continue;
       const sh = idx.get(f.name) || [];
       files.push({ name: f.name, path: f.path, mtime: f.mtime, size: f.info.size, color: f.info.color, qty: f.info.qty || 1, urun: f.info.urun || 0, status: f.status,
@@ -1959,14 +2083,14 @@ async function packInfo(no, scan) {
   }));
   // 3) Kargo ve karar
   const cargo = await packCargo(no, order);
-  const packed = packedOf(no);
-  const v = Paket.verdict({ no, order, shopError, pieces, missing, localCount: files.length, scan, sorunlu: sorunluOf(no), packed, cargo });
+  const packed = packedOf(no), tk = tekrarAt(no);
+  const v = Paket.verdict({ no, order, shopError, pieces, missing, localCount: files.length, scan, sorunlu: sorunluOf(no), packed, cargo, tekrar: tk });
   const cod = cargo.type === 'cod';
   return lastPackInfo = {
     ok: true, no, at: Date.now(), scanned: !!(scan && scan.scanned), scanKey: v.scan ? v.scan.key : null,
     order: order ? { name: order.name, city: cityText(order.ilce, order.il) || order.city, createdAt: order.createdAt,
       total: order.total, financial: order.financial, fulfillment: order.fulfillment, paid: order.financial === 'PAID', cod, shipping: order.shipping, gateways: order.gateways, edited: order.edited } : null,
-    note: order ? order.note : '', noteCard: noteState(no).state, pieces, others, cargo, packed, verdict: v, action: Paket.actionOf(v, cargo),
+    note: order ? order.note : '', noteCard: noteState(no).state, pieces, others, cargo, packed, tekrar: tk || 0, verdict: v, action: Paket.actionOf(v, cargo),
     admin: order ? shopAdminOrder(order.gid) : null, shopError,
   };
 }
@@ -2011,13 +2135,17 @@ async function packDone(no, opts = {}) {
     if (stops.length) return { error: `${stops[0].title}. ${stops[0].text}`, info };
     const c = info.cargo || {};
     let label = c.labelAt ? 'already' : 'none';
-    if (!opts.noLabel && c.type && (opts.reprint || !c.labelAt)) {
+    // Yeniden gonderilecek tekrar baski: eldeki kargo kaydi ilk gonderinin; fisi buradan yazdirilmaz
+    if (!opts.noLabel && !info.verdict.resend && c.type && (opts.reprint || !c.labelAt)) {
       const r = await packLabel(no, info);
       if (r.preview) return { preview: true, info };
       if (!r.ok) return { error: r.error || 'Fiş yazdırılamadı', stage: 'label', retry: !!r.retry, info };
       label = 'printed';
     }
-    if (!info.packed) {
+    if (info.tekrar) {
+      setPacked(no, true);   // paketlenme ani yenilenir: tekrar baski istegi boylece kapanir
+      log('ok', `#${no} tekrar baskı paketlendi` + (info.verdict.resend ? ' · yeni gönderinin kargo fişi ayrıca hazırlanacak' : label === 'printed' ? ' · kargo fişi yazdırıldı' : '') + '.');
+    } else if (!info.packed) {
       setPacked(no, true);
       log('ok', `#${no} paketlendi` + (label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
     } else log('ok', `#${no} kargo fişi yeniden yazdırıldı.`);
@@ -2075,8 +2203,11 @@ async function packList(force) {
   try {
     if (root && fs.existsSync(root)) {
       const idx = F.sheetIndex(root, state.data.printed);
-      for (const g of F.listOrders(root, 14)) for (const f of g.files) {
-        const no = f.info && f.info.order; if (!no) continue;
+      // Tekrar baskisi istenen siparisin klasoru eski olabilir: onlar icin butun klasorlere bakilir
+      const tkNos = new Set(Object.keys(state.data.tekrar || {}).map(Number).filter((n) => tekrarAt(n)));
+      const groups = F.listOrders(root, tkNos.size ? 400 : 14);
+      for (let gi = 0; gi < groups.length; gi++) for (const f of groups[gi].files) {
+        const no = f.info && f.info.order; if (!no || (gi >= 14 && !tkNos.has(no))) continue;
         const sh = idx.get(f.name) || [];
         const printed = f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt);
         const cur = local.get(no) || { all: true, at: 0, files: [] };
@@ -2089,7 +2220,7 @@ async function packList(force) {
   // Sorulacak siparisler: paketlenmeyi bekleyenler + paketlenip henuz kargoya verilmemis gorunenler
   const gone = { ...(state.data.packedGone || {}) };   // no -> kargoya verildigi / iptal edildigi anlasilan paketler (bir daha sorulmaz)
   const cand = new Set();
-  for (const [no, l] of local) if (l.all && l.at && l.at >= since && !packed[no]) cand.add(no);
+  for (const [no, l] of local) if (l.all && l.at && l.at >= since && (!packed[no] || tekrarAt(no))) cand.add(no);
   for (const k of Object.keys(packed)) if (!gone[k]) cand.add(Number(k));
   await ensureBriefs([...cand], force);
   const big = new Map(((detailCache && detailCache.data.orders) || (statsCache && statsCache.data.orders) || []).map((o) => [o.no, o]));
@@ -2107,17 +2238,24 @@ async function packList(force) {
       frames: l ? l.files.map((f) => ({ size: f.size, label: f.frame.label, cls: f.frame.cls, black: f.frame.black, qty: f.qty })) : [], ...extra };
   };
   const waiting = [], shelf = [], today = [];
+  const tkRaw = state.data.tekrar || {};
   for (const [no, l] of local) {
-    if (!l.all || !l.at || l.at < since || packed[no]) continue;
+    if (!l.all || !l.at || l.at < since) continue;
+    // Tekrar baski: siparis gonderilmis / paketlenmis olsa da yeni baskisi paketlenmeyi bekler
+    const tk = tekrarAt(no);
+    if (tk) { if (l.at >= tk && !(orderOf(no) || {}).cancelled) waiting.push(row(no, { at: l.at, hold: holdOf(no) || '', tekrar: true })); continue; }
+    if (packed[no]) continue;
     if (briefFinal(orderOf(no))) continue;
     waiting.push(row(no, { at: l.at, hold: holdOf(no) || '' }));
   }
   for (const [k, at] of Object.entries(packed)) {
     const no = Number(k);
-    if (at >= t0) today.push(row(no, { at, by: by[k] || '', shipped: !!gone[k] && !(orderOf(no) || {}).cancelled }));
+    // Tekrar baski paketi: Shopify'da siparis zaten "gonderildi" oldugu icin yeni "kargoya verildi" bilgisi gelmez; 3 gun rafta gorunur
+    const tk = !!(tkRaw[k] && at >= tkRaw[k] && Date.now() - tkRaw[k] < Hazir.TEKRAR_MS);
+    if (at >= t0) today.push(row(no, { at, by: by[k] || '', shipped: !tk && !!gone[k] && !(orderOf(no) || {}).cancelled, tekrar: tk }));
     // Shopify'da olmayan siparis (baska kanal) icin "kargoya verildi" bilgisi gelmez: 3 gun sonra raftan duser
     const unknown = briefs.has(no) && !orderOf(no);
-    if (!gone[k] && !(unknown && Date.now() - at > 3 * 864e5)) shelf.push(row(no, { at, by: by[k] || '', old: at < t0 }));
+    if (tk ? Date.now() - at < 3 * 864e5 && !(orderOf(no) || {}).cancelled : !gone[k] && !(unknown && Date.now() - at > 3 * 864e5)) shelf.push(row(no, { at, by: by[k] || '', old: at < t0, tekrar: tk }));
   }
   waiting.sort((a, b) => a.at - b.at || a.no - b.no); shelf.sort((a, b) => a.at - b.at || a.no - b.no); today.sort((a, b) => b.at - a.at || b.no - a.no);
   const data = { waiting, shelf, today, since, counts: { waiting: waiting.length, shelf: shelf.length, shelfOld: shelf.filter((x) => x.old).length, today: today.length,

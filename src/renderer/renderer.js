@@ -110,7 +110,7 @@ function orderRow(f) {
       <div class="order-file">${f.isNew ? '<span class="new-dot" title="Yeni"></span>' : ''}${esc(f.name)}</div>
       <div class="order-meta">${i.size ? `<span class="tag">${esc(i.size)}</span>` : ''}${i.color ? `<span class="tag">${esc(colorLabel(i.color))}</span>` : ''}${i.qty > 1 ? `<span class="tag">${i.qty} adet</span>` : ''}</div>
     </div>
-    <div class="order-right">${chip}<span class="muted small">${esc(where)}</span></div>
+    <div class="order-right">${f.tekrar ? '<span class="chip tekrar" title="Kırık ya da kayıp giden sipariş için yeniden basılıyor">Tekrar baskı</span>' : ''}${chip}<span class="muted small">${esc(where)}</span></div>
   </div>`;
 }
 
@@ -161,7 +161,7 @@ function paperHtml(sheet, items) {
     if (i.note || isNoteColor(i.color)) return `<div class="slot note" style="${box}" title="#${esc(i.order)} not kartı (10 × 15 cm)">${inner}${i.wMm / w > 0.2 ? `<span>#${esc(i.order)} · Not kartı</span>` : '<i></i>'}</div>`;
     const q = i.card ? 0 : qtyOf(i.order);
     const fr = i.card ? null : frameOf(i);
-    return `<div class="slot${i.card ? ' card' : ''}${q > 1 ? ' is-multi' : ''}" style="${box}" title="${esc(i.name)}${q > 1 ? ` — bu siparişte ${q} ürün var` : ''}">${inner}<span>${i.card ? 'Kart' : '#' + esc(i.order)}${q > 1 ? ` · ${q} ürün` : ''}${!i.card && noteOf(i.order) ? ' · Not' : ''}</span>${fr ? `<em class="frame ${fr.cls}" title="Çerçeve rengi">${esc(fr.label)}</em>` : ''}</div>`;
+    return `<div class="slot${i.card ? ' card' : ''}${q > 1 ? ' is-multi' : ''}${i.tekrar ? ' is-tekrar' : ''}" style="${box}" title="${esc(i.name)}${i.tekrar ? ' — tekrar baskı' : ''}${q > 1 ? ` — bu siparişte ${q} ürün var` : ''}">${inner}<span>${i.card ? 'Kart' : '#' + esc(i.order)}${i.tekrar ? ' · Tekrar' : ''}${q > 1 ? ` · ${q} ürün` : ''}${!i.card && noteOf(i.order) ? ' · Not' : ''}</span>${fr ? `<em class="frame ${fr.cls}" title="Çerçeve rengi">${esc(fr.label)}</em>` : ''}</div>`;
   }).join('');
   return `<div class="paper" style="aspect-ratio:${w}/${h}">${slots}</div>`;
 }
@@ -179,8 +179,8 @@ async function loadPlan() {
   for (const el of document.querySelectorAll('[data-count="plan"]')) { el.textContent = p.sheets.length; el.classList.toggle('hidden', !p.sheets.length); }
   const sor = (p.held || []).filter((h) => h.sorunlu), pay = (p.held || []).filter((h) => !h.sorunlu);
   $('#planSummary').textContent = (p.count ? `${p.placed} baskı → ${p.sheets.length} sayfa` : 'Dizilecek dosya yok')
-    + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '') + (p.shipped.length ? ` · gönderilmiş ${p.shipped.length} sipariş dizilmedi` : '') + ((p.packed || []).length ? ` · paketlenmiş ${p.packed.length} sipariş dizilmedi` : '');
-  $('#planSummary').title = [(p.shipped || []).length ? 'Gönderilmiş: ' + p.shipped.map((n) => '#' + n).join(', ') : '', (p.packed || []).length ? 'Paketlenmiş: ' + p.packed.map((n) => '#' + n).join(', ') : ''].filter(Boolean).join('\n');
+    + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '') + (p.shipped.length ? ` · gönderilmiş ${p.shipped.length} sipariş dizilmedi` : '') + ((p.packed || []).length ? ` · paketlenmiş ${p.packed.length} sipariş dizilmedi` : '') + ((p.tekrar || []).length ? ` · ${p.tekrar.length} tekrar baskı` : '');
+  $('#planSummary').title = [(p.shipped || []).length ? 'Gönderilmiş: ' + p.shipped.map((n) => '#' + n).join(', ') : '', (p.packed || []).length ? 'Paketlenmiş: ' + p.packed.map((n) => '#' + n).join(', ') : '', (p.tekrar || []).length ? 'Tekrar baskı: ' + p.tekrar.map((n) => '#' + n).join(', ') : ''].filter(Boolean).join('\n');
   renderLab(p); renderHandPick(); renderNoteHint(p);
   $('#sorBox').classList.toggle('hidden', !sor.length);
   $('#sorTitle').textContent = `Sorunlu siparişler (${new Set(sor.map((h) => h.order)).size})`;
@@ -210,9 +210,9 @@ async function loadPlan() {
     html += `<div class="pr-head"><span class="pr-dot pr-${esc(pr.id)}"></span><b>${esc(pr.name)}</b><span class="muted small">${list.length} sayfa · ${list.reduce((a, s) => a + s.items.filter((i) => !i.card && !i.note).length, 0)} baskı${prNotes ? ` · ${prNotes} not kartı` : ''}${pr.sizes && pr.sizes.length ? ' · ' + esc(pr.sizes.join(', ')) : p.mode === 'both' ? ' · diğer ebatlar' : ' · tüm ebatlar'}</span></div>`;
     html += list.map((s) => {
       n++;
-      const notes = s.items.filter((i) => i.note).length, designs = s.items.filter((i) => !i.card && !i.note).length, f = fillOf(s);
+      const notes = s.items.filter((i) => i.note).length, designs = s.items.filter((i) => !i.card && !i.note).length, f = fillOf(s), again = s.items.filter((i) => i.tekrar).length;
       return `<div class="artboard">
-      <div class="artboard-title"><b>Sayfa ${n}</b><span>${designs} baskı${notes ? ` · ${notes} not kartı` : ''}${s.cards ? ` · ${s.cards} kart` : ''} ${fillChip(f)} <span class="muted">${Math.round(usedLen(s) / 10)} cm</span></span></div>
+      <div class="artboard-title"><b>Sayfa ${n}</b><span>${designs} baskı${again ? ` · ${again} tekrar` : ''}${notes ? ` · ${notes} not kartı` : ''}${s.cards ? ` · ${s.cards} kart` : ''} ${fillChip(f)} <span class="muted">${Math.round(usedLen(s) / 10)} cm</span></span></div>
       ${paperHtml(s, s.items)}
     </div>`;
     }).join('');
@@ -322,6 +322,31 @@ $('#handForm').onsubmit = async (e) => {
   if (r.error) return toast(r.error, true);
   handMsg(r);
   $('#handNos').value = [...Object.keys(r.onSheet || {}), ...(r.missing || [])].join(', ');
+  refreshAll();
+};
+// Numarayla indir: tasarimi eksik kalan siparis ya da kirik / kayip giden siparisin tekrar baskisi
+$('#btnByNo').onclick = () => { $('#byNoForm').scrollIntoView({ behavior: 'smooth', block: 'center' }); $('#byNoNos').focus({ preventScroll: true }); };
+function renderByNo(r) {
+  const box = $('#byNoResult'), rows = (r && r.rows) || [];
+  box.classList.toggle('hidden', !rows.length);
+  const cls = { hata: 'err', sayfada: 'wait', tekrar: 'tekrar', ok: 'ok', vazgec: '' };
+  box.innerHTML = rows.map((x) => `<span class="tag ${cls[x.state] || ''}"><b>#${x.no}</b>${x.name ? ' ' + esc(x.name) : ''} · ${esc(x.text)}</span>`).join('');
+}
+$('#byNoForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const el = $('#byNoNos'), btn = e.target.querySelector('button[type="submit"]');
+  if (btn.disabled) return;
+  if (!(el.value.match(/\d+/g) || []).length) return toast('Sipariş numarası yazın (ör. 3155, 3215)', true);
+  btn.disabled = true; btn.textContent = 'İndiriliyor…';
+  let r;
+  try { r = await window.api.byNo(el.value); } catch (err) { r = { error: String(err.message || err) }; }
+  btn.disabled = false; btn.textContent = 'Tasarımını indir';
+  renderByNo(r);
+  if (r.error) return toast(r.error, true);
+  const ok = r.rows.filter((x) => x.state === 'ok' || x.state === 'tekrar'), bad = r.rows.filter((x) => x.state === 'hata'), wait = r.rows.filter((x) => x.state === 'sayfada');
+  el.value = bad.map((x) => x.no).join(', ');   // indirilemeyen numara kutuda kalir: duzeltilip yeniden denenebilir
+  toast(ok.length ? `${ok.length} siparişin tasarımı dizilecek tasarımlara eklendi` + (bad.length ? ` · ${bad.length} sipariş indirilemedi` : '')
+    : bad.length ? 'İndirilemedi; nedeni numaranın yanında yazıyor' : wait.length ? 'Tasarım zaten bir sayfada basılmayı bekliyor' : 'Vazgeçildi', !ok.length && !!bad.length);
   refreshAll();
 };
 // Siradaki siparislerden musteri notu olanlar: not karti hazirlamak icin tek tik (kart hazirsa isaretli)
@@ -443,7 +468,7 @@ function sheetCard(s) {
     return `<div class="sheet-card${s.printedAt ? ' is-printed' : ''}">
       ${preview}
       <div class="sheet-info"><b>${esc(s.name)}</b>${chip}</div>
-      <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card && !i.note).length} baskı` : ''}${m && m.items.some((i) => i.note) ? ` · ${m.items.filter((i) => i.note).length} not kartı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
+      <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card && !i.note).length} baskı` : ''}${m && m.items.some((i) => i.tekrar) ? ` · ${m.items.filter((i) => i.tekrar).length} tekrar` : ''}${m && m.items.some((i) => i.note) ? ` · ${m.items.filter((i) => i.note).length} not kartı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
       ${bad.length ? `<div class="od-warn sor small"><b>Sorunlu sipariş var: ${bad.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın; Photoshop'ta o tasarımı çıkarın ya da sorun çözülünce basın.</span></div>` : ''}
       ${!s.printedAt && s.cancelled && s.cancelled.length ? `<div class="od-warn sor small"><b>İptal edilen sipariş var: ${s.cancelled.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">İptali çıkar, yeniden diz</button></div>` : ''}
       ${!s.printedAt && s.maybe && s.maybe.all ? `<div class="od-warn lab small"><b>Daha önce basılmış olabilir</b><span>${maybeWhy(s.maybe, true)} Basıldıysa “Basıldı işaretle”ye basın.</span></div>` : ''}
@@ -737,17 +762,19 @@ function payCell(o) {
 function printState(o) {
   const sr = sorOf(o.no);
   if (sr) return { key: 'sorunlu', html: `<span class="chip err">Sorunlu</span><div class="sub">${esc(sr.not || 'baskı durduruldu')}</div>` };
+  // Tekrar baski (kirik / kayip): siparis gonderilmis ya da paketlenmis olsa da yeni baskisinin durumu gosterilir
+  const tk = o.tekrarAt ? '<span class="chip tekrar">Tekrar baskı</span> ' : '';
   // Shopify'da "gonderildi" = basildi, paketlendi, gonderildi
-  if (o.fulfillment === 'FULFILLED') return { key: 'printed', html: '<span class="chip printed">Gönderildi</span>' };
+  if (!tk && o.fulfillment === 'FULFILLED') return { key: 'printed', html: '<span class="chip printed">Gönderildi</span>' };
   // Paketlenmis = basilmis (paketlendikten sonra tasarimi duzeltilen siparis haric)
-  if (o.packedAt && !(o.refreshedAt >= o.packedAt)) return { key: 'printed', html: '<span class="chip printed">Paketlendi</span>' };
+  if (!tk && o.packedAt && !(o.refreshedAt >= o.packedAt)) return { key: 'printed', html: '<span class="chip printed">Paketlendi</span>' };
   const l = o.local;
-  if (!l || !l.files.length) return { key: 'nofile', html: '<span class="muted small">Dosya yok</span>' };
+  if (!l || !l.files.length) return { key: 'nofile', html: tk + '<span class="muted small">Dosya yok</span>' };
   const n = l.files.filter((f) => f.printed).length;
-  if (n === l.files.length) return { key: 'printed', html: '<span class="chip printed">Basıldı</span>' };
+  if (n === l.files.length) return { key: 'printed', html: tk + '<span class="chip printed">Basıldı</span>' };
   if (o.hold) return { key: 'hold', html: `<span class="chip hold">${/iptal|iade/i.test(o.hold) ? 'Basılmayacak' : 'Ödeme bekleniyor'}</span><div class="sub">${esc(o.hold)}</div>` };
   const sheets = [...new Set(l.files.flatMap((f) => f.sheets))];
-  return { key: 'unprinted', html: `<span class="chip ${n ? 'partial' : 'unprinted'}">${n ? `Kısmen (${n}/${l.files.length})` : 'Basılmadı'}</span><div class="sub">${sheets.length ? esc(sheets.join(', ')) : 'Sırada'}</div>` };
+  return { key: 'unprinted', html: `${tk}<span class="chip ${n ? 'partial' : 'unprinted'}">${n ? `Kısmen (${n}/${l.files.length})` : 'Basılmadı'}</span><div class="sub">${sheets.length ? esc(sheets.join(', ')) : 'Sırada'}</div>` };
 }
 function renderOrdersPage() {
   const q = ($('#ordSearch').value || '').trim().toLocaleLowerCase('tr');
@@ -1681,7 +1708,8 @@ function renderPk() {
   }
   const sec = [];
   if (!PK.done && v.state !== 'stop' && (a.kind === 'print' || a.kind === 'buy')) sec.push(`<button type="button" class="btn ghost small" data-pknolabel="1" ${ready ? '' : 'disabled'} title="Fiş elinizdeyse (önceden basıldıysa) yeniden yazdırmadan paketlendi işaretler">Fiş yazdırmadan paketle</button>`);
-  if (c.type && (PK.done || c.labelAt || v.stops.some((x) => x.code === 'paketlendi'))) sec.push('<button type="button" class="btn ghost small" data-pkreprint="1">Fişi tekrar yazdır</button>');
+  // Yeniden gonderilecek tekrar baskida eldeki fis ilk gonderinindir: yeniden yazdirma dugmesi gosterilmez
+  if (c.type && !v.resend && (PK.done || c.labelAt || v.stops.some((x) => x.code === 'paketlendi'))) sec.push('<button type="button" class="btn ghost small" data-pkreprint="1">Fişi tekrar yazdır</button>');
   if (PK.done || v.stops.some((x) => x.code === 'paketlendi')) sec.push('<button type="button" class="btn ghost small" data-pkundo="1" title="Yanlışlıkla işaretlendiyse geri alır">Paketlendi işaretini kaldır</button>');
   if (v.stops.some((x) => x.code === 'sorunlu')) sec.push('<button type="button" class="btn ghost small" data-view="sorunlu">Sorunlu siparişler</button>');
   if (v.stops.some((x) => x.code === 'adres')) sec.push('<button type="button" class="btn ghost small" data-view="adres">Adres hataları</button>');
@@ -1840,7 +1868,7 @@ function renderPkList() {
     const fr = (r.frames || []).map((f) => `<span class="pk-fr ${esc(f.cls)}">${esc(f.label || '—')} ${esc(f.size)}${f.qty > 1 ? ' ×' + f.qty : ''}</span>`).join('') || '<span class="muted small">—</span>';
     const kargo = !r.known ? '<span class="muted small">—</span>' : r.cod ? '<span class="chip cod">Kapıda ödeme</span>' : '<span class="chip ship">Standart kargo</span>';
     const when = `${fmtD(r.at)}<div class="sub">${agoText(r.at)}${r.by ? ' · ' + esc(r.by) : ''}</div>`;
-    const flags = (r.sorunlu ? '<span class="chip err">Sorunlu</span>' : '') + (r.hold ? `<span class="chip hold">${esc(r.hold)}</span>` : '') + (r.note ? '<span class="tag note-t">Not</span>' : '')
+    const flags = (r.tekrar ? '<span class="chip tekrar" title="Kırık ya da kayıp giden sipariş için yeniden basıldı">Tekrar baskı</span>' : '') + (r.sorunlu ? '<span class="chip err">Sorunlu</span>' : '') + (r.hold ? `<span class="chip hold">${esc(r.hold)}</span>` : '') + (r.note ? '<span class="tag note-t">Not</span>' : '')
       + (PK_TAB === 'shelf' && r.old ? '<span class="chip cod">Önceki günden</span>' : '') + (PK_TAB === 'today' && r.shipped ? '<span class="chip printed">Kargoya verildi</span>' : '');
     const act = PK_TAB === 'waiting' ? `<button class="btn small" data-pkload="${r.no}">Paketle</button>` : `<button class="btn ghost small" data-pkundo="${r.no}" title="Paketlendi işaretini kaldır">Geri al</button>`;
     return `<tr class="${r.sorunlu || r.hold ? 'held' : ''}${r.qty > 1 ? ' is-multi' : ''}">

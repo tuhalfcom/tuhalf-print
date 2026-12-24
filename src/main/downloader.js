@@ -5,7 +5,7 @@ const path = require('path');
 const { Readable } = require('stream');
 const { pipeline } = require('stream/promises');
 const { sizeAndColor, buildName, isNoteName } = require('./naming');
-const { orderDayFolderName, sizeDirName, workDirs, listOrders } = require('./folders');
+const { orderDayFolderName, sizeDirName, workDirs, listOrders, listDayFolders, listImages } = require('./folders');
 
 const QUERY = `query($cursor: String, $search: String) {
   orders(first: 50, after: $cursor, query: $search, sortKey: CREATED_AT) {
@@ -275,6 +275,66 @@ async function replaceDesign(l, { trash, requeue }) {
   } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } throw e; }
 }
 
+// ---------- Numarayla indir / tekrar baski ----------
+// Tek tasarimi her zaman yeniden indirir. Yerelde eski kopyasi varsa (old) once yenisi iner, sonra eskisi kaldirilir:
+// indirme yarida kalirsa eldeki dosya kaybolmaz. Donus: yeni dosyanin adi.
+async function fetchDesign({ url, dir, stem, old, trash }) {
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = path.join(dir, await downloadFile(fresh(url), dir, '.yeni-' + stem));
+  try {
+    if (old && fs.existsSync(old)) await trash(old);
+    const target = path.join(dir, stem + path.extname(tmp));
+    if (fs.existsSync(target)) await trash(target);
+    fs.renameSync(tmp, target);
+    return path.basename(target);
+  } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* */ } throw e; }
+}
+// Bu adlardaki dosyalar yerelde nerede? ad -> { pending, done }  (butun gun klasorleri; siradaki ve _Dizildi)
+function localCopies(root, stems) {
+  const out = new Map();
+  for (const f of listDayFolders(root)) for (const d of workDirs(f.path)) {
+    for (const [dir, key] of [[d, 'pending'], [path.join(d, '_Dizildi'), 'done']]) for (const x of listImages(dir)) {
+      const st = x.name.slice(0, x.name.length - path.extname(x.name).length);
+      if (!stems.has(st)) continue;
+      const cur = out.get(st) || { pending: null, done: null };
+      if (!cur[key] || x.mtime > cur[key].mtime) cur[key] = x;
+      out.set(st, cur);
+    }
+  }
+  return out;
+}
+/**
+ * Yazilan siparis numarasinin tasarimlarini indirir ve dizilecekler arasina koyar ("numarayla indir" / tekrar baski).
+ *   yerelde yok            -> siparisin geldigi gunun klasorune iner
+ *   sirada bekliyor        -> dosyasi yenilenir (ikinci kopya olusmaz)
+ *   dizilmis, sayfasi basilmamis -> dokunulmaz; sayfa adi doner (o sayfa basilinca is biter)
+ *   dizilmis ve basilmis   -> yenisi iner, yeniden siraya girer (eski kopya kaldirilir)
+ * @param o.items      printItems() sonucu
+ * @param o.openSheets (dosyaAdi) => [bu dosyanin durdugu, henuz BASILMAMIS sayfalarin adi]
+ * @param o.arranged   { dosyaAdi: dizilen kopya } yerinde guncellenir
+ * @returns { files: [inen dosya adi], kept: sirada olup yenilenen sayisi, onSheet: [sayfa adi] }
+ */
+async function fetchOrderDesigns(o) {
+  const names = o.items.map((it, i) => buildName(o.no, it, i + 1, o.items.length));
+  const copies = localCopies(o.root, new Set(names));
+  const dayDir = path.join(o.root, orderDayFolderName(o.createdAt));
+  const out = { files: [], kept: 0, onSheet: [] };
+  for (let i = 0; i < o.items.length; i++) {
+    const it = o.items[i], stem = names[i], cp = copies.get(stem) || {};
+    if (cp.pending) { out.files.push(await fetchDesign({ url: it.url, dir: path.dirname(cp.pending.path), stem, old: cp.pending.path, trash: o.trash })); out.kept++; continue; }
+    if (cp.done) {
+      const on = (o.openSheets && o.openSheets(cp.done.name)) || [];
+      if (on.length) { for (const n of on) if (!out.onSheet.includes(n)) out.onSheet.push(n); continue; }
+      out.files.push(await fetchDesign({ url: it.url, dir: path.dirname(path.dirname(cp.done.path)), stem, old: cp.done.path, trash: o.trash }));
+      if (o.arranged) delete o.arranged[cp.done.name];
+      continue;
+    }
+    const sub = sizeDirName(it.size);
+    out.files.push(await fetchDesign({ url: it.url, dir: sub ? path.join(dayDir, sub) : dayDir, stem, trash: o.trash }));
+  }
+  return out;
+}
+
 // Duzenlenen siparis: beklenen dosya adlari yerelde yoksa eski dosyalar baski sirasindan cikarilir (_Duzenlendi) ve yenileri indirilir
 async function syncEdited(cfg, o, orderNo, result, log) {
   const { items } = printItems(o.lineItems.nodes, cfg.colorWords);
@@ -522,4 +582,4 @@ async function fetchOrderBriefs(cfg, nos) {
   }).filter((o) => want.has(o.no));
 }
 
-module.exports = { designLinks, findStale, replaceDesign, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };
+module.exports = { designLinks, findStale, replaceDesign, fetchDesign, fetchOrderDesigns, localCopies, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderForPack, fetchOrderBriefs, isCodText };

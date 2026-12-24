@@ -56,7 +56,9 @@ FILES = [
 items = []
 for fn, size, name, num, bg, fg, ac in FILES:
     r = (30, 42) if size == '30x42' else (5, 7)
-    poster(os.path.join(dayp, size, '_Dizildi', fn), name, num, bg, fg, ac, r)
+    fp = os.path.join(dayp, size, '_Dizildi', fn)
+    poster(fp, name, num, bg, fg, ac, r)
+    t4 = (now - timedelta(hours=4)).timestamp(); os.utime(fp, (t4, t4))   # dosya, sayfa hazirlanmadan once inmistir
     items.append({'fileName': fn, 'name': fn[:-4]})
 # 3320: indirildi ama henuz dizilmedi (baski sirasinda bekliyor)
 poster(os.path.join(dayp, '30x42', '3320-30x42-Siyah.png'), 'KAAN', '22', '#1f2d24', '#ffffff', '#26382c', (30, 42))
@@ -67,7 +69,7 @@ printed = {}
 half = len(items) // 2
 for n, part in enumerate([items[:half], items[half:]], 1):
     psd = os.path.join(sheets, f'Sayfa-{n}.psd'); open(psd, 'wb').write(b'8BPS')
-    json.dump({'items': part, 'createdAt': ms(now - timedelta(hours=3))}, open(psd[:-4] + '.json', 'w'))
+    json.dump({'items': part, 'created': ms(now - timedelta(hours=3)), 'createdAt': ms(now - timedelta(hours=3))}, open(psd[:-4] + '.json', 'w'))
     printed[psd] = ms(now - timedelta(hours=2, minutes=10 * n))
 
 y = now - timedelta(days=1)

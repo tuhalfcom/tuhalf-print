@@ -774,6 +774,93 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(it.order, 3300); assert.strictEqual(it.mtime, 1700000000000);
     fs.rmSync(rt, { recursive: true, force: true });
   });
+
+  console.log('Numarayla indir / tekrar baski');
+  await t('tekrar baski istegi: siparis yeniden paketlenene kadar (en fazla 14 gun) acik; paketleme ve fis engeli kalkar', () => {
+    const G = 864e5, now = 100 * G;
+    const d = { tekrar: { 1: now - G, 2: now - G, 3: now - 20 * G, 4: now - G }, packed: { 1: now - 5 * G, 2: now - 3600e3, 3: now - 30 * G }, labeled: { 4: { at: now - 9 * G, seen: now - 9 * G, t: 'gel' } } };
+    assert.strictEqual(Hz.tekrar(d, 1, now), now - G);     // eski paketleme istegi kapatmaz
+    assert.strictEqual(Hz.tekrar(d, 2, now), 0);           // istekten SONRA paketlenmis: is bitti
+    assert.strictEqual(Hz.tekrar(d, 3, now), 0);           // suresi dolmus
+    assert.strictEqual(Hz.tekrar(d, 9, now), 0); assert.strictEqual(Hz.tekrar({}, 1, now), 0); assert.strictEqual(Hz.tekrar(null, 1, now), 0);
+    const live = { tekrar: { 1: Date.now() - 1000, 4: Date.now() - 1000 }, packed: { 1: Date.now() - 5 * G }, labeled: { 4: { at: Date.now() - 9 * G, seen: 1, t: 'gel' } } };
+    assert.strictEqual(Hz.packed(live, 1), 0);             // tekrar baski: "paketlendi" tasarimi durdurmaz
+    assert.strictEqual(Hz.info(live, 4), null);            // fisi yazdirilmis diye de sorulmaz
+    assert.strictEqual(Hz.info(live, 1), null);
+    assert.ok(Hz.packed({ packed: { 1: 5000 } }, 1) === 5000 && Hz.info({ labeled: live.labeled }, 4));   // istek yoksa eskisi gibi
+  });
+  await t('ortak durum: tekrar baski istegi diger bilgisayara gecer, en yeni istek kalir, eskiyen silinir', () => {
+    const Sh = require('../src/main/shared'), G = 864e5, now = 100 * G;
+    let r = Sh.merge({}, { tekrar: { 3155: now - 1000 } }, { root: '/x', station: 'Ofis', now });
+    r = Sh.merge(r.S, {}, { root: '/y', station: 'Baski', now });
+    assert.deepStrictEqual(r.L.tekrar, { 3155: now - 1000 });
+    r = Sh.merge(r.S, { tekrar: { 3155: now - 5000, 3160: now - 40 * G } }, { root: '/y', station: 'Baski', now });
+    assert.deepStrictEqual(r.L.tekrar, { 3155: now - 1000 });
+    assert.deepStrictEqual(Sh.merge({ v: 1 }, {}, { root: '/x', station: 'Eski', now }).L.tekrar, {});   // eski surumun yazdigi dosya
+  });
+  await t('paketleme: tekrar baski gonderilmis / paketlenmis diye durmaz; yeniden gonderilecekse eski fis yazdirilmaz', () => {
+    const T = Date.now();
+    // 1) kargoya verilmis siparis yeniden gonderilecek
+    const a = V({ order: ord({ fulfillment: 'FULFILLED' }), cargo: gel({ kind: 'done', shipped: true, labelAt: T - 9e8 }), packed: { at: T - 9e8, by: 'Paket-1' }, tekrar: T - 1000 });
+    assert.strictEqual(a.state, 'warn'); assert.deepStrictEqual(a.stops, []); assert.strictEqual(a.resend, true);
+    assert.deepStrictEqual(a.warns.map((w) => w.code), ['tekrar']); assert.match(a.warns[0].text, /yeniden gönderilecek/);
+    assert.deepStrictEqual(Paket.actionOf(a, gel({ kind: 'done', shipped: true, labelAt: T - 9e8 })).kind, 'nolabel');
+    // adresi bozuk / kargo kaydi olmayan eski gonderi tekrar baskiyi durdurmaz (eldeki kayit ilk gonderinin)
+    assert.strictEqual(V({ order: ord({ fulfillment: 'FULFILLED' }), cargo: { type: null, shipped: true }, tekrar: T }).warns.length, 1);
+    // 2) paketlenmis ama henuz gitmemis: paket acilir, kargo fisi ayni kalir
+    const b = V({ packed: { at: T - 3600e3, by: 'Paket-1' }, cargo: gel({ labelAt: T - 3600e3 }), tekrar: T - 1000 });
+    assert.strictEqual(b.state, 'warn'); assert.strictEqual(b.resend, false); assert.match(b.warns[0].text, /eski baskıyı çıkarıp/);
+    assert.strictEqual(Paket.actionOf(b, gel({ labelAt: T - 3600e3 })).kind, 'mark');
+    // 3) iptal ve sorunlu yine durdurur; istek yoksa eski davranis
+    assert.deepStrictEqual(V({ order: ord({ cancelled: true, fulfillment: 'FULFILLED' }), tekrar: T }).stops.map((x) => x.code), ['iptal']);
+    assert.deepStrictEqual(V({ sorunlu: { not: 'x' }, tekrar: T }).stops.map((x) => x.code), ['sorunlu']);
+    assert.deepStrictEqual(V({ packed: { at: T - 1000 }, tekrar: 0 }).stops.map((x) => x.code), ['paketlendi']);
+    assert.strictEqual(V({}).resend, false);
+  });
+  await t('serit: tekrar baskida siparis numarasinin yaninda TEKRAR yazar, barkod ayni kalir', () => {
+    const base = { order: 3155, urun: 0, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 1 };
+    const a = Kod.makeStrip(base, { dpi: 300 }), b = Kod.makeStrip({ ...base, tekrar: true }, { dpi: 300 });
+    assert.strictEqual(a.text, '#3155 NATUREL 50X70'); assert.strictEqual(b.text, '#3155 TEKRAR NATUREL 50X70');
+    assert.strictEqual(a.code, b.code);
+    // dar tasarimda yazi sondan kisalir: TEKRAR, renkten ve olcuden once gelir
+    const dar = Kod.makeStrip({ ...base, tekrar: true }, { dpi: 300, maxWidthPx: 760 });
+    assert.ok(dar && dar.text.startsWith('#3155 TEKRAR') && dar.text.length < b.text.length, dar && dar.text);
+  });
+  await t('numarayla indir: yoksa gun klasorune iner; siradaysa yenilenir; basilmamis sayfadaysa dokunulmaz; basilmissa yeniden siraya girer', async () => {
+    const D = require('../src/main/downloader');
+    const rt = path.join(root, 'by-no'), at = new Date(2026, 11, 20, 22, 58).toISOString();
+    const items = [{ url: conf._baseUrl + '/f/a.png', size: '50x70', color: 'Naturel', qty: 1 }, { url: conf._baseUrl + '/f/b.png', size: '30x42', color: 'Siyah', qty: 1 }];
+    const rm = async (p) => fs.rmSync(p);
+    const day = path.join(rt, '20-12-26-SIPARISLER'), f1 = path.join(day, '50x70', '3155-50x70-Naturel-Urun-1.png'), f2 = path.join(day, '30x42', '3155-30x42-Siyah-Urun-2.png');
+    // 1) yerelde yok: siparisin geldigi gunun klasorune, ebat alt klasorune
+    let r = await D.fetchOrderDesigns({ root: rt, no: 3155, createdAt: at, items, trash: rm, arranged: {} });
+    assert.deepStrictEqual(r, { files: ['3155-50x70-Naturel-Urun-1.png', '3155-30x42-Siyah-Urun-2.png'], kept: 0, onSheet: [] });
+    assert.ok(fs.existsSync(f1) && fs.existsSync(f2));
+    assert.deepStrictEqual(F.pendingItems(rt, [], {}).items.map((i) => i.fileName), ['3155-50x70-Naturel-Urun-1.png', '3155-30x42-Siyah-Urun-2.png']);
+    // 2) sirada bekliyor: yenilenir, ikinci kopya olusmaz
+    fs.writeFileSync(f1, 'eski');
+    r = await D.fetchOrderDesigns({ root: rt, no: 3155, createdAt: at, items, trash: rm, arranged: {} });
+    assert.strictEqual(r.kept, 2); assert.deepStrictEqual(fs.readdirSync(path.dirname(f1)), ['3155-50x70-Naturel-Urun-1.png']);
+    assert.notStrictEqual(fs.readFileSync(f1, 'utf8'), 'eski');
+    // 3) dizilmis: biri basilmamis sayfada (dokunulmaz), digeri basilmis (yeniden siraya girer, eski kopya kalkar)
+    F.moveToArranged(f1); F.moveToArranged(f2);
+    const arranged = { '3155-30x42-Siyah-Urun-2.png': 1, 'baska.png': 1 };
+    r = await D.fetchOrderDesigns({ root: rt, no: 3155, createdAt: at, items, trash: rm, arranged, openSheets: (n) => (n.includes('50x70') ? ['Sayfa-07'] : []) });
+    assert.deepStrictEqual(r, { files: ['3155-30x42-Siyah-Urun-2.png'], kept: 0, onSheet: ['Sayfa-07'] });
+    assert.ok(fs.existsSync(f2) && !fs.existsSync(path.join(path.dirname(f2), '_Dizildi', path.basename(f2))), 'basilmis tasarim siraya donmedi');
+    assert.ok(!fs.existsSync(f1) && fs.existsSync(path.join(path.dirname(f1), '_Dizildi', path.basename(f1))), 'sayfada bekleyen tasarima dokunuldu');
+    assert.deepStrictEqual(arranged, { 'baska.png': 1 });
+    // 4) isi bitmis siparis (tekrar baski): basilmamis gorunen eski sayfaya bakilmaz
+    r = await D.fetchOrderDesigns({ root: rt, no: 3155, createdAt: at, items, trash: rm, arranged: {}, openSheets: null });
+    assert.strictEqual(r.files.length, 2); assert.ok(fs.existsSync(f1) && fs.existsSync(f2));
+    assert.deepStrictEqual(fs.readdirSync(path.join(path.dirname(f1), '_Dizildi')), []);
+    // 5) eski dosya kaldirilamazsa (acik): eldeki durur, gecici dosya kalmaz
+    await assert.rejects(D.fetchOrderDesigns({ root: rt, no: 3155, createdAt: at, items, trash: async () => { throw new Error('kilitli'); }, arranged: {} }), /kilitli/);
+    assert.deepStrictEqual(fs.readdirSync(path.dirname(f1)).filter((x) => x !== '_Dizildi'), ['3155-50x70-Naturel-Urun-1.png']);
+    // yerel kopyalar: sirada / dizilmis ayrimi
+    const cp = D.localCopies(rt, new Set(['3155-50x70-Naturel-Urun-1', '3155-30x42-Siyah-Urun-2', 'yok']));
+    assert.ok(cp.get('3155-50x70-Naturel-Urun-1').pending && !cp.get('3155-50x70-Naturel-Urun-1').done && !cp.has('yok'));
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

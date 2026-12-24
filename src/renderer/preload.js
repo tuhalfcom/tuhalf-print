@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('api', {
   markPrinted: (p, on) => ipcRenderer.invoke('mark-printed', p, on),
   redownload: (from, unshipped) => ipcRenderer.invoke('redownload', from, unshipped),
   handPrinted: (t) => ipcRenderer.invoke('hand-printed', t),
+  byNo: (t) => ipcRenderer.invoke('by-no', t),
   labeledResolve: (o) => ipcRenderer.invoke('labeled-resolve', o),
   noteGet: (no) => ipcRenderer.invoke('note-get', no),
   noteSave: (o) => ipcRenderer.invoke('note-save', o),

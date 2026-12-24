@@ -1035,3 +1035,15 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .kod-tip.on .kod-dot { background: var(--ok); }
 @media (max-width: 1180px) { .pk-body { grid-template-columns: minmax(0, 1fr) 310px; } .pk-piece { width: 170px; } }
 .auto-act { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 8px; }
+
+/* Numarayla indir / tekrar baski */
+.chip.tekrar { background: rgba(190, 75, 219, .18); color: #e7a8f7; }
+.tag.tekrar { background: rgba(190, 75, 219, .16); color: #e7a8f7; }
+.tag.ok { background: rgba(52, 195, 143, .14); color: #7fe0b6; }
+.tag.wait { background: rgba(240, 163, 58, .16); color: #f6c07a; }
+.tag b { font-weight: 700; }
+.paper .slot.is-tekrar { outline: 2px solid #be4bdb; outline-offset: -2px; z-index: 1; }
+.paper .slot.is-tekrar span { background: #be4bdb; color: #fff; }
+.by-note { flex: 1 1 260px; min-width: 0; }
+#byNoResult .tag { line-height: 20px; padding: 2px 9px; }
+.order-right .chip.tekrar, .pk-flags .chip.tekrar { margin-right: 6px; }

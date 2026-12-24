@@ -70,9 +70,11 @@ function gunSaat(t) {
 /**
  * Paket kapatilabilir mi?
  * ctx: { no, order (Shopify'dan, yoksa null), shopError, pieces, missing, localCount, scan (parseCode sonucu),
- *        sorunlu: {not, by}|null, packed: {at, by}|null, cargo: {type, kind, labelAt, addrError, canBuy, paid, hasOffer}|null }
- * Donus: { state: 'stop' | 'warn' | 'ok', stops: [{code, title, text}], warns: [{code, text}], scan }
+ *        sorunlu: {not, by}|null, packed: {at, by}|null, cargo: {type, kind, labelAt, addrError, canBuy, paid, hasOffer}|null,
+ *        tekrar: istek ani | 0 (tekrar baski: isi bitmis siparis bilerek yeniden basildi) }
+ * Donus: { state: 'stop' | 'warn' | 'ok', stops: [{code, title, text}], warns: [{code, text}], scan, resend }
  *   stop: paketlenmez (iptal, sorunlu, zaten paketlendi...).  warn: personel bilerek onaylarsa paketlenir.
+ *   resend: tekrar baski yeniden KARGOYA verilecek (ilk gonderi gitmis): eski fis kullanilmaz, bu ekrandan fis cikmaz.
  */
 function verdict(ctx) {
   const stops = [], warns = [];
@@ -96,8 +98,14 @@ function verdict(ctx) {
   // "Gonderildi": kargo firmasi paketi teslim alinca olusur. Geliver'de etiket alinmis ama paket hala ofisteyse
   // (kind: ready) Shopify'daki durum ne derse desin paket gitmemistir.
   const shipped = !!c.shipped || !!(o && o.fulfillment === 'FULFILLED' && !(c.type === 'geliver' && c.kind === 'ready'));
-  if (ctx.packed) stop('paketlendi', 'Zaten paketlendi', `${gunSaat(ctx.packed.at)}${ctx.packed.by ? ' · ' + ctx.packed.by : ''}. İkinci kez paketlemeyin; elinizdeki baskı fazladan basılmış olabilir.`);
-  else if (shipped) stop('gonderildi', 'Zaten kargoya verilmiş', 'Bu sipariş “Gönderildi” görünüyor. Elinizdeki baskı ikinci kez basılmış olabilir; paketlemeyin.');
+  // Tekrar baski (kirik / kayip): onceki paket ya da gonderi bu baskiyi durdurmaz; personel bilerek onaylar
+  const tk = !!ctx.tekrar;
+  if (ctx.packed && !tk) stop('paketlendi', 'Zaten paketlendi', `${gunSaat(ctx.packed.at)}${ctx.packed.by ? ' · ' + ctx.packed.by : ''}. İkinci kez paketlemeyin; elinizdeki baskı fazladan basılmış olabilir.`);
+  else if (shipped && !tk) stop('gonderildi', 'Zaten kargoya verilmiş', 'Bu sipariş “Gönderildi” görünüyor. Elinizdeki baskı ikinci kez basılmış olabilir; paketlemeyin.');
+  const resend = tk && shipped;
+  if (tk) warns.push({ code: 'tekrar', text: resend
+    ? 'Tekrar baskı: bu sipariş daha önce kargoya verildi, yeniden gönderilecek. İlk gönderinin fişi kullanılmaz; yeni gönderinin kargo fişini ayrıca hazırlayın.'
+    : 'Tekrar baskı: bu sipariş daha önce paketlenmişti. Paketteki eski baskıyı çıkarıp bunu koyun.' });
   // okutulan baski siparisin guncel haliyle uyusuyor mu (Shopify'a ulasilamadiysa: indirilen en yeni dosyalarla)
   const rs = resolveScan(ctx.pieces, ctx.scan);
   if (rs && rs.gone && !o) warns.push({ code: 'degisti-uyari', text: 'Okutulan baskı indirilen dosyalarla eşleşmedi. Ürünü ekrandaki listeyle karşılaştırın.' });
@@ -105,8 +113,8 @@ function verdict(ctx) {
   else if (rs && rs.stale) stop('degisti', 'Sipariş değişmiş', `Elinizdeki baskı eski ölçü ya da renk için basılmış. Güncel sipariş: ${rs.piece.size}${rs.piece.frame.label ? ' ' + rs.piece.frame.label : ''}. Yeni baskıyı bekleyin.`);
   else if (rs && rs.moved) warns.push({ code: 'degisti-uyari', text: 'Sipariş basıldıktan sonra değiştirilmiş. Ürünleri ekrandaki listeyle tek tek karşılaştırın.' });
   if (ctx.missing) warns.push({ code: 'tasarim-yok', text: 'Bu siparişte tasarımı henüz hazırlanmamış bir ürün var; eksik olabilir.' });
-  // kargo
-  if (!stops.length) {
+  // kargo (yeniden gonderilecek tekrar baskida eldeki kargo kaydi ilk gonderiye aittir: bakilmaz)
+  if (!stops.length && !resend) {
     if (c.addrError && !c.labelAt) stop('adres', 'Adres hatası', `${c.addrError}. Kargo fişi alınamıyor; önce “Adres hataları” ekranından düzeltin.`);
     else if (!c.type && !o) { /* siparis bilgisi yok: yukaridaki uyari bunu da soyler */ }
     else if (!c.type) warns.push({ code: 'kargo-yok', text: c.error ? `Kargo bilgisi alınamadı (${c.error}). Yeniden okutun; bu haliyle fiş yazdırılamaz.` : 'Kargo kaydı bulunamadı; fiş bu ekrandan yazdırılamaz.' });
@@ -115,7 +123,7 @@ function verdict(ctx) {
       else if (!c.hasOffer) warns.push({ code: 'teklif-yok', text: 'Geliver\'de HepsiJet teklifi yok; kargoyu Geliver panelinden alın.' });
     }
   }
-  return { state: stops.length ? 'stop' : warns.length ? 'warn' : 'ok', stops, warns, scan: rs && rs.piece ? { key: rs.piece.key, exact: !!rs.exact } : null };
+  return { state: stops.length ? 'stop' : warns.length ? 'warn' : 'ok', stops, warns, scan: rs && rs.piece ? { key: rs.piece.key, exact: !!rs.exact } : null, resend };
 }
 
 // Enter'a basilinca ne olacak
@@ -123,6 +131,7 @@ function verdict(ctx) {
 //   buy: once HepsiJet etiketi alinir (ucretli, onay sorulur)   nolabel: fissiz paketlendi   none: paketlenmez
 function actionOf(v, cargo) {
   if (v.state === 'stop') return { kind: 'none', label: '' };
+  if (v.resend) return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Tekrar baskı · kargo fişi bu ekrandan çıkmaz' };
   const c = cargo || {};
   if (!c.type) return { kind: 'nolabel', label: 'Fişsiz paketlendi işaretle' };
   if (c.labelAt) return { kind: 'mark', label: 'Paketlendi', sub: `Fiş ${gunSaat(c.labelAt)} yazdırılmış` };
