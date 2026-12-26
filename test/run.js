@@ -1205,6 +1205,27 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(Ty.parseSku('kgs_1087194_7620302'), { cid: 1087194, vid: 7620302 });
     assert.deepStrictEqual(Ty.parseSku('Stok kodu: KGS-1087194-7620302 '), { cid: 1087194, vid: 7620302 });
     assert.strictEqual(Ty.parseSku('1087194_7620302'), null); assert.strictEqual(Ty.parseSku('Sarı Lacivert'), null);
+    // Trendyol'daki stok kodu ve barkod: urun numarasi, cerceve, ebat
+    assert.deepStrictEqual(Ty.parseTyCode('TH-8124218507325-SYH-50x70'), { pid: '8124218507325', color: 'Siyah', size: '50x70' });
+    assert.deepStrictEqual(Ty.parseTyCode(' stok kodu: th-8124218507325-ntr-30x42\n'), { pid: '8124218507325', color: 'Naturel', size: '30x42' });
+    assert.deepStrictEqual(Ty.parseTyCode('TH-818799-BYZ-21x30'), { pid: '818799', color: 'Beyaz', size: '21x30' });
+    assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325SYH5070'), { pid: '8124218507325', color: 'Siyah', size: '50x70' });
+    assert.deepStrictEqual(Ty.parseTyCode('Barkod THTB7698726748221NTR1521.'), { pid: '7698726748221', color: 'Naturel', size: '15x21' });
+    assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ70100'), { pid: '8124218507325', color: 'Beyaz', size: '70x100' });
+    assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ100140'), { pid: '8124218507325', color: 'Beyaz', size: '100x140' });
+    assert.deepStrictEqual(Ty.parseTyCode('TH-8124218507325-CVZ-50x70'), { pid: '8124218507325', color: '', size: '50x70' });   // bilinmeyen cerceve kodu
+    for (const bad of ['', 'kgs_1087200_7620303', 'baba 1 çocuk', '10731080069', 'TH-VG-BADEM-SYH-50x70', 'XTH-8124218507325-SYH-50x70', 'TH-8124218507325-SYH-50x70X', 'TH-8124218507325-SYH', 'THTB8124218507325SYH50']) assert.strictEqual(Ty.parseTyCode(bad), null, bad);
+    { const list = [{ id: 1087194, name: 'A', pid: '8124218507325' }, { id: 1087195, name: 'B', pid: '8124218507326' }, { id: 818799, name: 'C', pid: '7698726748221' }, { id: 5, name: 'D', pid: '' }];
+      assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-8124218507326-SYH-50x70')).id, 1087195);   // magazadaki urun numarasi
+      assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-818799-SYH-50x70')).id, 818799);            // Teeinblue urun numarasi (ilk yuklenen urun)
+      assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-7698726748221-SYH-50x70')).id, 818799);
+      assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-7516831121469-SYH-50x70')), null);
+      assert.strictEqual(Ty.campaignOfCode(list, null), null); assert.strictEqual(Ty.campaignOfCode([{ id: 9, name: 'pid yok' }], { pid: '' }), null);
+      const vs = [{ id: 1, size: '50x70', color: 'Siyah' }, { id: 2, size: '50x70', color: 'Beyaz' }, { id: 3, size: '30x42', color: 'Siyah' }, { id: 4, size: '30x42', color: 'siyah' }];
+      assert.strictEqual(Ty.variantOfCode(vs, { pid: 'x', color: 'Beyaz', size: '50x70' }).id, 2);
+      assert.strictEqual(Ty.variantOfCode(vs, { pid: 'x', color: 'Siyah', size: '30x42' }), null);   // iki secenek uyuyor: tahmin edilmez
+      assert.strictEqual(Ty.variantOfCode(vs, { pid: 'x', color: '', size: '50x70' }), null);
+      assert.strictEqual(Ty.variantOfCode(vs, { pid: 'x', color: 'Naturel', size: '50x70' }), null); assert.strictEqual(Ty.variantOfCode(null, null), null); }
   });
   await t('trendyol: paketleme — Shopify\'da aranmaz, kargo fişi istenmez; silinen, düzeltilen ve eski baskı durur', () => {
     const Paket = require('../src/main/paket'), Kod = require('../src/main/kod');
@@ -1285,7 +1306,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     for (const sse of ['yok', 'hep', 'sira']) {
       const s = mcp({ sse, tools: { 'list-campaigns-tool': (a) => ({ data: [{ id: 1, name: 'A' }], total: 1, per_page: a.per_page, current_page: 1, last_page: 1 }), yapili: () => ({ __structured: { tamam: true } }) } });
       const c = s.client();
-      assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A' }], sse);
+      assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A', pid: '' }], sse);
       assert.deepStrictEqual(await c.call('yapili', {}), { tamam: true });
       assert.deepStrictEqual(s.reqs.map((r) => r.method), ['initialize', 'notifications/initialized', 'tools/call', 'tools/call'], sse);   // el sikisma bir kez
       assert.strictEqual(s.reqs[0].url, 'https://mcp.teeinblue.com/mcp');
@@ -1400,7 +1421,26 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
         failed: { status: 'failed', designs: [{ status: 'failed', url: null, error_message: 'Font missing' }] }, empty: { status: 'done', designs: [] }, odd: { status: 'queued' } }[a.test_design_id]),
     } });
     const c = s.client();
-    assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { id: 3, name: 'C' }]);
+    assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A', pid: '' }, { id: 2, name: 'B', pid: '' }, { id: 3, name: 'C', pid: '' }]);
+    // bagli magaza ve urunlerin magazadaki (Shopify) urun numarasi: Trendyol stok kodu bu numarayi tasir
+    { const seen = [];
+      const inst = (list) => mcp({ tools: { 'list-instances-tool': (a) => { seen.push(a); return { data: list, total: list.length }; },
+        'list-campaigns-tool': (a) => { seen.push(a); return { store_summary: { total: 3 }, data: [{ id: 1, name: 'A', instance: { status: { value: 5 }, need_sync: false, platform_linked_id: '8124218507325' } }, { id: 2, name: 'B', instance: null }, { id: 3, name: 'C' }], total: 3, per_page: 100, current_page: 1, last_page: 1 }; } } }).client();
+      const shop = (id, dom, o) => ({ id, name: 'M' + id, platform_domain: dom, deleted_at: null, platform: { id: 1, name: 'shopify' }, ...o });
+      const one = inst([shop(4242, 'ornek-magaza.myshopify.com')]);
+      assert.strictEqual(await Tib.storeInstance(one, 'https://ORNEK-MAGAZA.myshopify.com/'), 4242);
+      assert.strictEqual(await Tib.storeInstance(one, ''), 4242);   // tek magaza: adres yazilmamis olsa da o
+      assert.strictEqual(await Tib.storeInstance(one, 'baska.myshopify.com'), 4242);
+      const two = inst([shop(1, 'a.myshopify.com'), shop(2, 'b.myshopify.com'), shop(3, 'c.myshopify.com', { deleted_at: '2026-01-01' })]);
+      assert.strictEqual(await Tib.storeInstance(two, 'b.myshopify.com'), 2);
+      assert.strictEqual(await Tib.storeInstance(two, 'c.myshopify.com'), 0);   // kaldirilmis magaza secilmez
+      assert.strictEqual(await Tib.storeInstance(two, 'x.myshopify.com'), 0);   // hangisi oldugu belli degil: tahmin edilmez
+      assert.strictEqual(await Tib.storeInstance(inst([]), 'a.myshopify.com'), 0);
+      seen.length = 0;
+      assert.deepStrictEqual(await Tib.campaigns(one, 4242), [{ id: 1, name: 'A', pid: '8124218507325' }, { id: 2, name: 'B', pid: '' }, { id: 3, name: 'C', pid: '' }]);
+      assert.deepStrictEqual(seen, [{ per_page: 100, page: 1, fields: [], sort: 'name', sort_type: 'asc', instance_id: 4242 }]);
+      seen.length = 0; await Tib.campaigns(one, 0);
+      assert.ok(!('instance_id' in seen[0])); }
     const camp = await Tib.campaign(c, '5', ['Siyah', 'Naturel']);
     assert.deepStrictEqual(calls.shift(), { campaign_id: 5, include: ['products', 'variants', 'artworks'] });
     assert.deepStrictEqual(camp, { id: 5, name: 'Ürün', archived: false, artworks: [77], variants: [

@@ -132,6 +132,29 @@ function parseSku(text) {
   const m = String(text || '').match(/kgs[_-](\d{4,12})[_-](\d{4,12})/i);
   return m ? { cid: Number(m[1]), vid: Number(m[2]) } : null;
 }
+// Trendyol'daki stok kodu ve barkod (urunler Trendyol'a bu duzende yuklendi):
+//   stok kodu  TH-<urun no>-<SYH|BYZ|NTR>-<ebat>      or. TH-8124218507325-SYH-50x70
+//   barkod     THTB<urun no><SYH|BYZ|NTR><ebat>       or. THTB8124218507325SYH5070
+// urun no: urunun Shopify'daki urun numarasi (ilk yuklenen urunde Teeinblue urun numarasi). Donus: { pid, color, size };
+// cerceve kodu taninmiyorsa color '' (urun ve ebat yine bulunur), kod bu duzende degilse null.
+const TY_FRAMES = { SYH: 'Siyah', BYZ: 'Beyaz', NTR: 'Naturel' };
+const sizeOfDigits = (d) => { const k = d.length === 6 ? 3 : 2; return `${Number(d.slice(0, k))}x${Number(d.slice(k))}`; };   // 5070, 70100, 100140
+function parseTyCode(text) {
+  const s = String(text || '');
+  let m = s.match(/(?:^|[^A-Za-z0-9])TH-(\d{4,15})-([A-Za-z]{2,4})-(\d{2,3})\s*x\s*(\d{2,3})(?![A-Za-z0-9])/i);
+  if (m) return { pid: m[1], color: TY_FRAMES[m[2].toUpperCase()] || '', size: `${Number(m[3])}x${Number(m[4])}` };
+  m = s.match(/(?:^|[^A-Za-z0-9])THTB(\d{4,15})([A-Za-z]{2,4})(\d{4,6})(?![A-Za-z0-9])/i);
+  if (m) return { pid: m[1], color: TY_FRAMES[m[2].toUpperCase()] || '', size: sizeOfDigits(m[3]) };
+  return null;
+}
+// Koddaki urun: once magazadaki (Shopify) urun numarasi, yoksa Teeinblue urun numarasi
+const campaignOfCode = (list, code) => (code && ((list || []).find((c) => c.pid && c.pid === code.pid) || (list || []).find((c) => String(c.id) === code.pid))) || null;
+// Koddaki ebat ve cerceve: urunun o secenegi (tek eslesme varsa)
+function variantOfCode(variants, code) {
+  if (!code || !code.size || !code.color) return null;
+  const hit = (variants || []).filter((v) => v.size === code.size && fold(v.color) === fold(code.color));
+  return hit.length === 1 ? hit[0] : null;
+}
 function search(list, query, limit = 8) {
   const q = fold(query).split(' ').filter(Boolean);
   if (!q.length) return [];
@@ -151,4 +174,4 @@ function search(list, query, limit = 8) {
   return rows.slice(0, limit).map((r) => r.c);
 }
 
-module.exports = { NO_MIN, NO_MAX, parseNo, sigOf, stemsOf, build, designState, delivered, stale, unfinished, filePlan, pieceItems, mergeShared, fold, parseSku, search, DESIGN_KEYS };
+module.exports = { NO_MIN, NO_MAX, parseNo, sigOf, stemsOf, build, designState, delivered, stale, unfinished, filePlan, pieceItems, mergeShared, fold, parseSku, parseTyCode, campaignOfCode, variantOfCode, search, DESIGN_KEYS };

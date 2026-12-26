@@ -146,12 +146,26 @@ function createClient(cfg, opts = {}) {
 // ---------- Trendyol ekraninin kullandigi sorgular (arac yanitlari sade nesnelere cevrilir) ----------
 const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
-// Urun (Teeinblue'daki adiyla "campaign") listesi: hepsi bir kez okunur, arama programda yapilir
-async function campaigns(client) {
+// Teeinblue'ya bagli magaza (Shopify). Urunlerin magazadaki urun numarasi bu magaza uzerinden okunur:
+// Trendyol'daki stok kodu o numarayi tasir. shopHost: programdaki Shopify magaza adresi (birden fazla magaza varsa o secilir).
+async function storeInstance(client, shopHost) {
+  const r = await client.call('list-instances-tool', { per_page: 100 });
+  const list = (r.data || []).filter((x) => x && !x.deleted_at);
+  const host = String(shopHost || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  const shops = list.filter((x) => x.platform && String(x.platform.name || '').toLowerCase() === 'shopify');
+  const hit = (host && list.find((x) => String(x.platform_domain || '').toLowerCase() === host)) || (shops.length === 1 ? shops[0] : null) || (list.length === 1 ? list[0] : null);
+  return hit ? num(hit.id) : 0;
+}
+
+// Urun (Teeinblue'daki adiyla "campaign") listesi: hepsi bir kez okunur, arama programda yapilir.
+// instanceId verilirse her urunun magazadaki (Shopify) urun numarasi da gelir: pid.
+async function campaigns(client, instanceId) {
   const out = [];
   for (let page = 1; page <= 10; page++) {
-    const r = await client.call('list-campaigns-tool', { per_page: 100, page, fields: [], sort: 'name', sort_type: 'asc' });
-    for (const c of r.data || []) out.push({ id: num(c.id), name: String(c.name || '') });
+    const args = { per_page: 100, page, fields: [], sort: 'name', sort_type: 'asc' };
+    if (num(instanceId)) args.instance_id = num(instanceId);
+    const r = await client.call('list-campaigns-tool', args);
+    for (const c of r.data || []) out.push({ id: num(c.id), name: String(c.name || ''), pid: String((c.instance && c.instance.platform_linked_id) || '') });
     if (!(num(r.last_page) > page)) break;
   }
   return out;
@@ -250,4 +264,4 @@ function hint(e) {
   return m;
 }
 
-module.exports = { DEFAULT_URL, TeeinblueError, endpoint, createClient, campaigns, campaign, categoryOptions, form, visibility, startDesign, design, hint, eventJson };
+module.exports = { DEFAULT_URL, TeeinblueError, endpoint, createClient, storeInstance, campaigns, campaign, categoryOptions, form, visibility, startDesign, design, hint, eventJson };

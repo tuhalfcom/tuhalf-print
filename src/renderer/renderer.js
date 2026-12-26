@@ -2131,10 +2131,10 @@ function tyItemForm(it, i) {
   const head = `<div class="ty-ph"><b>${many ? `${i + 1}. ürün` : 'Ürün'}</b>${many ? `<button type="button" class="btn ghost small" data-tyrm="${it.key}">Kaldır</button>` : ''}</div>`;
   if (!it.prod) {
     const res = it.loading ? `<div class="ty-hint">${esc(it.loading)}</div>` : it.error ? `<div class="ty-hint warn-text">${esc(it.error)}</div>`
-      : it.results == null ? '<div class="ty-hint">Ürün adından birkaç kelime yazın ya da Trendyol’daki ürün adını yapıştırın. Stok kodu “kgs_…” ile başlıyorsa onu yapıştırmak yeter.</div>'
+      : it.results == null ? '<div class="ty-hint">Trendyol siparişindeki <b>stok kodunu</b> (TH-…) ya da barkodu yapıştırın: ürün, ebat ve çerçeve kendiliğinden seçilir. Kod yoksa ürün adından birkaç kelime yazın.</div>'
       : it.results.length ? it.results.map((c) => `<button type="button" class="ty-res" data-typick="${it.key}|${c.id}">${esc(c.name)}</button>`).join('')
-      : '<div class="ty-hint">Bu adla ürün bulunamadı. Daha az kelime deneyin (ör. takım rengi + “baba 1 çocuk”).</div>';
-    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Ürünü arayın" /><div class="ty-results">${res}</div></section>`;
+      : `<div class="ty-hint">${esc(it.note || 'Bu adla ürün bulunamadı. Daha az kelime deneyin (ör. takım rengi + “baba 1 çocuk”).')}</div>`;
+    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Stok kodu, barkod ya da ürün adı" /><div class="ty-results">${res}</div></section>`;
   }
   const p = it.prod, t = tyTpl(it);
   const sizes = [...new Map(p.variants.map((v) => [v.size, v])).values()].sort((a, b) => tyArea(a.size) - tyArea(b.size));
@@ -2168,7 +2168,7 @@ function tyRenderItems(focusSel) {
 }
 const tyItem = (key) => (TYD ? TYD.items.find((x) => x.key === key) : null);
 function tyError(msg) { const el = $('#tyErr'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
-async function tyPick(it, cid, vid) {
+async function tyPick(it, cid, vid, size) {
   const seq = TYD.seq;
   it.loading = 'Ürün Teeinblue’dan okunuyor…'; it.error = ''; tyRenderItems();
   const r = await window.api.tyProduct(cid).catch((e) => ({ error: String(e.message || e) }));
@@ -2177,7 +2177,7 @@ async function tyPick(it, cid, vid) {
   if (r.error) { it.error = r.error; tyRenderItems(`[data-tyq="${it.key}"]`); return; }
   it.prod = r; it.visible = null;
   const v = vid ? r.variants.find((x) => x.id === Number(vid)) : null;
-  it.size = v ? v.size : new Set(r.variants.map((x) => x.size)).size === 1 ? r.variants[0].size : '';
+  it.size = v ? v.size : size && r.variants.some((x) => x.size === size) ? size : new Set(r.variants.map((x) => x.size)).size === 1 ? r.variants[0].size : '';
   it.color = v ? v.color : new Set(r.variants.map((x) => x.color)).size === 1 ? r.variants[0].color : '';
   if (!r.form.templates.some((t) => t.id === it.tid)) it.tid = r.form.selector.shown ? '' : (r.form.templates[0] || {}).id || '';
   tyDefaults(it);
@@ -2192,8 +2192,8 @@ async function tySearchNow(it) {
     const r = await window.api.tyProducts(q).catch((e) => ({ error: String(e.message || e), list: [] }));
     if (!TYD || TYD.seq !== seq || it.q !== asked || it.prod) return;
     if (r.error) { it.error = r.error; it.results = null; }
-    else if (r.sku && r.list.length === 1) return tyPick(it, r.list[0].id, r.sku.vid);
-    else { it.error = ''; it.results = r.list; }
+    else if (r.sku && r.list.length === 1) { it.auto = true; return tyPick(it, r.list[0].id, r.sku.vid, r.sku.size); }   // stok kodu / barkod: urun kendiliginden secilir
+    else { it.error = ''; it.results = r.list; it.note = r.note || ''; }
   }
   const box = $('#tyItems').querySelector(`[data-key="${it.key}"] .ty-results`);
   if (box) { const tmp = document.createElement('div'); tmp.innerHTML = tyItemForm(it, TYD.items.indexOf(it)); box.innerHTML = tmp.querySelector('.ty-results').innerHTML; }
@@ -2283,8 +2283,12 @@ $('#tyItems').addEventListener('click', (e) => {
   const [key, val] = (b.dataset.typick || b.dataset.tychange || b.dataset.tysize || b.dataset.tycolor).split('|');
   const it = tyItem(key);
   if (!it) return;
-  if (b.dataset.typick) { tyPick(it, Number(val)); return; }
-  if (b.dataset.tychange) { it.prod = null; it.results = null; it.error = ''; it.tid = ''; it.values = {}; it.visible = null; it.size = ''; it.color = ''; tyRenderItems(`[data-tyq="${it.key}"]`); if (it.q.trim().length >= 2) tySearchNow(it); return; }
+  if (b.dataset.typick) { it.auto = false; tyPick(it, Number(val)); return; }
+  if (b.dataset.tychange) {
+    // Urun stok koduyla secildiyse kutu bosaltilir: ayni kod yeniden aranirsa ayni urun kendiliginden geri secilir, degistirilemez
+    if (it.auto) { it.q = ''; it.auto = false; }
+    it.prod = null; it.results = null; it.error = ''; it.tid = ''; it.values = {}; it.visible = null; it.size = ''; it.color = ''; tyRenderItems(`[data-tyq="${it.key}"]`); if (it.q.trim().length >= 2) tySearchNow(it); return;
+  }
   if (b.dataset.tysize) it.size = it.size === val ? '' : val; else it.color = it.color === val ? '' : val;
   tyError(''); tyRenderItems();
 });

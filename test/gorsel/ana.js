@@ -100,12 +100,13 @@ const tV = (id, color, size, hex) => ({ campaign_product_id: 1, variant_id: id, 
 const TIB_VARS = [tV(7620308, 'Naturel', '30x42 cm', '#c78a54'), tV(7620310, 'Naturel', '50x70 cm', '#c78a54'), tV(7620302, 'Siyah', '50x70 cm', '#000000'), tV(7620303, 'Beyaz', '30x42 cm', '#FFFFFF'),
   tV(7620304, 'Beyaz', '50x70 cm', '#FFFFFF'), tV(7620299, 'Siyah', '30x42 cm', '#000000'), tV(7677999, 'Siyah', '15x21 cm', '#000000')];
 const TIB_CAMPS = [
-  { id: 1087194, name: 'Sarı Lacivert Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
-  { id: 1087195, name: 'Sarı Kırmızı Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
-  { id: 1087196, name: 'Sarı Lacivert Anne Baba ve 2 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
-  { id: 1087200, name: 'Kadıköy Sarı Lacivert Yeni Sezon 26-27 Arkası İsimli Numaralı Forma Poster Tablo (Stadyum Serisi)', artwork: 1486394 },
+  // pid: urunun magazadaki (Shopify) urun numarasi; Trendyol stok kodu bunu tasir (yayinlanmamis urunde yok)
+  { id: 1087194, name: 'Sarı Lacivert Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093, pid: '8124218507325' },
+  { id: 1087195, name: 'Sarı Kırmızı Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093, pid: '8124218507326' },
+  { id: 1087196, name: 'Sarı Lacivert Anne Baba ve 2 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093, pid: '8174149632061' },
+  { id: 1087200, name: 'Kadıköy Sarı Lacivert Yeni Sezon 26-27 Arkası İsimli Numaralı Forma Poster Tablo (Stadyum Serisi)', artwork: 1486394, pid: '8011113889853' },
   { id: 1087300, name: 'Sokak Haritası - Klasik (İstanbul)', artwork: 1448089 },
-  { id: 1087400, name: 'Kendi Takımını Tasarla Arkası İsimli Numaralı Forma Poster Tablo', artwork: 1443798 },
+  { id: 1087400, name: 'Kendi Takımını Tasarla Arkası İsimli Numaralı Forma Poster Tablo', artwork: 1443798, pid: '8200000000001' },
 ];
 const tT = (id, name, fields) => ({ template_id: id, template_name: name, template_visible: true, field_count: fields.length, shown_now_count: fields.length, fields, warnings: [], populate_warnings: [] });
 const tX = (id, label, req = true, def) => ({ layer_id: id, key: id, type: 'text', label, name: label, required: req, hidden: false, visible_now: true, ...(def ? { default_value: def, current_value: def } : {}) });
@@ -135,7 +136,10 @@ const TIB_FORMS = {
 function tibTool(name, a) {
   TIB.tools.push({ name, args: a });
   if (name === 'list-campaigns-tool') { const pp = a.per_page || 20, pg = a.page || 1, all = TIB_CAMPS.slice().sort((x, y) => x.name.localeCompare(y.name, 'tr'));
-    return { data: all.slice((pg - 1) * pp, pg * pp).map((c) => ({ id: c.id, name: c.name })), total: all.length, per_page: pp, current_page: pg, last_page: Math.max(1, Math.ceil(all.length / pp)) }; }
+    const inst = (c) => (a.instance_id === 4242 ? { instance: c.pid ? { status: { value: 5, label: 'Variant Locations Synchronized' }, need_sync: false, platform_linked_id: c.pid } : null } : {});
+    return { ...(a.instance_id ? { store_summary: { total: all.length, published: all.filter((c) => c.pid).length, unpublished: all.filter((c) => !c.pid).length, error: 0 } } : {}),
+      data: all.slice((pg - 1) * pp, pg * pp).map((c) => ({ id: c.id, name: c.name, ...inst(c) })), total: all.length, per_page: pp, current_page: pg, last_page: Math.max(1, Math.ceil(all.length / pp)) }; }
+  if (name === 'list-instances-tool') return { data: [{ id: 4242, name: 'Deneme', platform_domain: 'deneme-magaza.myshopify.com', domain: 'www.ornek.com', deleted_at: null, platform: { id: 1, name: 'shopify', display_name: 'Shopify' } }], total: 1, per_page: a.per_page || 20, current_page: 1 };
   if (name === 'get-campaign-tool') { const c = TIB_CAMPS.find((x) => x.id === a.campaign_id); if (!c) return { error: 'Campaign not found.' };
     return { id: c.id, name: c.name, status: { value: 0, label: 'Active' }, campaign_products: [{ id: 1, product_id: 1, position: 0, variant_count: TIB_VARS.length, mockup_count: 1, campaign_variants: TIB_VARS }],
       campaign_artworks: [900071, 900073].map((pa) => ({ id: pa, artwork_id: c.artwork, printarea_id: pa, top: 0, left: 0, width: 5906, height: 8352, rotate: null, position: 0 })) }; }
@@ -951,6 +955,30 @@ app.whenReady().then(async () => {
       await yaz('.ty-q', 'kgs_1087200_7620303');
       beklenen('stok koduyla urun ve varyant secilmedi', await bekle(() => js(`!!document.querySelector('[data-tysize$="|30x42"].on') && !!document.querySelector('[data-tycolor$="|Beyaz"].on') && /Kadıköy/.test(document.querySelector('.ty-sel span').textContent)`), 8000, 200), await metin('.ty-item'));
       await shot('t12-stok-kodu');
+      // Trendyol'daki stok kodu / barkod: urun (magazadaki urun numarasindan), ebat ve cerceve kendiliginden secilir
+      { const secili = (ad, ebat, renk) => bekle(() => js(`!!document.querySelector('[data-tysize$="|${ebat}"].on') && !!document.querySelector('[data-tycolor$="|${renk}"].on') && ${ad}.test((document.querySelector('.ty-sel span') || {}).textContent || '')`), 8000, 200);
+        // stok koduyla secilen urunde "Degistir": kutu bosalir, ayni urun kendiliginden geri secilmez
+        await tikla('[data-tychange]'); await sleep(900);
+        beklenen('stok koduyla secilen urun "Degistir"den sonra geri secildi', await js(`!document.querySelector('.ty-sel') && document.querySelector('.ty-q').value === ''`), await metin('.ty-item'));
+        await shot('t12a-bos-kutu');
+        await yaz('.ty-q', 'TH-8124218507325-SYH-50x70');
+        beklenen('Trendyol stok koduyla urun / ebat / cerceve secilmedi', await secili('/^Sarı Lacivert Baba ve 1 Çocuk/', '50x70', 'Siyah'), await metin('.ty-item'));
+        await shot('t12b-trendyol-kodu');
+        await tikla('[data-tychange]'); await sleep(200);
+        await yaz('.ty-q', 'Barkod: THTB8011113889853BYZ3042');
+        beklenen('Trendyol barkoduyla urun / ebat / cerceve secilmedi', await secili('/Kadıköy/', '30x42', 'Beyaz'), await metin('.ty-item'));
+        // ayni adli iki takim urunu: kod dogru olani secer (ad ile aramada ikisi de cikar)
+        await tikla('[data-tychange]'); await sleep(200);
+        await yaz('.ty-q', 'th-8124218507326-ntr-50x70');
+        beklenen('stok kodu yanlis takimin urununu secti', await secili('/^Sarı Kırmızı Baba ve 1 Çocuk/', '50x70', 'Naturel'), await metin('.ty-item'));
+        // cerceve kodu taninmiyorsa urun ve ebat secilir, cerceve elle
+        await tikla('[data-tychange]'); await sleep(200);
+        await yaz('.ty-q', 'TH-8124218507325-CVZ-30x42');
+        beklenen('bilinmeyen cerceve kodunda urun / ebat secilmedi', await bekle(() => js(`!!document.querySelector('[data-tysize$="|30x42"].on') && !document.querySelector('[data-tycolor].on') && /^Sarı Lacivert Baba ve 1 Çocuk/.test((document.querySelector('.ty-sel span') || {}).textContent || '')`), 8000, 200), await metin('.ty-item'));
+        // Teeinblue'da olmayan urunun kodu: ad ile aramaya yonlendirir (rastgele urun onermez)
+        await tikla('[data-tychange]'); await sleep(200);
+        await yaz('.ty-q', 'TH-7516831121469-SYH-50x70');
+        beklenen('taninmayan stok kodunda aciklama yok', await bekle(() => js(`/stok kodunun ürünü Teeinblue’da bulunamadı/.test((document.querySelector('.ty-results') || {}).textContent || '') && !document.querySelector('.ty-res')`), 8000, 200), await metin('.ty-results')); }
       await tikla('#tyCancel'); await sleep(300);
 
       // 7) Iki urunlu siparis, ebat degisikligi, sayfaya dizilmis tasarimin duzeltilmesi, silme

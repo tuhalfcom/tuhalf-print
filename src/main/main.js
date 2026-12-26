@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, fetchDesign, localCopies } = require('./downloader');
+const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, fetchDesign, localCopies, shopHost } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
@@ -2057,7 +2057,13 @@ function tibCached(key, ttl, fn) {
   return p;
 }
 const tyErr = (e) => (e instanceof Tib.TeeinblueError ? Tib.hint(e) : 'İşlem yapılamadı: ' + String((e && e.message) || e).slice(0, 200));
-const tyCampaigns = () => tibCached('urunler', 15 * 60000, () => Tib.campaigns(tib()));
+// Bagli magaza okunamazsa urun listesi yine gelir (ad ile arama calisir); yalnizca Trendyol stok kodundan urun bulunamaz
+const tyInstance = () => tibCached('magaza', 6 * 3600e3, () => Tib.storeInstance(tib(), shopHost(config.data.shop || '')));
+let tyInstWarn = 0;
+const tyCampaigns = () => tibCached('urunler', 15 * 60000, async () => Tib.campaigns(tib(), await tyInstance().catch((e) => {
+  if (Date.now() - tyInstWarn > 30 * 60000) { tyInstWarn = Date.now(); log('warn', 'Trendyol: Teeinblue’ya bağlı mağaza okunamadı; stok koduyla ürün bulunamaz, ürün adıyla aranır. ' + tyErr(e)); }
+  return 0;
+})));
 const tyCampaign = (cid) => tibCached('urun:' + Number(cid), 10 * 60000, () => Tib.campaign(tib(), cid, config.data.colorWords));
 const tyForm = (aid) => tibCached('form:' + Number(aid), 10 * 60000, () => Tib.form(tib(), aid));
 
@@ -2308,6 +2314,15 @@ ipcMain.handle('ty-products', async (_e, q) => {
     const all = await tyCampaigns();
     const sku = Ty.parseSku(q);
     if (sku) { const c = all.find((x) => x.id === sku.cid); if (c) return { list: [c], sku, total: all.length }; }
+    // Trendyol siparisindeki stok kodu ya da barkod: urun, ebat ve cerceve dogrudan bulunur
+    const code = Ty.parseTyCode(q);
+    if (code) {
+      const c = Ty.campaignOfCode(all, code);
+      if (!c) return { list: [], total: all.length, note: 'Bu stok kodunun ürünü Teeinblue’da bulunamadı. Ürünü adıyla arayın.' };
+      let v = null;
+      try { v = Ty.variantOfCode((await tyCampaign(c.id)).variants, code); } catch { /* urun secilir; ebat ve cerceve elle */ }
+      return { list: [c], sku: { cid: c.id, vid: v ? v.id : null, size: code.size }, total: all.length };
+    }
     return { list: Ty.search(all, q, 8), total: all.length };
   } catch (e) { return { error: tyErr(e), list: [] }; }
 });
