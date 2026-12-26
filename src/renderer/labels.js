@@ -55,6 +55,22 @@ async function renderPdf(item) {
   return out;
 }
 
+// Hazir resim (Trendyol'un ZPL etiketi programda resme cevrilir). Etiket 100x100 ise oldugu gibi (1:1) basilir;
+// olcusu bilinmiyorsa bos kenari kirpilir ve 100x100'e sigdirilir.
+async function renderPng(item) {
+  const img = new Image();
+  await new Promise((res, rej) => { img.onload = res; img.onerror = () => rej(new Error('etiket resmi okunamadı')); img.src = 'data:image/png;base64,' + item.png; });
+  const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const ctx = c.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.drawImage(img, 0, 0);
+  const wMm = item.wMm || 100, hMm = item.hMm || (wMm * c.height) / c.width;
+  const exact = Math.abs(wMm - 100) < 2 && Math.abs(hMm - 100) < 2;
+  const t = trimCanvas(c, c.width / wMm, exact);
+  if (!t) throw new Error('etiket boş geldi');
+  const src = t.canvas.toDataURL('image/png');
+  const size = exact ? { wMm, hMm } : { wMm: Math.round(t.wMm), hMm: Math.round(t.hMm) };   // olcusuz etikette kirpilmis icerik etiketin kendisi sayilir
+  return [{ src, full: src, ...size, cwMm: t.wMm, chMm: t.hMm, key: item.key, title: item.title }];
+}
+
 // Kagit: '100' = 100x100 kagida sigdir, 'own' = fisin kendi olcusu
 function paperSize() {
   const p = PAGES[0];
@@ -108,6 +124,10 @@ async function main() {
         const pages = await renderPdf(it);
         PAGES.push(...pages);
         parts.push(...pages.map((p) => `<div class="lbl"><div class="t">${esc(p.title)}</div><div class="sheet100"><img src="${p.src}"></div></div>`));
+      } else if (it.png) {
+        const pages = await renderPng(it);
+        PAGES.push(...pages);
+        parts.push(...pages.map((p) => `<div class="lbl"><div class="t">${esc(p.title)}</div><div class="sheet100"><img src="${p.src}"></div></div>`));
       } else if (it.html) {
         HTMLJOB = { html: it.html, keys: it.keys || (it.key ? [it.key] : []), count: it.count || 1 };
         parts.push(`<div class="lbl"><div class="t">${esc(it.title)}</div><iframe sandbox="" id="frame"></iframe></div>`);
@@ -128,7 +148,7 @@ async function main() {
     $('#paper').classList.toggle('hidden', same); $('#paperLbl').classList.toggle('hidden', same);
     if (!same) {
       const p0 = PAGES[0], k = Math.min(1, 100 / p0.cwMm, 100 / p0.chMm);
-      msg(`Geliver fişi ${w}×${h} mm geliyor. Boş kenarları kırpıldı (içerik ${Math.round(p0.cwMm)}×${Math.round(p0.chMm)} mm) ve 100×100 etikete %${Math.round(k * 100)} ölçekte ortalanarak basılır. Etiket ruloda ${w}×${h} ise “Kağıt”tan fişin ölçüsünü seçin.`, 'info');
+      msg(`${JOB.kind === 'trendyol' ? 'Trendyol etiketi' : 'Geliver fişi'} ${w}×${h} mm geliyor. Boş kenarları kırpıldı (içerik ${Math.round(p0.cwMm)}×${Math.round(p0.chMm)} mm) ve 100×100 etikete %${Math.round(k * 100)} ölçekte ortalanarak basılır. Etiket ruloda ${w}×${h} ise “Kağıt”tan fişin ölçüsünü seçin.`, 'info');
       msg('Yazıcının kendi ayarında (Denetim Masası › Aygıtlar ve Yazıcılar › Yazdırma tercihleri) kağıt boyutu 100×100 mm olmalı; orada 100×150 kalırsa altta boşluk olur.', 'info');
     }
   }

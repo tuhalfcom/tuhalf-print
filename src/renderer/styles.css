@@ -798,6 +798,7 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .btn.kfis.buyk { background: linear-gradient(180deg, #ff7a26, #ff6000); color: #fff; box-shadow: 0 2px 6px rgba(200,80,0,.35); }
 .btn.kbtn.cod { border-color: rgba(240,163,58,.6); color: #f6c07a; background: rgba(240,163,58,.08); }
 .btn.kbtn.gel { border-color: rgba(106,160,255,.6); color: #a9c6ff; background: rgba(106,160,255,.08); }
+.btn.kbtn.ty { border-color: rgba(255,122,26,.6); color: #ffb680; background: rgba(255,122,26,.08); }
 .btn.kbtn.danger, .btn.danger { border-color: rgba(242,89,108,.6) !important; color: #ffb3bd !important; background: rgba(242,89,108,.08) !important; }
 .pr-head { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; margin: 6px 0 -4px; }
 .pr-head b { font-size: 14px; }
@@ -1169,3 +1170,27 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .ty-ord.bad { border-color: rgba(240, 86, 106, .4); background: rgba(240, 86, 106, .08); }
 .ty-ord .btn { margin-top: 3px; }
 .ty-line b { color: var(--text); font-weight: 600; }
+/* Trendyol ekrani: Trendyol'dan kendiliginden gelen, onay bekleyen siparisler */
+.ty-inbox { margin: 0 0 16px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); overflow: hidden; user-select: text; }
+.ty-inbox.hidden { display: none; }
+.ty-inbox.has { border-color: rgba(255, 122, 26, .5); }
+.ty-in-head { display: flex; align-items: center; gap: 12px; padding: 10px 14px; }
+.ty-inbox.has .ty-in-head { background: rgba(255, 122, 26, .08); border-bottom: 1px solid var(--line); }
+.ty-inbox.has .ty-in-head b { color: #ffb680; }
+.ty-in-err { padding: 8px 14px; font-size: 12.5px; }
+.ty-in-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.ty-in-head + .ty-in-row { border-top: 0; }
+.ty-in-row:nth-child(even) { background: rgba(255, 255, 255, .02); }
+.ty-in-name { font-weight: 600; white-space: nowrap; }
+.ty-in-prod { flex: 1; min-width: 0; color: var(--muted); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ty-in-prod i { font-style: normal; color: var(--faint); }
+.ty-card .btn.done { color: var(--ok); border-color: rgba(52, 195, 143, .45); }
+.ty-msgsrc { margin-top: -4px; padding: 8px 10px; border-radius: 8px; font-size: 12px; line-height: 1.45; color: #ffb680; background: rgba(255, 122, 26, .08); border: 1px solid rgba(255, 122, 26, .28); user-select: text; }
+.ty-msgsrc.hidden { display: none; }
+/* Trendyol penceresi: kisisellestirme notu dugmesi ve nottan kendiliginden yazilan alanlar */
+#tyNoteOpen { align-self: flex-start; margin-top: -4px; border-color: rgba(255, 122, 26, .6); color: #ffb680; background: rgba(255, 122, 26, .08); }
+#tyNoteOpen.hidden { display: none; }
+.ty-f .ty-auto { display: none; margin-left: 8px; font-weight: 600; color: #ffb680; }
+.ty-f.auto .ty-auto { display: inline; }
+.ty-f.auto input { border-color: rgba(255, 122, 26, .7); background: rgba(255, 122, 26, .06); }
+

@@ -34,7 +34,7 @@ function write(root, data) {
 
 // Saf birlestirme (test edilebilir). L: bu bilgisayarin yerel durumu. S: ortak dosya.
 // L = { downloaded:[id], printed:{abs:at}, printedOff:{abs:at}, labels:{key:at}, packed:{no:at}, packedOff:{no:at}, arranged:{name:n}, arrangedAt, tekrar:{no:at},
-//       trendyol:{no:kayit} }
+//       trendyol:{no:kayit}, tyHidden:{no:at}, tyHiddenOff:{no:at} }
 function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   const S = { v: 1, downloaded: {}, printed: {}, labels: {}, packed: {}, arranged: null, stations: {}, ...JSON.parse(JSON.stringify(S0 || {})) };
   // indirilen siparisler: birlesim
@@ -65,6 +65,12 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   for (const [k, at] of Object.entries(S.tekrar)) if (now - at > 30 * DAY) delete S.tekrar[k];
   // Trendyol siparisleri (siparis no -> kayit): en son degistiren bilgisayarin hali gecerli; silinen kayit bir sure "silindi" olarak durur
   S.trendyol = mergeShared(S.trendyol, L.trendyol, now);
+  // Trendyol'dan gelenler listesinden kaldirilan siparisler (siparis no -> zaman): bir bilgisayarda kaldirilan digerinde de gorunmez; geri getirme kazanir
+  S.tyHidden = S.tyHidden || {};
+  const putH = (k, on, at) => { const cur = S.tyHidden[k]; if (!cur || cur.at < at) S.tyHidden[k] = { on, at, by: station }; };
+  for (const [k, at] of Object.entries(L.tyHidden || {})) putH(k, true, Number(at) || now);
+  for (const [k, at] of Object.entries(L.tyHiddenOff || {})) putH(k, false, Number(at) || now);
+  for (const [k, e] of Object.entries(S.tyHidden)) if (!e || now - e.at > 60 * DAY) delete S.tyHidden[k];
   // dizilen dosyalar: en son hazirlayan bilgisayarin listesi gecerli
   if (L.arrangedAt && (!S.arranged || S.arranged.at < L.arrangedAt)) S.arranged = { map: L.arranged || {}, at: L.arrangedAt, by: station };
   S.stations[station] = { seen: now, roles: roles || {}, version: version || '' };
@@ -80,6 +86,7 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
     arrangedAt: S.arranged ? S.arranged.at : (L.arrangedAt || 0),
     tekrar: { ...S.tekrar },
     trendyol: JSON.parse(JSON.stringify(S.trendyol)),
+    tyHidden: {}, tyHiddenOff: {},
   };
   for (const [rel, e] of Object.entries(S.printed)) {
     const abs = absOf(root, rel);
@@ -87,6 +94,7 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   }
   for (const [k, e] of Object.entries(S.labels)) { if (e.on === false) { if (now - e.at < 30 * DAY) out.labelsOff[k] = e.at; } else { out.labels[k] = e.at; out.labelsBy[k] = e.by; } }
   for (const [k, e] of Object.entries(S.packed)) { if (e.on === false) { if (now - e.at < 30 * DAY) out.packedOff[k] = e.at; } else { out.packed[k] = e.at; out.packedBy[k] = e.by; } }
+  for (const [k, e] of Object.entries(S.tyHidden)) { if (e.on === false) { if (now - e.at < 30 * DAY) out.tyHiddenOff[k] = e.at; } else out.tyHidden[k] = e.at; }
   return { S, L: out };
 }
 

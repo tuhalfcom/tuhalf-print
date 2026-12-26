@@ -664,6 +664,25 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(r.L.packed['3208'], undefined); assert.strictEqual(r.L.packedOff['3208'], 4000);
   });
 
+  await t('ortak durum: Trendyol listesinden kaldirilan siparis diger bilgisayarda da kalkar, geri getirme kazanir, eskiyen silinir', () => {
+    const Sh = require('../src/main/shared');
+    const D = 864e5;
+    let r = Sh.merge({}, { tyHidden: { 10666000105: 1000 } }, { root: '/x', station: 'PC-1', now: 2000 });
+    assert.deepStrictEqual([r.L.tyHidden, r.L.tyHiddenOff], [{ 10666000105: 1000 }, {}]);
+    r = Sh.merge(r.S, {}, { root: '/y', station: 'PC-2', now: 3000 });                                   // diger bilgisayar gorur
+    assert.deepStrictEqual(r.L.tyHidden, { 10666000105: 1000 });
+    r = Sh.merge(r.S, { tyHiddenOff: { 10666000105: 4000 } }, { root: '/y', station: 'PC-2', now: 4000 });   // PC-2 geri getirdi
+    assert.deepStrictEqual([r.L.tyHidden, r.L.tyHiddenOff], [{}, { 10666000105: 4000 }]);
+    r = Sh.merge(r.S, { tyHidden: { 10666000105: 1000 } }, { root: '/x', station: 'PC-1', now: 5000 });      // PC-1'in eski bilgisi geri getirmeyi ezmez
+    assert.deepStrictEqual([r.L.tyHidden, r.L.tyHiddenOff], [{}, { 10666000105: 4000 }]);
+    r = Sh.merge(r.S, { tyHidden: { 10666000105: 6000 } }, { root: '/x', station: 'PC-1', now: 6000 });      // sonra yeniden kaldirilirsa o gecerli
+    assert.deepStrictEqual([r.L.tyHidden, r.L.tyHiddenOff], [{ 10666000105: 6000 }, {}]);
+    r = Sh.merge(r.S, {}, { root: '/x', station: 'PC-1', now: 6000 + 61 * D });                              // 60 gunden eski kayit silinir
+    assert.deepStrictEqual([r.L.tyHidden, r.S.tyHidden], [{}, {}]);
+    // eski surumun yazdigi dosyada alan yok: bos sayilir
+    assert.deepStrictEqual(Sh.merge({ v: 1 }, {}, { root: '/x', station: 'PC-1', now: 1 }).L.tyHidden, {});
+  });
+
   console.log('Paketleme');
   const Paket = require('../src/main/paket');
   const { fetchOrderForPack } = require('../src/main/downloader');
@@ -1061,64 +1080,64 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   const tyBuild = (input, old, now) => Ty.build(input, old, { now: now || 1000, station: 'PC-1', newId: () => 'u' + (++tySeq) });
   const ready = (rec, i, url = 'https://cdn.teeinblue.com/designs/x/x.png') => { const it = rec.items[i]; Object.assign(it, { did: 'd' + i, dsig: it.sig, dstat: 'hazir', durl: url }); return rec; };
   await t('trendyol: siparis numarasi 8-14 rakamdir; Shopify numarasi (7 rakama kadar) kabul edilmez', () => {
-    assert.strictEqual(Ty.parseNo('10731080069'), 10731080069);
-    assert.strictEqual(Ty.parseNo(' #1073 1080 069\n'), 10731080069);
+    assert.strictEqual(Ty.parseNo('10777000169'), 10777000169);
+    assert.strictEqual(Ty.parseNo(' #1077 7000 169\n'), 10777000169);
     assert.strictEqual(Ty.parseNo('12345678'), 12345678);
     assert.strictEqual(Ty.parseNo('12345678901234'), 12345678901234);
-    for (const bad of ['3229', '1234567', '123456789012345', '0123456789', '1073-1080-069', '10731080069a', '', null, undefined, '１０７３１０８００６９']) assert.strictEqual(Ty.parseNo(bad), null, String(bad));
+    for (const bad of ['3229', '1234567', '123456789012345', '0123456789', '1077-7000-169', '10777000169a', '', null, undefined, '１０７７７０００１６９']) assert.strictEqual(Ty.parseNo(bad), null, String(bad));
     // baski alti kodu bu uzunluktaki numarayi tasir ve geri okur; elle yazilan uzun sayi ise Shopify siparisi sanilmaz
     const Kod = require('../src/main/kod');
-    const code = Kod.pieceCode(10731080069, 1, 2, '50x70', 'Siyah');
+    const code = Kod.pieceCode(10777000169, 1, 2, '50x70', 'Siyah');
     assert.ok(code && code.length % 2 === 0, code);
-    assert.deepStrictEqual(Kod.parseCode(code), { no: 10731080069, urun: 1, copy: 2, vh: Kod.variantHash('50x70', 'Siyah'), scanned: true });
+    assert.deepStrictEqual(Kod.parseCode(code), { no: 10777000169, urun: 1, copy: 2, vh: Kod.variantHash('50x70', 'Siyah'), scanned: true });
     assert.deepStrictEqual(Kod.parseCode(Kod.pieceCode(12345678901234, 0, 1, '30x42', 'Beyaz')).no, 12345678901234);
-    assert.strictEqual(Kod.parseCode('10731080069'), null);
+    assert.strictEqual(Kod.parseCode('10777000169'), null);
   });
   await t('trendyol: kayit dogrulanir; dosya adlari Shopify siparisleriyle ayni kuralla uretilir', () => {
     assert.match(tyBuild({ no: '3229', items: [tyItem()] }).error, /8-14 rakam/);
-    assert.match(tyBuild({ no: '10731080069', items: [] }).error, /En az bir ürün/);
-    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ size: 'EbatYok' })] }).error, /ebadı okunamadı/);
-    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ color: '' })] }).error, /çerçeve rengi/);
-    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ qty: 21 })] }).error, /Adet/);
-    assert.match(tyBuild({ no: '10731080069', items: Array.from({ length: 13 }, () => tyItem()) }).error, /en fazla 12/);
-    const { rec } = tyBuild({ no: ' 10731080069 ', name: '  Ahmet   Yılmaz ', msg: ' baba 10\nçocuk 8 ', items: [tyItem()] }, null, 5000);
-    assert.deepStrictEqual({ no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by }, { no: 10731080069, name: 'Ahmet Yılmaz', msg: 'baba 10\nçocuk 8', createdAt: 5000, at: 5000, by: 'PC-1' });
-    assert.deepStrictEqual(Ty.stemsOf(rec), ['10731080069-50x70-Siyah']);
-    assert.deepStrictEqual(Ty.stemsOf({ no: 10731080069, items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }), ['10731080069-50x70-Siyah-Urun-1-2Adet', '10731080069-30x42-Naturel-Urun-2']);
+    assert.match(tyBuild({ no: '10777000169', items: [] }).error, /En az bir ürün/);
+    assert.match(tyBuild({ no: '10777000169', items: [tyItem({ size: 'EbatYok' })] }).error, /ebadı okunamadı/);
+    assert.match(tyBuild({ no: '10777000169', items: [tyItem({ color: '' })] }).error, /çerçeve rengi/);
+    assert.match(tyBuild({ no: '10777000169', items: [tyItem({ qty: 21 })] }).error, /Adet/);
+    assert.match(tyBuild({ no: '10777000169', items: Array.from({ length: 13 }, () => tyItem()) }).error, /en fazla 12/);
+    const { rec } = tyBuild({ no: ' 10777000169 ', name: '  Ahmet   Yılmaz ', msg: ' baba 10\nçocuk 8 ', items: [tyItem()] }, null, 5000);
+    assert.deepStrictEqual({ no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by }, { no: 10777000169, name: 'Ahmet Yılmaz', msg: 'baba 10\nçocuk 8', createdAt: 5000, at: 5000, by: 'PC-1' });
+    assert.deepStrictEqual(Ty.stemsOf(rec), ['10777000169-50x70-Siyah']);
+    assert.deepStrictEqual(Ty.stemsOf({ no: 10777000169, items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }), ['10777000169-50x70-Siyah-Urun-1-2Adet', '10777000169-30x42-Naturel-Urun-2']);
     // uretilen ad, programin dosya adi kuralina uyar (siparis no, ebat, renk geri okunur)
-    assert.deepStrictEqual(N.parseName(Ty.stemsOf(rec)[0] + '.png'), { order: 10731080069, wCm: 50, hCm: 70, size: '50x70', color: 'Siyah', urun: 0, qty: 1 });
+    assert.deepStrictEqual(N.parseName(Ty.stemsOf(rec)[0] + '.png'), { order: 10777000169, wCm: 50, hCm: 70, size: '50x70', color: 'Siyah', urun: 0, qty: 1 });
     assert.strictEqual(Ty.designState(rec.items[0]), 'yok');
     assert.strictEqual(Ty.unfinished(rec), true); assert.strictEqual(Ty.stale(rec), false);
   });
   await t('trendyol: duzeltmede tasarim degismediyse is ve dosya bilgisi tasinir; degistiyse yeniden uretilir', () => {
-    const { rec } = tyBuild({ no: '10731080069', name: 'A', items: [tyItem()] }, null, 1000);
-    ready(rec, 0); rec.items[0].fstem = '10731080069-50x70-Siyah'; rec.items[0].fsig = rec.items[0].sig;
+    const { rec } = tyBuild({ no: '10777000169', name: 'A', items: [tyItem()] }, null, 1000);
+    ready(rec, 0); rec.items[0].fstem = '10777000169-50x70-Siyah'; rec.items[0].fsig = rec.items[0].sig;
     const id = rec.items[0].id;
     // yalnizca ad / mesaj / satirlar degisti: ayni tasarim
-    let r2 = tyBuild({ no: '10731080069', name: 'B', msg: 'not', items: [{ ...tyItem(), id }] }, rec, 2000).rec;
+    let r2 = tyBuild({ no: '10777000169', name: 'B', msg: 'not', items: [{ ...tyItem(), id }] }, rec, 2000).rec;
     assert.strictEqual(r2.items[0].id, id); assert.strictEqual(r2.createdAt, 1000); assert.strictEqual(r2.at, 2000);
     assert.strictEqual(Ty.designState(r2.items[0]), 'hazir'); assert.strictEqual(r2.items[0].durl, rec.items[0].durl);
     assert.strictEqual(Ty.stale(r2), false); assert.strictEqual(Ty.unfinished(r2), false);
     // deger degisti: yeni tasarim gerekir; yereldeki dosya eski kalir (dizilmez)
-    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec, 2000).rec;
+    r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec, 2000).rec;
     assert.strictEqual(Ty.designState(r2.items[0]), 'yok'); assert.strictEqual(r2.items[0].durl, undefined);
-    assert.strictEqual(r2.items[0].fstem, '10731080069-50x70-Siyah'); assert.strictEqual(Ty.stale(r2), true); assert.strictEqual(Ty.unfinished(r2), true);
+    assert.strictEqual(r2.items[0].fstem, '10777000169-50x70-Siyah'); assert.strictEqual(Ty.stale(r2), true); assert.strictEqual(Ty.unfinished(r2), true);
     // degerlerin sirasi ozeti degistirmez; sablon, varyant ya da urun degisirse degisir
     assert.strictEqual(Ty.sigOf(tyItem({ values: { b: '2', a: '1' } })), Ty.sigOf(tyItem({ values: { a: '1', b: '2' } })));
     for (const o of [{ tid: 'template-2' }, { vid: 1 }, { cid: 2 }, { values: { 'layer-1': 'ahmet', 'layer-2': '10' } }]) assert.notStrictEqual(Ty.sigOf(tyItem(o)), Ty.sigOf(tyItem()), JSON.stringify(o));
     // adet degisirse tasarim ayni kalir (yalnizca dosya adi degisir)
     assert.strictEqual(Ty.sigOf(tyItem({ qty: 3 })), Ty.sigOf(tyItem()));
     // bilinmeyen kimlik yeni urun sayilir; ayni kimlik iki kez kullanilamaz
-    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id: 'yok' }, { ...tyItem(), id }, { ...tyItem(), id }] }, rec, 2000).rec;
+    r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem(), id: 'yok' }, { ...tyItem(), id }, { ...tyItem(), id }] }, rec, 2000).rec;
     assert.deepStrictEqual(r2.items.map((x) => x.id === id), [false, true, false]);
     assert.strictEqual(new Set(r2.items.map((x) => x.id)).size, 3);
     // silinmis kayit eski sayilmaz
-    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id }] }, { no: 10731080069, del: true, at: 1500, createdAt: 1000, items: rec.items }, 2000).rec;
+    r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem(), id }] }, { no: 10777000169, del: true, at: 1500, createdAt: 1000, items: rec.items }, 2000).rec;
     assert.strictEqual(r2.createdAt, 2000); assert.strictEqual(Ty.designState(r2.items[0]), 'yok'); assert.strictEqual(r2.items[0].fstem, undefined);
   });
   await t('trendyol: dosya plani — yeni dosya iner, duzeltilen degisir, karsiligi kalmayan kalkar; yerine konmus dosya silinirse kendiliginden inmez', () => {
-    const { rec } = tyBuild({ no: '10731080069', items: [tyItem()] });
-    const S = '10731080069-50x70-Siyah', f = (stem, status = 'pending') => ({ stem, name: stem + '.png', path: '/b/' + stem + '.png', status });
+    const { rec } = tyBuild({ no: '10777000169', items: [tyItem()] });
+    const S = '10777000169-50x70-Siyah', f = (stem, status = 'pending') => ({ stem, name: stem + '.png', path: '/b/' + stem + '.png', status });
     const ops = (r, local) => Ty.filePlan(r, local).map((a) => [a.op, a.stem]);
     // tasarim hazir degil: inecek dosya yok
     assert.deepStrictEqual(ops(rec, []), []);
@@ -1134,30 +1153,30 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     // sonradan klasorden silindi (eski gun klasoru temizlendi, dosyalar sifirlandi): kendiliginden yeniden inmez
     assert.deepStrictEqual(ops(rec, []), []);
     // not karti ve baska siparisin dosyasi bu listeye zaten girmez; adi beklenmeyen dosya kaldirilir
-    assert.deepStrictEqual(ops(rec, [f(S), f('10731080069-30x42-Siyah'), f('10731080069-50x70-Siyah-Urun-1', 'arranged')]), [['remove', '10731080069-30x42-Siyah'], ['remove', '10731080069-50x70-Siyah-Urun-1']]);
-    assert.strictEqual(Ty.filePlan(rec, [f('10731080069-30x42-Siyah', 'arranged')])[0].status, 'arranged');
+    assert.deepStrictEqual(ops(rec, [f(S), f('10777000169-30x42-Siyah'), f('10777000169-50x70-Siyah-Urun-1', 'arranged')]), [['remove', '10777000169-30x42-Siyah'], ['remove', '10777000169-50x70-Siyah-Urun-1']]);
+    assert.strictEqual(Ty.filePlan(rec, [f('10777000169-30x42-Siyah', 'arranged')])[0].status, 'arranged');
     // duzeltme: yeni tasarim hazir olana kadar dosyaya dokunulmaz, hazir olunca degistirilir
     const id = rec.items[0].id;
-    let r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec).rec;
+    let r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec).rec;
     assert.deepStrictEqual(ops(r2, [f(S)]), []);
     ready(r2, 0, 'https://cdn.teeinblue.com/designs/y/y.png');
     assert.deepStrictEqual(Ty.filePlan(r2, [f(S)]).map((a) => [a.op, a.url]), [['replace', 'https://cdn.teeinblue.com/designs/y/y.png']]);
     // ebat degisti: eski addaki dosya kalkar, yenisi iner
-    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ size: '30x42', vid: 7620299 }), id }] }, rec).rec; ready(r2, 0);
-    assert.deepStrictEqual(ops(r2, [f(S)]), [['download', '10731080069-30x42-Siyah'], ['remove', S]]);
+    r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem({ size: '30x42', vid: 7620299 }), id }] }, rec).rec; ready(r2, 0);
+    assert.deepStrictEqual(ops(r2, [f(S)]), [['download', '10777000169-30x42-Siyah'], ['remove', S]]);
     assert.strictEqual(Ty.stale(r2), true);   // eski dosya kalkana ve yenisi gelene kadar siparis dizilmez
     // urun eklendi: adlar "-Urun-N" olur; ilk urunun tasarimi ayni, yeni adla yeniden iner
-    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id }, tyItem({ size: '30x42', vid: 7620299 })] }, rec).rec;
+    r2 = tyBuild({ no: '10777000169', items: [{ ...tyItem(), id }, tyItem({ size: '30x42', vid: 7620299 })] }, rec).rec;
     assert.strictEqual(Ty.designState(r2.items[0]), 'hazir'); assert.strictEqual(Ty.designState(r2.items[1]), 'yok');
     assert.deepStrictEqual(ops(r2, [f(S)]), [['download', S + '-Urun-1'], ['remove', S]]);
     // urun kaldirildi / kayit silindi: dosyalari kalkar; baska siparisin kaydi yoksa da kalkar
     assert.deepStrictEqual(ops({ ...rec, del: true }, [f(S), f(S + '-Urun-2', 'arranged')]), [['remove', S], ['remove', S + '-Urun-2']]);
     assert.deepStrictEqual(ops(null, [f(S)]), [['remove', S]]);
     // tasarimi hazir olmayan urunun (bekleyen / hatali) elinde eski bir adres kalmis olsa da dosya indirilmez
-    for (const dstat of ['bekliyor', 'hata']) { const r4 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dstat = dstat; assert.deepStrictEqual(ops(r4, []), [], dstat); }
-    { const r4 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dsig = 'eski-ozet'; assert.deepStrictEqual(ops(r4, []), []); }
+    for (const dstat of ['bekliyor', 'hata']) { const r4 = tyBuild({ no: '10777000169', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dstat = dstat; assert.deepStrictEqual(ops(r4, []), [], dstat); }
+    { const r4 = tyBuild({ no: '10777000169', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dsig = 'eski-ozet'; assert.deepStrictEqual(ops(r4, []), []); }
     // adresi olmayan "hazir" tasarim indirilmez
-    const r3 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r3, 0, '');
+    const r3 = tyBuild({ no: '10777000169', items: [tyItem()] }).rec; ready(r3, 0, '');
     assert.deepStrictEqual(ops(r3, []), []);
   });
   await t('trendyol: ortak durum — en son degistirenin kaydi gecerli, silinen kayit geri gelmez, eskiyen dusulur', () => {
@@ -1179,13 +1198,13 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     // ortak durum dosyasindan gecer: iki bilgisayar birbirinin kaydini gorur
     const Shared = require('../src/main/shared');
     const opt = (station) => ({ root: '/b', station, roles: {}, version: '1', now });
-    const r1 = Shared.merge({}, { trendyol: { 10731080069: { no: 10731080069, at: now - 10, name: 'A', items: [] } } }, opt('PC-1'));
-    const r2 = Shared.merge(r1.S, { trendyol: { 10731080070: { no: 10731080070, at: now - 5, name: 'B', items: [] } } }, opt('PC-2'));
-    assert.deepStrictEqual(Object.keys(r2.L.trendyol), ['10731080069', '10731080070']);
+    const r1 = Shared.merge({}, { trendyol: { 10777000169: { no: 10777000169, at: now - 10, name: 'A', items: [] } } }, opt('PC-1'));
+    const r2 = Shared.merge(r1.S, { trendyol: { 10777000170: { no: 10777000170, at: now - 5, name: 'B', items: [] } } }, opt('PC-2'));
+    assert.deepStrictEqual(Object.keys(r2.L.trendyol), ['10777000169', '10777000170']);
     const r3 = Shared.merge(r2.S, r1.L, opt('PC-1'));
     assert.deepStrictEqual(Object.values(r3.L.trendyol).map((x) => x.name), ['A', 'B']);
     // yerel kopya ortak dosyadaki nesneyle ayni nesne degildir (biri degisince digeri bozulmaz)
-    r3.L.trendyol[10731080069].name = 'degisti'; assert.strictEqual(r3.S.trendyol[10731080069].name, 'A');
+    r3.L.trendyol[10777000169].name = 'degisti'; assert.strictEqual(r3.S.trendyol[10777000169].name, 'A');
     // Trendyol kaydi olmayan eski durum dosyasi da calisir
     assert.deepStrictEqual(Shared.merge({ v: 1 }, {}, opt('PC-1')).L.trendyol, {});
   });
@@ -1214,7 +1233,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ70100'), { pid: '8124218507325', color: 'Beyaz', size: '70x100' });
     assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ100140'), { pid: '8124218507325', color: 'Beyaz', size: '100x140' });
     assert.deepStrictEqual(Ty.parseTyCode('TH-8124218507325-CVZ-50x70'), { pid: '8124218507325', color: '', size: '50x70' });   // bilinmeyen cerceve kodu
-    for (const bad of ['', 'kgs_1087200_7620303', 'baba 1 çocuk', 'baba 1 çocuk 15 x 21', '10731080069', 'TH-VG-BADEM-SYH-50x70', 'XTH-8124218507325-SYH-50x70', 'TH-8124218507325-SYH-50x70X', 'TH-8124218507325-SYH', 'THTB8124218507325SYH50', 'ATH-8124732801085, 15 x 21']) assert.strictEqual(Ty.parseTyCode(bad), null, bad);
+    for (const bad of ['', 'kgs_1087200_7620303', 'baba 1 çocuk', 'baba 1 çocuk 15 x 21', '10777000169', 'TH-VG-BADEM-SYH-50x70', 'XTH-8124218507325-SYH-50x70', 'TH-8124218507325-SYH-50x70X', 'TH-8124218507325-SYH', 'THTB8124218507325SYH50', 'ATH-8124732801085, 15 x 21']) assert.strictEqual(Ty.parseTyCode(bad), null, bad);
     // Trendyol siparis ekranindaki urun satiri: urun adi + model kodu + ebat. Addaki renkler takim rengidir, cerceve degil
     assert.deepStrictEqual(Ty.parseTyCode('Yeşil Siyah Yeni Sezon Forma Arkası İsimli Numaralı Taraftar Çerçeveli Poster Tablo TH-8124732801085, 15 x 21'), { pid: '8124732801085', color: '', size: '15x21' });
     assert.deepStrictEqual(Ty.parseTyCode('Tuhalf Siyah Beyaz Yeni Sezon Forma Arkası Taraftar Çerçeveli Poster Tablo TH-8013716815933, 50 x 70'), { pid: '8013716815933', color: '', size: '50x70' });
@@ -1241,9 +1260,9 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   });
   await t('trendyol: paketleme — Shopify\'da aranmaz, kargo fişi istenmez; silinen, düzeltilen ve eski baskı durur', () => {
     const Paket = require('../src/main/paket'), Kod = require('../src/main/kod');
-    const rec = tyBuild({ no: '10731080069', items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }).rec;
+    const rec = tyBuild({ no: '10777000169', items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }).rec;
     const pieces = Paket.piecesFromItems(rec.no, Ty.pieceItems(rec));
-    assert.deepStrictEqual(pieces.map((p) => [p.key, p.name, p.size, p.frame.label, p.k, p.n]), [['1-1', '10731080069-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 1, 3], ['1-2', '10731080069-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 2, 3], ['2-1', '10731080069-30x42-Naturel-Urun-2', '30x42', 'Naturel', 3, 3]]);
+    assert.deepStrictEqual(pieces.map((p) => [p.key, p.name, p.size, p.frame.label, p.k, p.n]), [['1-1', '10777000169-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 1, 3], ['1-2', '10777000169-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 2, 3], ['2-1', '10777000169-30x42-Naturel-Urun-2', '30x42', 'Naturel', 3, 3]]);
     assert.deepStrictEqual(Paket.piecesFromItems(1, [{ size: '50x70', color: 'Siyah', qty: 1 }]).map((p) => p.key), ['0-1']);
     const base = { no: rec.no, order: null, shopError: null, pieces, missing: false, localCount: 0, sorunlu: null, packed: null, cargo: { type: null }, ty: { deleted: false, stale: false, oldPrint: false, fixedAt: 0 } };
     let v = Paket.verdict(base);
@@ -1272,17 +1291,119 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     // Trendyol olmayan siparislerde davranis degismedi
     assert.deepStrictEqual(Paket.verdict({ ...base, ty: null, localCount: 1 }).warns.map((w) => w.code), ['shopify-yok']);
     assert.strictEqual(Paket.actionOf({ state: 'ok', stops: [], warns: [] }, { type: null }).label, 'Fişsiz paketlendi işaretle');
+    // Trendyol baglantisi kuruluysa (kargo turu 'trendyol') hazir etiket Paketleme'de yazdirilir; yazdirilmissa yalnizca paketlenir
+    const okv = { state: 'ok', stops: [], warns: [] }, tyc = (o) => ({ type: 'trendyol', title: 'Trendyol', labelAt: 0, ...o });
+    assert.deepStrictEqual(Paket.actionOf(okv, tyc(), {}), { kind: 'print', label: 'Fişi yazdır ve paketle', sub: 'Trendyol · hazır kargo etiketi' });
+    const mk = Paket.actionOf(okv, tyc({ labelAt: Date.now() - 60000 }), {});
+    assert.deepStrictEqual([mk.kind, mk.label, /^Trendyol · fiş .+ yazdırılmış$/.test(mk.sub)], ['mark', 'Paketlendi', true]);
+    assert.strictEqual(Paket.actionOf(okv, { type: null, title: 'Trendyol', labelAt: 0 }, {}).kind, 'nolabel');             // baglanti yok: barkod panelden
+    assert.strictEqual(Paket.actionOf({ ...okv, resend: true }, tyc(), {}).kind, 'nolabel');                              // tekrar gonderilecek baski: fis buradan cikmaz
+    assert.strictEqual(Paket.actionOf({ state: 'stop', stops: [{ code: 'iptal' }], warns: [] }, tyc(), {}).kind, 'none');   // duran sipariste dugme yok
   });
   await t('trendyol: baski alti seridinde TRENDYOL yazar; uzun numarayla en kucuk ebada da sigar', () => {
     const Kod = require('../src/main/kod');
-    const base = { order: 10731080069, urun: 0, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 1 };
+    const base = { order: 10777000169, urun: 0, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 1 };
     const a = Kod.makeStrip(base, { dpi: 300 }), b = Kod.makeStrip({ ...base, kanal: 'TRENDYOL' }, { dpi: 300 });
-    assert.strictEqual(a.text, '#10731080069 NATUREL 50X70'); assert.strictEqual(b.text, '#10731080069 TRENDYOL NATUREL 50X70');
+    assert.strictEqual(a.text, '#10777000169 NATUREL 50X70'); assert.strictEqual(b.text, '#10777000169 TRENDYOL NATUREL 50X70');
     assert.strictEqual(a.code, b.code);
     // 15x21: 150 mm genislik, iki yandan 8 mm bosluk
     const c = Kod.makeStrip({ ...base, size: '15x21', kanal: 'TRENDYOL', tekrar: true, k: 2, n: 3 }, { dpi: 300, maxWidthPx: Math.floor(((150 - 16) * 300) / 25.4) });
-    assert.ok(c && c.text.startsWith('#10731080069 TRENDYOL'), c && c.text);
+    assert.ok(c && c.text.startsWith('#10777000169 TRENDYOL'), c && c.text);
     assert.ok(c.bitmap.width <= Math.floor(((150 - 16) * 300) / 25.4));
+  });
+  await t('trendyol: serit ayari kapaliyken yalnizca Trendyol baskilarina serit hazirlanir', () => {
+    const Kod = require('../src/main/kod');
+    // karar: ayar kapali + Shopify -> yok; ayar kapali + Trendyol -> varsayilan olculer; ayar acik -> hepsi (olculer sinirlanir)
+    assert.strictEqual(Kod.stripFor({ enabled: false }, ''), null);
+    assert.strictEqual(Kod.stripFor(undefined, ''), null);
+    assert.deepStrictEqual(Kod.stripFor({ enabled: false }, 'TRENDYOL'), { bottomMm: 1, leftMm: 8, heightMm: 3.2 });
+    assert.deepStrictEqual(Kod.stripFor(undefined, 'TRENDYOL'), { bottomMm: 1, leftMm: 8, heightMm: 3.2 });
+    assert.deepStrictEqual(Kod.stripFor({ enabled: false, bottomMm: 2, leftMm: 12, heightMm: 4 }, 'TRENDYOL'), { bottomMm: 2, leftMm: 12, heightMm: 4 });
+    assert.deepStrictEqual(Kod.stripFor({ enabled: true, bottomMm: 99, leftMm: -5, heightMm: 1 }, ''), { bottomMm: 10, leftMm: 0, heightMm: 2 });
+    const TY = 10666000101;
+    const mk = () => [{ items: [
+      { order: 3301, urun: 0, copy: 1, size: '50x70', color: 'Siyah', wMm: 500, hMm: 700, name: '3301-50x70-Siyah.png' },
+      { order: TY, urun: 1, copy: 1, size: '50x70', color: 'Siyah', wMm: 700, hMm: 500, rotated: true, name: 'ty-50x70-Siyah.png' },
+      { order: TY, urun: 0, copy: 1, size: '30x42', color: 'Cercevesiz', wMm: 300, hMm: 420, name: 'ty-cercevesiz.png' },   // cercevesiz: seridi gizleyecek cerceve yok
+      { order: TY, note: true, wMm: 100, hMm: 100, name: 'ty-not.png' },                                                       // not karti pakete girer
+      { card: true, wMm: 100, hMm: 150, name: 'kart.png' },
+    ] }];
+    const run = (cfg, extra = {}) => {
+      const sheets = mk(), calls = { dir: 0, pieces: 0, warn: [] };
+      let d = null;
+      const r = Kod.prepareStrips(sheets, { cfg, dpi: 300, kanal: (no) => (no === TY ? 'TRENDYOL' : ''),
+        pieces: () => { calls.pieces++; return new Map([[TY, { total: 2, index: new Map([['0-1', 1], ['1-1', 2]]) }]]); },
+        dir: () => { calls.dir++; d = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-serit-')); return d; },
+        warn: (i, e) => calls.warn.push(i.name + ': ' + e.message), ...extra });
+      return { r, it: sheets[0].items, calls, d };
+    };
+    // ayar kapali: tek serit, o da Trendyol baskisinin
+    const a = run({ enabled: false });
+    assert.deepStrictEqual([a.r.count, a.calls.dir, a.calls.pieces, a.calls.warn], [1, 1, 1, []]);
+    assert.strictEqual(a.r.dir, a.d);
+    assert.deepStrictEqual(a.it.map((i) => !!i.strip), [false, true, false, false, false]);
+    assert.deepStrictEqual({ ...a.it[1].strip, file: path.basename(a.it[1].strip.file) }, { file: 'kod-1.png', leftMm: 8, bottomMm: 1 });
+    assert.deepStrictEqual(Kod.parseCode(a.it[1].kod), { no: TY, urun: 1, copy: 1, vh: Kod.variantHash('50x70', 'Siyah'), scanned: true });
+    // dosyadaki serit: TRENDYOL ve 2/2 (siparisin ikinci parcasi) yazar; genislik tasarimin dik kenarina (500 mm) gore sinirlanir
+    const want = Kod.makeStrip({ order: TY, urun: 1, copy: 1, size: '50x70', color: 'Siyah', k: 2, n: 2, tekrar: false, kanal: 'TRENDYOL' }, { dpi: 300, heightMm: 3.2, maxWidthPx: Math.floor(((500 - 16) * 300) / 25.4) });
+    assert.strictEqual(want.text, '#10666000101 TRENDYOL 2/2 SIYAH 50X70');
+    assert.ok(fs.readFileSync(a.it[1].strip.file).equals(Kod.png(want.bitmap, 300)), 'serit dosyasi beklenenden farkli');
+    // ayar acik: Shopify baskisi da serit alir (TRENDYOL yazmaz)
+    const b = run({ enabled: true, heightMm: 4 });
+    assert.deepStrictEqual([b.r.count, b.calls.dir, b.calls.pieces], [2, 1, 1]);
+    assert.deepStrictEqual(b.it.map((i) => !!i.strip), [true, true, false, false, false]);
+    assert.ok(fs.readFileSync(b.it[0].strip.file).equals(Kod.png(Kod.makeStrip({ order: 3301, urun: 0, copy: 1, size: '50x70', color: 'Siyah', k: 1, n: 1, kanal: '' }, { dpi: 300, heightMm: 4, maxWidthPx: Math.floor(((500 - 16) * 300) / 25.4) }).bitmap, 300)));
+    // Trendyol baskisi yokken ve ayar kapaliyken hicbir sey hazirlanmaz (klasor acilmaz, dosyalar okunmaz)
+    const c = run({ enabled: false }, { kanal: () => '' });
+    assert.deepStrictEqual([c.r, c.calls.dir, c.calls.pieces], [{ dir: null, count: 0 }, 0, 0]);
+    assert.ok(c.it.every((i) => !i.strip && !i.kod));
+    // bir baskida hata olursa digerleri etkilenmez
+    const e = run({ enabled: true }, { pieces: () => { throw new Error('klasor okunamadi'); } });
+    assert.deepStrictEqual([e.r.count, e.calls.warn.length], [0, 3]);
+    assert.ok(/klasor okunamadi/.test(e.calls.warn[0]), e.calls.warn[0]);
+    for (const x of [a, b]) fs.rmSync(x.d, { recursive: true, force: true });
+  });
+
+  await t('trendyol: kisisellestirme notundan isim ve numara okunur; birden fazla kisilik ya da belirsiz notlar okunmaz', () => {
+    const T = require('../src/renderer/tynot.js');
+    const P = (x) => { const r = T.parse(x); return r ? [r.name, r.number, r.kind] : null; };
+    // anahtar sozcuklu
+    assert.deepStrictEqual(P('isim:Kaan numara:7'), ['Kaan', '7', 'anahtar']);
+    assert.deepStrictEqual(P('İSİM: MEHMET ALİ\r\nNUMARA: 10'), ['MEHMET ALİ', '10', 'anahtar']);
+    assert.deepStrictEqual(P('ISIM KAAN NUMARA 9'), ['KAAN', '9', 'anahtar']);
+    assert.deepStrictEqual(P('isim Kaan, numara 7'), ['Kaan', '7', 'anahtar']);
+    assert.deepStrictEqual(P('Numara: 45 İsim: Efe'), ['Efe', '45', 'anahtar']);
+    assert.deepStrictEqual(P('isim: Ali Veli numara: 9 teşekkürler'), ['Ali Veli', '9', 'anahtar']);
+    assert.deepStrictEqual(P('numara: 9 isim: Ali Veli teşekkürler'), ['Ali Veli', '9', 'anahtar']);
+    assert.deepStrictEqual(P('İsim Ömer Faruk Numara 61 teşekkür ederim'), ['Ömer Faruk', '61', 'anahtar']);
+    assert.deepStrictEqual(P('forma numarası 23 isim Deniz'), ['Deniz', '23', 'anahtar']);
+    assert.deepStrictEqual(P('isim: Ali no: 5'), ['Ali', '5', 'anahtar']);
+    assert.deepStrictEqual(P('adet 2 isim Can numara 4'), ['Can', '4', 'anahtar']);
+    assert.deepStrictEqual(P('isim:Zeynep numara:07'), ['Zeynep', '07', 'anahtar']);     // bastaki sifir korunur
+    assert.deepStrictEqual(P('isim Kaan 7 numara'), ['Kaan', '7', 'anahtar']);
+    assert.deepStrictEqual(P('Kaan numara 7'), ['Kaan', '7', 'anahtar']);
+    assert.deepStrictEqual(P('7 numara Kaan'), ['Kaan', '7', 'anahtar']);
+    assert.deepStrictEqual(P('isim: Kaan.'), ['Kaan', '', 'anahtar']);                    // yalnizca isim
+    assert.deepStrictEqual(P('Sırt numarası 7 olsun'), ['', '7', 'anahtar']);             // yalnizca numara
+    assert.deepStrictEqual(P('forma arkası Kaan numara 7'), ['', '7', 'anahtar']);        // isim oldugu belli degil: yalnizca numara
+    assert.deepStrictEqual(P('isim: Ali 10 numara: 10'), ['', '10', 'anahtar']);          // isimde rakam olmaz
+    assert.deepStrictEqual(P('isim: ' + 'a'.repeat(31) + ' numara: 7'), ['', '7', 'anahtar']);   // 30 harften uzun isim alinmaz
+    assert.deepStrictEqual(P('Kaan numara 7 Yılmaz'), ['', '7', 'anahtar']);              // anahtarsiz isim numaranin iki yanindaysa alinmaz
+    assert.strictEqual(P('isim: Ali isim: Veli numara: 7'), null);                         // iki isim: hangisi oldugu belli degil
+    assert.strictEqual(P('isim Ali isim Veli'), null);
+    // yalin: notun tamami isim + numara
+    assert.deepStrictEqual(P('Poyraz 04'), ['Poyraz', '04', 'yalin']);
+    assert.deepStrictEqual(P('04 Poyraz'), ['Poyraz', '04', 'yalin']);
+    assert.deepStrictEqual(P('POYRAZ - 4'), ['POYRAZ', '4', 'yalin']);
+    assert.deepStrictEqual(P('  Poyraz 04 olsun lütfen. '), ['Poyraz', '04', 'yalin']);
+    assert.deepStrictEqual(P('Mehmet Ali Yılmaz 10'), ['Mehmet Ali Yılmaz', '10', 'yalin']);
+    assert.deepStrictEqual(P('Adil 10'), ['Adil', '10', 'yalin']);                        // "adi" anahtar sozcugu sanilmaz
+    // okunmaz: birden fazla isim / numara, baba - cocuk tasarimi, soru, baska bir sey
+    for (const x of ['Çocuk 12 numara isim EFE Baba 08 numara isim HAKAN Atkıda BU SEVDA HİÇ BİTMEZ', 'baba ismi Ahmet 10 çocuk ismi Ali 8', 'isim Kaan numara 7 numara 9', 'Baba 10', 'çocuk Ali 8',
+      'kargo ne zaman gelir', 'Ali 10 olur mu', 'not: hızlı gönderin', '2 adet', 'beden 42', 'Teşekkürler', '10', 'Poyraz', '', '   ', null, undefined, 'Poyraz 1234', 'x'.repeat(40) + ' 7']) assert.strictEqual(P(x), null, String(x));
+    // sablon alanlari: etiketten isim / numara alani oldugu anlasilir
+    assert.deepStrictEqual(['İsim yazın', 'Sırt numarası yazın', 'Baba ismi', 'Baba numarası', 'Çocuk adı', 'Forma No', 'Ad Soyad', 'Atkı yazısı', 'Yıl', 'Not', ''].map(T.labelKind),
+      ['name', 'number', 'name', 'number', 'name', 'number', 'name', '', '', '', '']);
   });
 
   console.log('Trendyol API (siparisi numarasindan okuma)');
@@ -1293,23 +1414,24 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const leak = (e) => assert.ok(![KEY, SEC, B64].some((x) => (String(e.message) + String(e.stack) + JSON.stringify(e)).includes(x)), 'API bilgisi hata iletisinde');
     const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
     const line = (o) => ({ quantity: 1, stockCode: 'TH-8124218507325-SYH-50x70', barcode: 'THTB8124218507325SYH5070', productName: 'Baba 2 Çocuk Forma Arkası Poster Tablo', productSize: '50x70', productColor: 'Siyah', lineId: 1, orderLineItemStatusName: 'Created', ...o });
-    const pkg = (o) => ({ orderNumber: '10731080069', shipmentPackageId: 1, status: 'Created', shipmentPackageStatus: 'Created', orderDate: 1766700000000, customerFirstName: 'Hesap', customerLastName: 'Sahibi',
+    const pkg = (o) => ({ orderNumber: '10777000169', shipmentPackageId: 1, status: 'Created', shipmentPackageStatus: 'Created', orderDate: 1766700000000, customerFirstName: 'Hesap', customerLastName: 'Sahibi', cargoTrackingNumber: '7330012345678901', cargoProviderName: 'Trendyol Express',
       shipmentAddress: { firstName: 'Deniz', lastName: 'Kaya', fullName: 'Deniz  Kaya', address1: 'Gizli Sok. 1', phone: '05550000000' }, customerEmail: 'gizli@ornek.com', identityNumber: '11111111111', lines: [line()], ...o });
     // srv(fn): fn(url, init) -> Response; istekler kaydedilir
     const srv = (fn) => { const reqs = []; return { reqs, api: (c = cfg, o = {}) => TyApi.createApi(c, { fetchImpl: async (url, init) => { reqs.push({ url: String(url), init }); return fn(new URL(url), init, reqs.length); }, ...o }) }; };
 
     await t('trendyol api: istek yalnizca apigw.trendyol.com v2 siparis ucuna gider; Basic kimlik ve "{satici} - SelfIntegration" kimligiyle; yonlendirme izlenmez', async () => {
       const s = srv(() => J({ totalElements: 1, content: [pkg()] }));
-      const o = await s.api().order('10731080069');
+      const o = await s.api().order('10777000169');
       assert.strictEqual(s.reqs.length, 1);
       const r = s.reqs[0], u = new URL(r.url);
       assert.strictEqual(u.origin + u.pathname, 'https://apigw.trendyol.com/integration/order/sellers/123456/v2/orders');
-      assert.strictEqual(u.searchParams.get('orderNumber'), '10731080069'); assert.strictEqual(u.searchParams.get('startDate'), null);
+      assert.strictEqual(u.searchParams.get('orderNumber'), '10777000169'); assert.strictEqual(u.searchParams.get('startDate'), null);
       assert.strictEqual(r.init.method, 'GET'); assert.strictEqual(r.init.redirect, 'manual'); assert.ok(r.init.signal);
       assert.strictEqual(r.init.headers.Authorization, 'Basic ' + B64);
       assert.strictEqual(r.init.headers['User-Agent'], '123456 - SelfIntegration');
       // ozet: alici adi (hesap sahibi degil), durum, urun satiri; adres / telefon / e-posta / kimlik alinmaz
-      assert.deepStrictEqual(o, { no: 10731080069, name: 'Deniz Kaya', statuses: ['Created'], status: 'Yeni', cancelled: false, waiting: false, shipped: false, orderDate: 1766700000000, dropped: 0,
+      assert.deepStrictEqual(o, { no: 10777000169, name: 'Deniz Kaya', statuses: ['Created'], status: 'Yeni', cancelled: false, waiting: false, shipped: false, orderDate: 1766700000000, dropped: 0,
+        packages: [{ id: '1', tracking: '7330012345678901', provider: 'Trendyol Express', status: 'Created' }],
         lines: [{ code: 'TH-8124218507325-SYH-50x70', barcode: 'THTB8124218507325SYH5070', name: 'Baba 2 Çocuk Forma Arkası Poster Tablo', size: '50x70', color: 'Siyah', qty: 1 }] });
       assert.ok(!/Gizli Sok|0555|gizli@|11111111111/.test(JSON.stringify(o)), 'kisisel bilgi ozete gecti');
       // stok kodu, programin urun cozucusuyle okunur
@@ -1318,7 +1440,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     });
 
     await t('trendyol api: bolunen / iptal edilen paketler — olu paket sayilmaz, iptal satiri listeye girmez, ayni satir iki kez sayilmaz', async () => {
-      const S = (pkgs) => TyApi.summarize('10731080069', pkgs);
+      const S = (pkgs) => TyApi.summarize('10777000169', pkgs);
       // paket bolunmus: eski paket (UnPacked) iki satirla duruyor, yerine iki yeni paket acilmis (biri iptal)
       let o = S([pkg({ shipmentPackageId: 1, status: 'UnPacked', lines: [line({ lineId: 1 }), line({ lineId: 2, stockCode: 'TH-1-BYZ-30x42' })] }),
         pkg({ shipmentPackageId: 2, status: 'Picking', lines: [line({ lineId: 1, quantity: 2 })] }),
@@ -1340,7 +1462,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       assert.deepStrictEqual([S([pkg({ status: 'Shipped' })]).shipped, S([pkg({ status: 'Delivered' })]).shipped, S([pkg({ status: 'Created' })]).shipped], [true, true, false]);
       assert.strictEqual(S([pkg({ status: 'BilinmeyenDurum' })]).status, 'BilinmeyenDurum');
       // eski yanit bicimi (merchantSku, id) ve bozuk alanlar
-      o = S([{ orderNumber: '10731080069', id: 5, status: 'Created', customerFirstName: 'Ece', customerLastName: 'Polat', lines: [{ id: 9, quantity: '3', merchantSku: 'TH-9-SYH-30x42', barcode: null }, null, { quantity: 500, stockCode: 'x'.repeat(300) }] }, null, 'x']);
+      o = S([{ orderNumber: '10777000169', id: 5, status: 'Created', customerFirstName: 'Ece', customerLastName: 'Polat', lines: [{ id: 9, quantity: '3', merchantSku: 'TH-9-SYH-30x42', barcode: null }, null, { quantity: 500, stockCode: 'x'.repeat(300) }] }, null, 'x']);
       assert.deepStrictEqual([o.name, o.lines.map((l) => [l.code.length, l.qty])], ['Ece Polat', [[14, 3], [80, 99]]]);
       assert.deepStrictEqual(S([]).lines, []); assert.strictEqual(S(null).cancelled, false);
     });
@@ -1349,29 +1471,29 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       const T = 1767000000000;
       // hic yok: 3 sorgu, sonuc null
       let s = srv(() => J({ totalElements: 0, content: [] }));
-      assert.strictEqual(await s.api(cfg, { now: () => T }).order(10731080069), null);
+      assert.strictEqual(await s.api(cfg, { now: () => T }).order(10777000169), null);
       assert.strictEqual(s.reqs.length, 3);
       const w = s.reqs.slice(1).map((r) => { const u = new URL(r.url); return [Number(u.searchParams.get('startDate')), Number(u.searchParams.get('endDate')), u.searchParams.get('orderNumber')]; });
-      assert.ok(w.every((x) => x[2] === '10731080069' && x[1] - x[0] <= 14 * 864e5 && x[1] > x[0]), 'aralik iki haftayi asmamali');
+      assert.ok(w.every((x) => x[2] === '10777000169' && x[1] - x[0] <= 14 * 864e5 && x[1] > x[0]), 'aralik iki haftayi asmamali');
       assert.deepStrictEqual([w[0][1], w[1][1] === w[0][0], T - w[1][0] >= 27 * 864e5], [T, true, true]);
       // ikinci aralikta bulunur: orada durur
       s = srv((u, _i, n) => J({ content: n === 2 ? [pkg()] : [] }));
-      assert.strictEqual((await s.api().order('10731080069')).name, 'Deniz Kaya'); assert.strictEqual(s.reqs.length, 2);
+      assert.strictEqual((await s.api().order('10777000169')).name, 'Deniz Kaya'); assert.strictEqual(s.reqs.length, 2);
       // yanitta baska numarali paket: sayilmaz
-      s = srv(() => J({ content: [pkg({ orderNumber: '10731080070' })] }));
-      assert.strictEqual(await s.api().order('10731080069'), null);
+      s = srv(() => J({ content: [pkg({ orderNumber: '10777000170' })] }));
+      assert.strictEqual(await s.api().order('10777000169'), null);
       // aralikli sorgu kabul edilmezse (400) "bulunamadi" sayilir, hata verilmez
       s = srv((u) => (u.searchParams.get('startDate') ? J({ errors: [{ message: 'tarih araligi' }] }, 400) : J({ content: [] })));
-      assert.strictEqual(await s.api().order('10731080069'), null); assert.strictEqual(s.reqs.length, 2);
+      assert.strictEqual(await s.api().order('10777000169'), null); assert.strictEqual(s.reqs.length, 2);
       // numara bicimi: istek gonderilmez
       s = srv(() => J({}));
       for (const no of ['', '3301', '0123456789', '123456789012345', 'abc']) await assert.rejects(s.api().order(no), (e) => e.code === 'no', String(no));
       assert.strictEqual(s.reqs.length, 0);
-      assert.strictEqual((await srv(() => J({ content: [pkg({ orderNumber: 10731080069 })] })).api().order(' 10731080069 ')).no, 10731080069);
+      assert.strictEqual((await srv(() => J({ content: [pkg({ orderNumber: 10777000169 })] })).api().order(' 10777000169 ')).no, 10777000169);
     });
 
     await t('trendyol api: hatalar anlasilir iletilere cevrilir; API bilgileri hicbirinde gecmez; yonlendirme izlenmez', async () => {
-      const fails = async (res, code, re) => { const s = srv(() => res()); await assert.rejects(s.api().order('10731080069'), (e) => { leak(e); assert.ok(e instanceof TyApi.TrendyolError); return e.code === code && re.test(e.message); }, code); return s; };
+      const fails = async (res, code, re) => { const s = srv(() => res()); await assert.rejects(s.api().order('10777000169'), (e) => { leak(e); assert.ok(e instanceof TyApi.TrendyolError); return e.code === code && re.test(e.message); }, code); return s; };
       await fails(() => J({ timestamp: 1, exception: 'ClientApiAuthenticationException' }, 401), 'yetki', /API Key ya da API Secret Key hatalı.*ClientApiAuthenticationException/);
       await fails(() => J({ errors: [{ key: 'x', message: `anahtar ${KEY} sifre ${SEC} ${B64} yanlis` }] }, 401), 'yetki', /•••/);
       await fails(() => new Response('<html><title>Forbidden</title></html>', { status: 403, headers: { 'Content-Type': 'text/html' } }), 'yetki', /403.*Satıcı ID/);
@@ -1386,7 +1508,7 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       // ayar eksik / bozuk: istek gonderilmez
       for (const [c, code] of [[{}, 'yok'], [{ sellerId: '', apiKey: '', apiSecret: '' }, 'yok'], [{ sellerId: '12a', apiKey: KEY, apiSecret: SEC }, 'ayar'], [{ sellerId: '123', apiKey: KEY, apiSecret: ' ' }, 'ayar'], [{ sellerId: '123', apiKey: '', apiSecret: SEC }, 'ayar']]) {
         const s = srv(() => J({}));
-        await assert.rejects(s.api(c).order('10731080069'), (e) => { leak(e); return e.code === code; }, JSON.stringify(c).length + code);
+        await assert.rejects(s.api(c).order('10777000169'), (e) => { leak(e); return e.code === code; }, JSON.stringify(c).length + code);
         assert.strictEqual(s.reqs.length, 0);
         assert.strictEqual(TyApi.configured(c), false);
       }
@@ -1397,17 +1519,133 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     await t('trendyol api: v2 yolu yoksa (404) eski yol denenir ve hatirlanir; ikisi de yoksa Satici ID uyarisi; baglanti denemesi', async () => {
       let s = srv((u) => (/\/v2\/orders$/.test(u.pathname) ? J({}, 404) : J({ totalElements: 4, content: [pkg({ lines: [{ id: 1, quantity: 1, merchantSku: 'TH-9-SYH-30x42' }] })] })));
       const api = s.api();
-      assert.strictEqual((await api.order('10731080069')).lines[0].code, 'TH-9-SYH-30x42');
+      assert.strictEqual((await api.order('10777000169')).lines[0].code, 'TH-9-SYH-30x42');
       assert.deepStrictEqual(s.reqs.map((r) => new URL(r.url).pathname.replace(/^.*sellers\/123456/, '')), ['/v2/orders', '/orders']);
-      await api.order('10731080069');
+      await api.order('10777000169');
       assert.strictEqual(new URL(s.reqs[2].url).pathname.endsWith('/123456/orders'), true); assert.strictEqual(s.reqs.length, 3);
       s = srv(() => J({}, 404));
-      await assert.rejects(s.api().order('10731080069'), (e) => e.code === 'yol' && /Satıcı ID/.test(e.message)); assert.strictEqual(s.reqs.length, 2);
+      await assert.rejects(s.api().order('10777000169'), (e) => e.code === 'yol' && /Satıcı ID/.test(e.message)); assert.strictEqual(s.reqs.length, 2);
       // baglanti denemesi
       s = srv(() => J({ totalElements: 37, content: [pkg()] }));
       assert.deepStrictEqual(await s.api().test(), { ok: true, total: 37 });
       assert.strictEqual(new URL(s.reqs[0].url).search, '?size=1');
       await assert.rejects(srv(() => J({}, 401)).api().test(), (e) => e.code === 'yetki');
+    });
+
+    await t('trendyol api: bekleyen siparisler — Yeni ve Hazirlaniyor paketleri siparise gore toplanir, en eski once; sayfalar okunur', async () => {
+      const T = 1767000000000;
+      const P = (no, id, st, date, lines) => pkg({ orderNumber: String(no), shipmentPackageId: id, status: st, shipmentPackageStatus: st, orderDate: date, lines });
+      const data = { Created: [[P(10777000171, 3, 'Created', T - 1000, [line({ lineId: 31 })]), P(10777000170, 2, 'Created', T - 5000, [line({ lineId: 21 })])], [P(10777000172, 4, 'Created', T - 3000, [line({ lineId: 41, orderLineItemStatusName: 'Cancelled' })]), { orderNumber: 'abc', lines: [line()] }, null]],
+        Picking: [[P(10777000170, 5, 'Picking', T - 5000, [line({ lineId: 22, stockCode: 'TH-2-NTR-21x30' })])]] };
+      const s = srv((u) => { const st = u.searchParams.get('status'), pg = Number(u.searchParams.get('page')); return J({ totalPages: data[st].length, content: data[st][pg] || [] }); });
+      const list = await s.api(cfg, { now: () => T }).list();
+      // iptal satirindan baska urunu olmayan siparis listeye girmez; ayni siparisin iki paketi birlesir; en eski once
+      assert.deepStrictEqual(list.map((o) => [o.no, o.lines.map((l) => l.code).join('+'), o.status]), [[10777000170, 'TH-8124218507325-SYH-50x70+TH-2-NTR-21x30', 'Yeni, Hazırlanıyor'], [10777000171, 'TH-8124218507325-SYH-50x70', 'Yeni']]);
+      const q = s.reqs.map((r) => { const u = new URL(r.url); return [u.pathname.endsWith('/123456/v2/orders'), u.searchParams.get('status'), u.searchParams.get('page'), u.searchParams.get('size'), Number(u.searchParams.get('endDate')) - Number(u.searchParams.get('startDate')) <= 14 * 864e5, Number(u.searchParams.get('endDate')) === T]; });
+      assert.deepStrictEqual(q, [[true, 'Created', '0', '200', true, true], [true, 'Created', '1', '200', true, true], [true, 'Picking', '0', '200', true, true]]);
+      assert.ok(s.reqs.every((r) => r.init.method === 'GET'));
+      // hata listeyi bos gostermez, firlatir
+      await assert.rejects(srv(() => J({}, 401)).api().list(), (e) => e.code === 'yetki');
+      // Trendyol tarih / siralama parametrelerini kabul etmezse (400): yalnizca durumla sorulur ve sonraki sorgular da oyle gider
+      { const s3 = srv((u) => (u.searchParams.get('startDate') ? J({ errors: [{ message: 'gecersiz parametre' }] }, 400) : J({ totalPages: 1, content: u.searchParams.get('status') === 'Created' ? [pkg({ orderNumber: '10777000170' })] : [] })));
+        assert.deepStrictEqual((await s3.api().list()).map((o) => o.no), [10777000170]);
+        assert.deepStrictEqual(s3.reqs.map((r) => { const u = new URL(r.url); return [u.searchParams.get('status'), !!u.searchParams.get('startDate'), !!u.searchParams.get('orderByField')]; }),
+          [['Created', true, true], ['Created', false, false], ['Picking', false, false]]);
+        // sade sorgu da 400 donerse hata bildirilir
+        await assert.rejects(srv(() => J({ errors: [{ message: 'olmadi' }] }, 400)).api().list(), (e) => e.code === 'http' && e.status === 400); }
+    });
+
+    await t('trendyol api: kargo takip numarasi 16+ rakamli sayi olarak gelse de bozulmaz', async () => {
+      const raw = JSON.stringify({ content: [pkg({ cargoTrackingNumber: 'X' })] }).replace('"X"', '7330012345678901234');
+      assert.ok(/"cargoTrackingNumber":7330012345678901234/.test(raw));
+      const o = await srv(() => new Response(raw, { status: 200 })).api().order('10777000169');
+      assert.strictEqual(o.packages[0].tracking, '7330012345678901234');
+      // olu paketin takip numarasi verilmez
+      const o2 = TyApi.summarize('10777000169', [pkg({ shipmentPackageId: 1, status: 'UnPacked' }), pkg({ shipmentPackageId: 2, status: 'Created', cargoTrackingNumber: 7330012345678902 })]);
+      assert.deepStrictEqual(o2.packages, [{ id: '2', tracking: '7330012345678902', provider: 'Trendyol Express', status: 'Created' }]);
+    });
+
+    await t('trendyol api: hazir kargo etiketi — once hazir olan sorulur, yoksa talep gonderilir ve etiket gelene kadar sorulur', async () => {
+      const Z = '^XA^FO20,20^FDdeneme^FS^XZ', TN = '7330012345678901';
+      const path = `/integration/sellers/123456/common-label/${TN}`;
+      // 1) etiket zaten hazir: yazma istegi gonderilmez
+      let s = srv(() => J({ data: [{ label: Z, format: 'ZPL' }, { label: ' ' + Z + ' ', format: 'ZPL' }, { label: 'bozuk' }, null] }));
+      assert.deepStrictEqual(await s.api().label(TN), [Z, Z]);
+      assert.deepStrictEqual(s.reqs.map((r) => r.init.method + ' ' + new URL(r.url).pathname), ['GET ' + path]);
+      // 2) hazir degil (400): talep (POST, govde {format:'ZPL'}) -> ikinci sorguda gelir
+      let n = 0; const waits = [];
+      s = srv((u, init) => { if (init.method === 'POST') return new Response('', { status: 200 }); n++; return n < 3 ? J({ errors: [{ message: 'yok' }] }, 400) : J({ data: [{ label: Z, format: 'ZPL' }] }); });
+      assert.deepStrictEqual(await s.api(cfg, { sleep: async (ms) => { waits.push(ms); } }).label(TN), [Z]);
+      assert.deepStrictEqual(s.reqs.map((r) => r.init.method), ['GET', 'POST', 'GET', 'GET']);
+      const post = s.reqs[1];
+      assert.strictEqual(new URL(post.url).origin + new URL(post.url).pathname, 'https://apigw.trendyol.com' + path);
+      assert.deepStrictEqual(JSON.parse(post.init.body), { format: 'ZPL' });
+      assert.strictEqual(post.init.headers['Content-Type'], 'application/json'); assert.strictEqual(post.init.headers.Authorization, 'Basic ' + B64); assert.strictEqual(post.init.redirect, 'manual');
+      assert.ok(s.reqs.every((r) => r.init.headers['User-Agent'] === '123456 - SelfIntegration'));
+      assert.deepStrictEqual(waits, [600, 1200]);
+      // 3) Trendyol talebi kabul etmiyor (ortak etiket bu gonderide yok): anlasilir ileti, yeniden deneme yok
+      s = srv((u, init) => (init.method === 'POST' ? J({ errors: [{ message: 'cargoTrackingNumber uygun degil' }] }, 400) : J({}, 400)));
+      await assert.rejects(s.api(cfg, { sleep: async () => {} }).label(TN), (e) => { leak(e); return e.code === 'etiket' && /hazır etiket vermedi.*uygun degil.*Trendyol panelinden/.test(e.message); });
+      assert.deepStrictEqual(s.reqs.map((r) => r.init.method), ['GET', 'POST']);
+      // 4) talep alindi ama etiket gelmedi
+      s = srv((u, init) => (init.method === 'POST' ? new Response('', { status: 200 }) : J({ data: [] })));
+      await assert.rejects(s.api(cfg, { sleep: async () => {} }).label(TN), (e) => e.code === 'etiket' && /henüz hazırlamadı/.test(e.message));
+      assert.deepStrictEqual(s.reqs.map((r) => r.init.method), ['GET', 'POST', 'GET', 'GET', 'GET', 'GET']);
+      // 5) takip numarasi yok / bozuk: istek gonderilmez; kimlik hatasi oldugu gibi bildirilir
+      s = srv(() => J({}));
+      for (const tn of ['', null, 'abc', '12', '733001234567890x']) await assert.rejects(s.api().label(tn), (e) => e.code === 'takip', String(tn));
+      assert.strictEqual(s.reqs.length, 0);
+      await assert.rejects(srv(() => J({}, 401)).api().label(TN), (e) => e.code === 'yetki');
+      await assert.rejects(srv((u, init) => (init.method === 'POST' ? J({}, 429) : J({}, 400))).api(cfg, { sleep: async () => {} }).label(TN), (e) => e.code === 'sinir');
+    });
+
+    await t('trendyol api: musterinin mesajlari — siparisin musterisiyle eslesen sorular alinir; baska musterinin sorusu, musteri numarasi ve kisisel bilgi disari cikmaz', async () => {
+      const NOW = 1766800000000, D = 864e5;
+      const q = (o) => ({ id: 1, text: 'isim: Kaan\n numara:   7 ', customerId: 4455667, userName: 'K*** Y***', creationDate: NOW - 3600e3, productName: 'Baba 2 Çocuk Forma Arkası Poster Tablo', public: false, status: 'WAITING_FOR_ANSWER', ...o });
+      const QS = [q({ id: 3, text: 'kargo ne zaman gelir', creationDate: NOW - 600e3 }), q({ id: 2, customerId: 999, text: 'baska musterinin sorusu' }), q({ id: 1 }), q({ id: 1 }), q({ id: 4, text: '   ' }), null, 'bozuk'];
+      let s = srv((u) => (/\/qna\//.test(u.pathname) ? J({ content: QS, totalPages: 1 }) : J({ content: [pkg({ customerId: 4455667 })] })));
+      const r = await s.api(cfg, { now: () => NOW }).messages(' #10777000169 ');
+      // eskiden yeniye; satir sonu korunur, bosluklar toparlanir; ayni soru iki kez alinmaz; bos metin alinmaz
+      assert.deepStrictEqual(r, [{ text: 'isim: Kaan\nnumara: 7', at: NOW - 3600e3, product: 'Baba 2 Çocuk Forma Arkası Poster Tablo' }, { text: 'kargo ne zaman gelir', at: NOW - 600e3, product: 'Baba 2 Çocuk Forma Arkası Poster Tablo' }]);
+      assert.ok(!/4455667|999|K\*\*\*|Gizli Sok|0555|gizli@|11111111111/.test(JSON.stringify(r)), 'musteri numarasi / kisisel bilgi disari cikti');
+      // istekler: once siparis (musteri numarasi icin), sonra soru servisi; ikisi de ayni kimlikle, yalnizca okuma, son iki hafta
+      assert.deepStrictEqual(s.reqs.map((x) => x.init.method + ' ' + new URL(x.url).pathname), ['GET /integration/order/sellers/123456/v2/orders', 'GET /integration/qna/sellers/123456/questions/filter']);
+      const u2 = new URL(s.reqs[1].url);
+      assert.strictEqual(u2.origin, 'https://apigw.trendyol.com');
+      assert.deepStrictEqual([u2.searchParams.get('supplierId'), u2.searchParams.get('size'), u2.searchParams.get('page'), u2.searchParams.get('orderByDirection'), u2.searchParams.get('customerId')], ['123456', '50', '0', 'DESC', null]);
+      assert.deepStrictEqual([Number(u2.searchParams.get('endDate')), Number(u2.searchParams.get('endDate')) - Number(u2.searchParams.get('startDate'))], [NOW, 14 * D - 60000]);
+      assert.ok(s.reqs.every((x) => x.init.redirect === 'manual' && x.init.headers.Authorization === 'Basic ' + B64 && x.init.headers['User-Agent'] === '123456 - SelfIntegration'));
+      // musteri numarasi 16+ rakamli sayi olarak gelse de eslesir (JSON sayisi olarak okunursa son rakamlari bozulurdu)
+      const raw = (text) => new Response(text, { status: 200, headers: { 'Content-Type': 'application/json' } });
+      s = srv((u) => (/\/qna\//.test(u.pathname)
+        ? raw('{"totalPages":1,"content":[{"id":7,"text":"dogru musteri","customerId":9007199254740993,"creationDate":5},{"id":8,"text":"komsu numara","customerId":9007199254740992,"creationDate":6}]}')
+        : raw('{"content":[{"orderNumber":"10777000169","status":"Created","customerId":9007199254740993,"lines":[]}]}')));
+      assert.deepStrictEqual((await s.api().messages('10777000169')).map((m) => m.text), ['dogru musteri']);
+      // sayfalar okunur (en fazla 4); en yeni 5 mesaj doner
+      s = srv((u) => { if (!/\/qna\//.test(u.pathname)) return J({ content: [pkg({ customerId: 4455667 })] }); const p = Number(u.searchParams.get('page')); return J({ totalPages: 9, content: [q({ id: 100 + p * 2, text: 'm' + p * 2, creationDate: NOW - p * 2000 }), q({ id: 101 + p * 2, text: 'm' + (p * 2 + 1), creationDate: NOW - p * 2000 - 1000 })] }); });
+      assert.deepStrictEqual((await s.api().messages('10777000169')).map((m) => m.text), ['m4', 'm3', 'm2', 'm1', 'm0']);
+      assert.deepStrictEqual(s.reqs.slice(1).map((x) => new URL(x.url).searchParams.get('page')), ['0', '1', '2', '3']);
+      // cagiranin bellegi (customers) verilirse siparis az once okunmussa yeniden sorulmaz; bellek 10 dakika gecerlidir, musteri numarasi disinda bir sey tutmaz
+      { const mem = new Map(); let t0 = NOW;
+        const s2 = srv((u) => (/\/qna\//.test(u.pathname) ? J({ content: QS, totalPages: 1 }) : J({ content: [pkg({ customerId: 4455667 })] })));
+        const api = s2.api(cfg, { now: () => t0, customers: mem });
+        await api.order('10777000169');
+        assert.deepStrictEqual([...mem], [['10777000169', { cid: '4455667', at: NOW }]]);
+        assert.strictEqual((await api.messages('10777000169')).length, 2);
+        assert.deepStrictEqual(s2.reqs.map((x) => new URL(x.url).pathname.split('/')[2]), ['order', 'qna']);
+        t0 = NOW + 11 * 60000;
+        assert.strictEqual((await api.messages('10777000169')).length, 2);
+        assert.deepStrictEqual(s2.reqs.map((x) => new URL(x.url).pathname.split('/')[2]), ['order', 'qna', 'order', 'qna']); }
+      // siparis yoksa / musteri numarasi yoksa soru servisi hic sorulmaz
+      s = srv(() => J({ content: [] }));
+      assert.deepStrictEqual(await s.api().messages('10777000169'), []); assert.strictEqual(s.reqs.length, 1);
+      s = srv(() => J({ content: [pkg({ customerId: undefined })] }));
+      assert.deepStrictEqual(await s.api().messages('10777000169'), []); assert.strictEqual(s.reqs.length, 1);
+      // soru servisi hata verirse hata bildirilir (cagiran sessizce gecer); API bilgisi iletide gecmez; bozuk numara istek gondermez
+      s = srv((u) => (/\/qna\//.test(u.pathname) ? J({ message: 'bakim ' + KEY }, 503) : J({ content: [pkg({ customerId: 4455667 })] })));
+      await assert.rejects(s.api().messages('10777000169'), (e) => { leak(e); return e.code === 'http' && e.status === 503; });
+      s = srv(() => J({}));
+      await assert.rejects(s.api().messages('123'), (e) => e.code === 'no'); assert.strictEqual(s.reqs.length, 0);
     });
   }
 
@@ -1640,9 +1878,9 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const D = require('../src/main/downloader');
     const rt = path.join(root, 'only'), at = new Date(2026, 11, 26, 2, 0).toISOString();
     const items = [{ url: conf._baseUrl + '/f/a.png', size: '50x70', color: 'Siyah', qty: 1 }, { url: conf._baseUrl + '/f/b.png', size: '30x42', color: 'Naturel', qty: 2 }];
-    const r = await D.fetchOrderDesigns({ root: rt, no: 10731080069, createdAt: at, items, only: new Set([1]), trash: async (p) => fs.rmSync(p), arranged: {} });
-    assert.deepStrictEqual(r, { files: ['10731080069-30x42-Naturel-Urun-2-2Adet.png'], kept: 0, onSheet: [] });
-    assert.deepStrictEqual(F.pendingItems(rt, [], {}).items.map((i) => [i.order, i.fileName, i.copy]), [[10731080069, '10731080069-30x42-Naturel-Urun-2-2Adet.png', 1], [10731080069, '10731080069-30x42-Naturel-Urun-2-2Adet.png', 2]]);
+    const r = await D.fetchOrderDesigns({ root: rt, no: 10777000169, createdAt: at, items, only: new Set([1]), trash: async (p) => fs.rmSync(p), arranged: {} });
+    assert.deepStrictEqual(r, { files: ['10777000169-30x42-Naturel-Urun-2-2Adet.png'], kept: 0, onSheet: [] });
+    assert.deepStrictEqual(F.pendingItems(rt, [], {}).items.map((i) => [i.order, i.fileName, i.copy]), [[10777000169, '10777000169-30x42-Naturel-Urun-2-2Adet.png', 1], [10777000169, '10777000169-30x42-Naturel-Urun-2-2Adet.png', 2]]);
     assert.ok(!fs.existsSync(path.join(rt, '26-12-26-SIPARISLER', '50x70')));
   });
   srv.close();

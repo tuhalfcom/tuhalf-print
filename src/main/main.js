@@ -25,6 +25,7 @@ const Yazdir = require('./yazdir');
 const Hazir = require('./hazir');
 const Ty = require('./trendyol');
 const TyApi = require('./tyapi');
+const Zpl = require('./zpl');
 const Tib = require('./teeinblue');
 const { labelPdf } = require('./etiket');
 
@@ -398,19 +399,20 @@ function syncShared() {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return false;
   const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length, state.data.tekrar,
-    Object.entries(state.data.trendyol || {}).map(([k, r]) => [k, r && r.at])]);
+    Object.entries(state.data.trendyol || {}).map(([k, r]) => [k, r && r.at]), Object.keys(state.data.tyHidden || {})]);
   try {
     const before = sig();
     const L = { downloaded: state.data.downloaded || [], printed: state.data.printed || {}, printedOff: state.data.printedOff || {},
       labels: state.data.labelsPrinted || {}, labelsOff: state.data.labelsOff || {}, packed: state.data.packed || {}, packedOff: state.data.packedOff || {},
-      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0, tekrar: state.data.tekrar || {}, trendyol: state.data.trendyol || {} };
+      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0, tekrar: state.data.tekrar || {}, trendyol: state.data.trendyol || {},
+      tyHidden: state.data.tyHidden || {}, tyHiddenOff: state.data.tyHiddenOff || {} };
     const tyBefore = state.data.trendyol || {};
     const { S, L: out } = Shared.merge(Shared.read(root), L, { root, station: stationName(), roles: config.data.roles || {}, version: app.getVersion() });
     Shared.write(root, S);
     sharedMtime = Shared.mtime(root); sharedCache = S;
     Object.assign(state.data, { downloaded: out.downloaded.slice(-8000), printed: out.printed, printedOff: out.printedOff, printedBy: out.printedBy,
       labelsPrinted: out.labels, labelsOff: out.labelsOff, labelsBy: out.labelsBy, packed: out.packed, packedOff: out.packedOff, packedBy: out.packedBy,
-      arranged: out.arranged, arrangedAt: out.arrangedAt, tekrar: out.tekrar || {}, trendyol: out.trendyol || {} });
+      arranged: out.arranged, arrangedAt: out.arrangedAt, tekrar: out.tekrar || {}, trendyol: out.trendyol || {}, tyHidden: out.tyHidden || {}, tyHiddenOff: out.tyHiddenOff || {} });
     state.save();
     tyMark(tyBefore, state.data.trendyol);
     return before !== sig();
@@ -429,13 +431,6 @@ setInterval(() => {
 
 // Tesekkur karti kaldirildi (1.18): yerine siparise ozel not karti var (asagida "Not karti"). Eski sayfalardaki kartlar gorunmeye devam eder.
 function cardCfg() { return null; }
-// Baski alti kodu ayari (kapaliysa null). Olculer guvenli araliga cekilir.
-function stripCfg() {
-  const s = (config.data.print || {}).strip || {};
-  if (!s.enabled) return null;
-  const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
-  return { bottomMm: num(s.bottomMm, 1, 0, 10), leftMm: num(s.leftMm, 8, 0, 60), heightMm: num(s.heightMm, 3.2, 2, 8) };
-}
 function packCfg() {
   const p = config.data.print;
   return { width: +p.rollWidthMm, maxLength: +p.maxLengthMm, margin: +p.marginMm, gap: Math.max(1, +p.gapMm || 0), card: cardCfg() };
@@ -633,32 +628,16 @@ async function buildSheets(force) {
   if (!lk.ok) throw new Error(`Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor. Bitince tekrar deneyin (aynı tasarım iki kez dizilmesin diye).`);
   try { syncShared(); return await buildSheetsInner(force); } finally { Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
 }
-// Baski alti kodu serit gorselleri (kapaliysa bos)
+// Baski alti kodu serit gorselleri. Ayar kapaliyken yalnizca Trendyol baskilarina serit hazirlanir (Kod.stripFor).
 function prepareStrips(jobSheets) {
-  // Baski alti kodu: her tasarim icin serit gorseli hazirlanir; Photoshop tasarimin alt kenarina yerlestirir
-  const strip = stripCfg();
-  const stripDir = strip ? fs.mkdtempSync(path.join(os.tmpdir(), 'tuhalf-kod-')) : null;
-  let stripCount = 0;
-  if (strip) {
-    const pieces = F.orderPieces(downloadDir());
-    const dpi = Number(config.data.print.dpi) || 300;
-    for (const s of jobSheets) for (const i of s.items) {
-      if (i.card || i.note || !i.order) continue;   // not karti pakete girer: altina kod basilmaz
-      try {
-        const pc = pieces.get(Number(i.order));
-        const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
-        const portraitW = i.rotated ? i.hMm : i.wMm;
-        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1), tekrar: !!i.tekrar, kanal: tyAny(i.order) ? 'TRENDYOL' : '' },
-          { dpi, heightMm: strip.heightMm, maxWidthPx: Math.floor(((portraitW - 2 * strip.leftMm) * dpi) / 25.4) });
-        if (!st) continue;
-        const file = path.join(stripDir, `kod-${++stripCount}.png`);
-        fs.writeFileSync(file, Kod.png(st.bitmap, dpi));
-        i.strip = { file, leftMm: strip.leftMm, bottomMm: strip.bottomMm };
-        i.kod = st.code;
-      } catch (e) { log('warn', `${i.name}: baskı altı kodu hazırlanamadı (${e.message})`); }
-    }
-  }
-  return { stripDir, stripCount };
+  const r = Kod.prepareStrips(jobSheets, {
+    cfg: (config.data.print || {}).strip, dpi: config.data.print.dpi,
+    kanal: (no) => (tyAny(no) ? 'TRENDYOL' : ''),
+    pieces: () => F.orderPieces(downloadDir()),
+    dir: () => fs.mkdtempSync(path.join(os.tmpdir(), 'tuhalf-kod-')),
+    warn: (i, e) => log('warn', `${i.name}: baskı altı kodu hazırlanamadı (${e.message})`),
+  });
+  return { stripDir: r.dir, stripCount: r.count };
 }
 async function buildSheetsInner(force) {
   const pl = plan(force);
@@ -1098,7 +1077,7 @@ ipcMain.handle('order-info', async (_e, no) => {
   } catch (e) { out.fileError = e.message; }
   if (detailCache) out.order = (detailCache.data.orders || []).find((o) => o.no === no) || null;
   if (out.order) out.admin = shopAdminOrder(out.order.gid);
-  { const t = tyAny(no); if (t) out.trendyol = { name: t.name || '', msg: t.msg || '', createdAt: t.createdAt, by: t.by || '', deleted: !!t.del, items: (t.items || []).map((it) => ({ cname: it.cname, sizeLabel: it.sizeLabel || it.size, color: it.color, qty: it.qty, tname: it.tname || '', lines: it.lines || [] })) }; }
+  { const t = tyAny(no); if (t) out.trendyol = { name: t.name || '', msg: t.msg || '', createdAt: t.createdAt, by: t.by || '', deleted: !!t.del, api: tyApiOn(), labelAt: (state.data.labelsPrinted || {})['trendyol:' + Number(no)] || 0, items: (t.items || []).map((it) => ({ cname: it.cname, sizeLabel: it.sizeLabel || it.size, color: it.color, qty: it.qty, tname: it.tname || '', lines: it.lines || [] })) }; }
   // Gonderim adresi (Shopify'daki guncel hali)
   if (out.order && out.order.gid) { try { const a = await fetchOrderAddresses(config.data, [out.order.gid]); out.address = Object.values(a)[0] || null; } catch { /* */ } }
   try {
@@ -2313,12 +2292,17 @@ async function tyRows() {
         state: state1, error: ds === 'hata' ? it.derr || 'Baskı dosyası üretilemedi.' : state1 === 'iniyor' ? tyDlErr.get(rec.no) || '' : '', since: it.dat || rec.at, old: !!f && !given,
         sheets: sh.map((x) => x.sheet), file: f ? f.path : '', fileName: f ? f.name : '' };
     });
-    return { no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by, packed: packedOf(rec.no), tekrar: !!tekrarAt(rec.no), sorunlu: !!sorunluOf(rec.no), items };
+    return { no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by, packed: packedOf(rec.no), tekrar: !!tekrarAt(rec.no), sorunlu: !!sorunluOf(rec.no), labelAt: (state.data.labelsPrinted || {})['trendyol:' + rec.no] || 0, items };
   });
   await thumbAll(rows.flatMap((r) => r.items).filter((x) => x.file), (x) => x.file);
   return rows;
 }
-ipcMain.handle('ty-list', async () => { try { return { on: tibOn(), api: tyApiOn(), rows: await tyRows() }; } catch (e) { return { on: tibOn(), api: tyApiOn(), rows: [], error: e.message }; } });
+ipcMain.handle('ty-list', async (_e, force) => {
+  // Trendyol'dan gelenler arka planda yenilenir; ekran en fazla 2,5 saniye bekler (yavas baglantida eldeki liste gosterilir)
+  await Promise.race([tyInboxRefresh(!!force).catch(() => {}), new Promise((r) => setTimeout(r, force ? 12000 : 2500))]);
+  const inbox = { orders: tyPending(), at: tyInbox.at, error: tyInbox.error, hidden: tyHiddenNow().length };
+  try { return { on: tibOn(), api: tyApiOn(), inbox, rows: await tyRows() }; } catch (e) { return { on: tibOn(), api: tyApiOn(), inbox, rows: [], error: e.message }; }
+});
 ipcMain.handle('ty-products', async (_e, q) => {
   try {
     const all = await tyCampaigns();
@@ -2495,12 +2479,103 @@ ipcMain.handle('ty-delete', async (_e, no) => {
 const tyApiCfg = () => { const t = config.data.trendyol || {}; return { sellerId: t.sellerId, apiKey: t.apiKey, apiSecret: t.apiSecret }; };
 const tyApiOn = () => TyApi.configured(tyApiCfg());
 const tyApiErr = (e) => (e instanceof TyApi.TrendyolError ? e.message : 'Trendyol’dan okunamadı: ' + String((e && e.message) || e).slice(0, 160));
+// ---------- Trendyol'dan kendiliginden gelen siparisler ----------
+// Trendyol'da hazirlanmayi bekleyen (Yeni / Hazirlaniyor) siparisler birkac dakikada bir okunur. Programa henuz yazilmamis
+// olanlar Trendyol ekraninda "onay bekleyenler" olarak listelenir; personel acip kontrol eder, onaylayinca baski dosyasi hazirlanir.
+// Liste bellekte tutulur (alici adi ve urun satirlari); diske yalnizca "listeden kaldirildi" isaretleri yazilir.
+const tyInbox = { at: 0, orders: [], error: '', busy: null, seen: new Set(), booted: false };
+const tyHidden = () => state.data.tyHidden || {};
+// Onay bekleyenler: programa yazilmamis (ya da kaydi silinmis) ve listeden kaldirilmamis siparisler
+function tyPending() { const all = tyAll(), hid = tyHidden(); return tyInbox.orders.filter((o) => !(all[o.no] && !all[o.no].del) && !hid[o.no]); }
+// Listeden kaldirilmis olup Trendyol'da hala hazirlanmayi bekleyenler ("Kaldırılan N siparişi göster")
+function tyHiddenNow() { const all = tyAll(), hid = tyHidden(); return tyInbox.orders.filter((o) => hid[o.no] && !(all[o.no] && !all[o.no].del)); }
+function tyInboxRefresh(force) {
+  if (!tyApiOn()) { tyInbox.orders = []; tyInbox.error = ''; tyInbox.at = 0; return Promise.resolve(tyInbox); }
+  if (tyInbox.busy) return tyInbox.busy;
+  if (!force && Date.now() - tyInbox.at < 90000) return Promise.resolve(tyInbox);
+  tyInbox.busy = (async () => {
+    try {
+      tyInbox.orders = await TyApi.createApi(tyApiCfg()).list();
+      if (tyInbox.error) log('ok', 'Trendyol siparişleri yeniden okunabiliyor.');
+      tyInbox.error = '';
+      const pend = tyPending(), fresh = pend.filter((o) => !tyInbox.seen.has(o.no));
+      for (const o of pend) tyInbox.seen.add(o.no);
+      // Program acilirken bekleyenler bildirilmez (ekranda zaten gorunur); sonradan gelenler bildirilir
+      if (fresh.length && tyInbox.booted) {
+        const nos = fresh.map((o) => '#' + o.no).join(', ');
+        log('info', `Trendyol: ${fresh.length} yeni sipariş onay bekliyor (${nos}).`);
+        notify(fresh.length === 1 ? 'Yeni Trendyol siparişi' : `${fresh.length} yeni Trendyol siparişi`, fresh.length === 1 ? `#${fresh[0].no}${fresh[0].name ? ' · ' + fresh[0].name : ''} · Trendyol ekranında onay bekliyor` : `${nos} · Trendyol ekranında onay bekliyor`);
+      }
+      tyInbox.booted = true;
+      if (fresh.length) send('ty-inbox');
+    } catch (e) {
+      const m = tyApiErr(e);
+      if (m !== tyInbox.error) log('warn', 'Trendyol siparişleri okunamadı: ' + m);
+      tyInbox.error = m;
+    } finally { tyInbox.at = Date.now(); tyInbox.busy = null; }
+    return tyInbox;
+  })();
+  return tyInbox.busy;
+}
+// "Kaldır": bu ekrandan hazirlanmayacak siparis listeden cikar (Trendyol'daki siparise dokunulmaz). Ortak durumla diger bilgisayarlara da gecer.
+function tyHide(nos, on) {
+  syncShared();
+  const h = { ...tyHidden() }, off = { ...(state.data.tyHiddenOff || {}) }, now = Date.now();
+  for (const no of nos) { if (on) { h[no] = now; delete off[no]; } else { delete h[no]; off[no] = now; } }
+  state.data.tyHidden = h; state.data.tyHiddenOff = off; state.save();
+  syncShared();
+}
+ipcMain.handle('ty-inbox-hide', (_e, no, on) => {
+  no = Number(no);
+  if (!Number.isSafeInteger(no) || no <= 0) return { error: 'Geçersiz sipariş numarası.' };
+  tyHide([no], on !== false);
+  if (on !== false) log('info', `Trendyol #${no} onay bekleyenler listesinden kaldırıldı.`);
+  return { ok: true };
+});
+ipcMain.handle('ty-inbox-restore', () => { const nos = Object.keys(tyHidden()).map(Number); tyHide(nos, false); return { ok: true, count: nos.length }; });
+
+// ---------- Trendyol'un hazir kargo etiketi ----------
+// Etiket Trendyol'dan ZPL olarak istenir (tyapi.label), programin icinde resme cevrilir (zpl.js) ve diger kargo fisleri gibi
+// onizleme penceresinden ya da Paketleme'de kendiliginden yazdirilir. Alici adresi programda saklanmaz.
+async function tyLabelJob(no) {
+  no = Number(no);
+  const api = TyApi.createApi(tyApiCfg(), { timeoutMs: 25000 });
+  const o = await api.order(no);
+  if (!o) throw new TyApi.TrendyolError(`#${no} Trendyol’da bulunamadı; kargo fişi hazırlanamadı.`, 'yok');
+  if (o.cancelled) throw new TyApi.TrendyolError(`#${no} Trendyol’da iptal edilmiş; kargo fişi yazdırılmaz.`, 'iptal');
+  if (o.waiting) throw new TyApi.TrendyolError(`#${no}: Trendyol ödemeyi henüz onaylamadı; kargo fişi hazırlanamaz.`, 'bekliyor');
+  const pk = o.packages.filter((p) => p.tracking);
+  if (!pk.length) throw new TyApi.TrendyolError(`#${no}: Trendyol bu siparişe henüz kargo takip numarası vermemiş. Birazdan yeniden deneyin.`, 'takip');
+  const items = [], errors = [];
+  for (const p of pk) {
+    try {
+      const imgs = await Zpl.render(await api.label(p.tracking));
+      for (const im of imgs) items.push({ key: items.length ? null : 'trendyol:' + no, title: `#${no}${o.name ? ' ' + o.name : ''}${p.provider ? ' · ' + p.provider : ''}`, png: im.png, wMm: im.wMm, hMm: im.hMm });
+    } catch (e) { errors.push(e instanceof TyApi.TrendyolError ? e.message : 'Trendyol etiketi çizilemedi: ' + String((e && e.message) || e).slice(0, 140)); }
+  }
+  if (!items.length) throw new TyApi.TrendyolError(errors[0] || 'Trendyol etiketi hazırlanamadı.', 'etiket');
+  return { kind: 'trendyol', title: `Trendyol · #${no}`, items, errors, note: 'Trendyol’un hazır kargo etiketi, resme çevrilerek basılır (“ğ” harfi “g” olarak çıkar; barkod etkilenmez).' };
+}
+ipcMain.handle('ty-label', async (_e, no) => {
+  if (!tyApiOn()) return { error: 'Trendyol bağlantısı kurulmamış (Tercihler › Trendyol).' };
+  try { openLabelWindow(await tyLabelJob(no)); return { ok: true }; }
+  catch (e) { const m = tyApiErr(e); log('warn', `Trendyol #${Number(no)} kargo fişi hazırlanamadı: ${m}`); return { error: m }; }
+});
+
+const tyCust = new Map();   // siparis no -> musteri numarasi (yalnizca bellekte; mesajlari eslestirmek icin, bkz. tyapi.messages)
 ipcMain.handle('ty-order', async (_e, no) => {
   if (!tyApiOn()) return { off: true };
   try {
-    const o = await TyApi.createApi(tyApiCfg()).order(no);
+    const o = await TyApi.createApi(tyApiCfg(), { customers: tyCust }).order(no);
     return o ? { order: o } : { none: true };
   } catch (e) { return { error: tyApiErr(e) }; }
+});
+// Musterinin Trendyol'daki sorulari / mesajlari: onay penceresinde "Müşterinin mesajı" kutusuna oneri olarak gelir.
+// Bulunamazsa ya da okunamazsa pencere oldugu gibi calisir (hata gosterilmez, gunluge mesaj metni yazilmaz).
+ipcMain.handle('ty-messages', async (_e, no) => {
+  if (!tyApiOn()) return { list: [] };
+  try { return { list: await TyApi.createApi(tyApiCfg(), { timeoutMs: 12000, customers: tyCust }).messages(no) }; }
+  catch (e) { return { list: [], error: tyApiErr(e) }; }
 });
 ipcMain.handle('ty-api-test', async (_e, input) => {
   const cur = tyApiCfg(), i = input || {};
@@ -2524,6 +2599,9 @@ function tyBoot() {
   const now = Date.now();
   for (const r of Object.values(tyAll())) if (r && now - (r.at || 0) < (r.del ? 3 : 30) * 864e5) tyDirty.add(Number(r.no));
   tyArm(9000);
+  // Trendyol'dan gelen siparisler: acilistan kisa sure sonra ve 2,5 dakikada bir okunur (API bilgileri girilmisse)
+  setTimeout(() => { tyInboxRefresh(true).catch(() => {}); }, 12000);
+  setInterval(() => { tyInboxRefresh(false).catch(() => {}); }, 150000);
 }
 
 // ---------------- Paketleme ----------------
@@ -2652,7 +2730,8 @@ async function packInfo(no, scan) {
     p.thumb = (f && (await thumb(f.path, 480))) || (await previewThumb(perItem.get(p.urun)));
   }));
   // 3) Kargo ve karar
-  const cargo = tyRec ? { type: null, title: 'Trendyol' } : await packCargo(no, order);
+  // Trendyol siparisi: API bilgileri girilmisse Trendyol'un hazir etiketi bu ekrandan yazdirilir; degilse barkod Trendyol panelinden
+  const cargo = tyRec ? { type: tyApiOn() ? 'trendyol' : null, title: 'Trendyol', labelAt: (state.data.labelsPrinted || {})['trendyol:' + no] || 0 } : await packCargo(no, order);
   const packed = packedOf(no), tk = tekrarAt(no);
   // Duzeltilen tasarimin yeni hali basilmadan eldeki (eski) baski paketlenmesin
   const ty = tyRec ? { deleted: !!tyRec.del, stale: Ty.stale(tyRec), fixedAt: tyRec.fixedAt || 0, oldPrint: !!tyRec.fixedAt && !tyRec.del && pieces.some((p) => !p.printed) } : null;
@@ -2694,6 +2773,10 @@ async function packLabel(no, info) {
     // retry: kargo az once satin alindiysa etiketin olusmasi birkac saniye surebilir (cagiran yeniden dener)
     if (!s.pdfUrl && !s.labelUrl) return { error: 'Geliver bu gönderi için etiket vermedi (kargo satın alınmamış olabilir)', retry: true };
     job = { kind: 'geliver', title: `Geliver · #${no}`, items: [await geliverItem({ ...s, id: c.id }, title)], errors: [] };
+  } else if (c.type === 'trendyol') {
+    // noWindow: etiket Trendyol'dan alinamadi; yazdirma penceresi acilmadi (ekrandaki ileti pencereden soz etmesin)
+    try { job = await tyLabelJob(no); }
+    catch (e) { const code = e instanceof TyApi.TrendyolError ? e.code : ''; return { error: tyApiErr(e), noWindow: true, code, retry: code === 'takip' || code === 'ag' }; }
   } else return { error: 'Bu sipariş için kargo kaydı yok.' };
   // Etiket yazicisi secilmediyse fis baska yaziciya gitmesin: onizleme penceresi acilir, yazici bir kez secilir
   if (!k.printer || (config.data.pack || {}).preview) { openLabelWindow(job); return { preview: true }; }
@@ -2716,7 +2799,7 @@ async function packDone(no, opts = {}) {
     if (!opts.noLabel && !info.verdict.resend && c.type && (opts.reprint || !c.labelAt)) {
       const r = await packLabel(no, info);
       if (r.preview) return { preview: true, info };
-      if (!r.ok) return { error: r.error || 'Fiş yazdırılamadı', stage: 'label', retry: !!r.retry, info };
+      if (!r.ok) return { error: r.error || 'Fiş yazdırılamadı', stage: 'label', retry: !!r.retry, noWindow: !!r.noWindow, code: r.code || '', info };
       label = 'printed';
     }
     if (info.tekrar) {
@@ -2724,7 +2807,7 @@ async function packDone(no, opts = {}) {
       log('ok', `#${no} tekrar baskı paketlendi` + (info.verdict.resend ? ' · yeni gönderinin kargo fişi ayrıca hazırlanacak' : label === 'printed' ? ' · kargo fişi yazdırıldı' : '') + '.');
     } else if (!info.packed) {
       setPacked(no, true);
-      log('ok', `#${no} paketlendi` + (info.ty ? ' · Trendyol (barkod Trendyol panelinden)' : label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
+      log('ok', `#${no} paketlendi` + (info.ty && label === 'none' ? ' · Trendyol (barkod Trendyol panelinden)' : label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
     } else log('ok', `#${no} kargo fişi yeniden yazdırıldı.`);
     packListCache = null;
     send('refresh'); send('kargo-updated');

@@ -9,6 +9,8 @@
 //   Baski kodu : 99 [0] <siparis no> <urun:2> <kopya:2> <olcu-renk ozeti:2> <kontrol:1>
 //   Renk karti : 980 <renk:2> <kontrol:1>
 const zlib = require('zlib');
+const fs = require('fs');
+const path = require('path');
 
 const pad2 = (n) => String(n).padStart(2, '0');
 
@@ -251,6 +253,53 @@ function makeStrip(it, opts = {}) {
   return { code, text: parts.slice(0, bitmap.parts).map((p) => plain(p.t)).join(' '), bitmap };
 }
 
+// Serit olculeri (guvenli araliga cekilir)
+function stripDims(s) {
+  s = s || {};
+  const num = (v, d, lo, hi) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d; };
+  return { bottomMm: num(s.bottomMm, 1, 0, 10), leftMm: num(s.leftMm, 8, 0, 60), heightMm: num(s.heightMm, 3.2, 2, 8) };
+}
+// Bir baskiya serit basilir mi: ayar ("Tasarimlarin alt kenarina kod bas") aciksa hepsine; kapaliysa yalnizca
+// pazaryeri (Trendyol) baskilarina: o baskilar kesimde ve montajda Shopify siparislerinden ayirt edilmeli.
+function stripFor(s, kanal) { return (s && s.enabled) || kanal ? stripDims(s) : null; }
+
+/**
+ * Sayfalardaki baskilarin seritlerini hazirlar: serit gorselini dosyaya yazar, baskiya strip ve kod alanlarini ekler.
+ * @param sheets    [{ items: [{ order, urun, copy, size, color, wMm, hMm, rotated, tekrar, card, note, name }] }]
+ * @param o.cfg     print.strip ayari ({ enabled, bottomMm, leftMm, heightMm })
+ * @param o.dpi     baski cozunurlugu
+ * @param o.kanal   (siparisNo) => 'TRENDYOL' | ''
+ * @param o.pieces  () => Map(siparisNo -> { total, index: Map('urun-kopya' -> sira) })   yalnizca serit basilacaksa cagrilir
+ * @param o.dir     () => seritlerin yazilacagi klasor                                     yalnizca serit basilacaksa cagrilir
+ * @param o.warn    (baski, hata) => void
+ * @returns { dir, count }   dir: serit yazilmadiysa null
+ */
+function prepareStrips(sheets, o = {}) {
+  const dpi = Number(o.dpi) || 300;
+  let dir = null, count = 0, pieces = null;
+  for (const s of sheets || []) for (const i of s.items || []) {
+    if (i.card || i.note || !i.order) continue;   // not karti pakete girer: altina kod basilmaz
+    const kanal = (o.kanal && o.kanal(i.order)) || '';
+    const strip = stripFor(o.cfg, kanal);
+    if (!strip) continue;
+    try {
+      if (!pieces) pieces = (o.pieces && o.pieces()) || new Map();
+      const pc = pieces.get(Number(i.order));
+      const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
+      const portraitW = i.rotated ? i.hMm : i.wMm;
+      const st = makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1), tekrar: !!i.tekrar, kanal },
+        { dpi, heightMm: strip.heightMm, maxWidthPx: Math.floor(((portraitW - 2 * strip.leftMm) * dpi) / 25.4) });
+      if (!st) continue;
+      if (!dir) dir = o.dir();
+      const file = path.join(dir, `kod-${++count}.png`);
+      fs.writeFileSync(file, png(st.bitmap, dpi));
+      i.strip = { file, leftMm: strip.leftMm, bottomMm: strip.bottomMm };
+      i.kod = st.code;
+    } catch (e) { if (o.warn) o.warn(i, e); }
+  }
+  return { dir, count };
+}
+
 // Renk karti / ekran icin barkodu SVG olarak verir (mm olculeriyle)
 function barsSvg(digits, { moduleMm = 0.5, heightMm = 18 } = {}) {
   const mods = code128C(digits);
@@ -263,4 +312,4 @@ function barsSvg(digits, { moduleMm = 0.5, heightMm = 18 } = {}) {
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${w.toFixed(2)}mm" height="${heightMm}mm" viewBox="0 0 ${w.toFixed(3)} ${heightMm}" shape-rendering="crispEdges"><rect width="100%" height="100%" fill="#fff"/><g fill="#000">${rects}</g></svg>`;
 }
 
-module.exports = { luhnDigit, luhnOk, variantHash, pieceCode, parseCode, colorCode, colorKey, COLORS, C128, code128C, stripBitmap, png, makeStrip, barsSvg, plain };
+module.exports = { luhnDigit, luhnOk, variantHash, pieceCode, parseCode, colorCode, colorKey, COLORS, C128, code128C, stripBitmap, png, makeStrip, stripDims, stripFor, prepareStrips, barsSvg, plain };

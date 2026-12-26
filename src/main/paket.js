@@ -151,7 +151,12 @@ function verdict(ctx) {
 //   buy: once HepsiJet etiketi alinir (ucretli, onay sorulur)   nolabel: fissiz paketlendi   none: paketlenmez
 function actionOf(v, cargo, ty) {
   if (v.state === 'stop') return { kind: 'none', label: '' };
-  if (ty) return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Trendyol siparişi · kargo barkodunu Trendyol panelinden yazdırın' };
+  if (ty) {
+    // Trendyol: API bilgileri girilmisse (cargo.type 'trendyol') Trendyol'un hazir etiketi buradan yazdirilir
+    const tc = cargo || {};
+    if (tc.type === 'trendyol' && !v.resend) return tc.labelAt ? { kind: 'mark', label: 'Paketlendi', sub: `Trendyol · fiş ${gunSaat(tc.labelAt)} yazdırılmış` } : { kind: 'print', label: 'Fişi yazdır ve paketle', sub: 'Trendyol · hazır kargo etiketi' };
+    return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Trendyol siparişi · kargo barkodunu Trendyol panelinden yazdırın' };
+  }
   if (v.resend) return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Tekrar baskı · kargo fişi bu ekrandan çıkmaz' };
   const c = cargo || {};
   if (!c.type) return { kind: 'nolabel', label: 'Fişsiz paketlendi işaretle' };

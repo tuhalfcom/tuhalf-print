@@ -1,7 +1,7 @@
 {
   "name": "tuhalf-print",
   "productName": "Tuhalf Print",
-  "version": "1.24.0",
+  "version": "1.25.0",
   "description": "Tuhalf siparis baski dosyalarini indirir, rulo sayfalara dizer ve Photoshop ile basar.",
   "author": "Tuhalf",
   "main": "src/main/main.js",
@@ -30,7 +30,11 @@
       "build/icon.png",
       "build/icon.ico",
       "build/tray.png",
-      "package.json"
+      "package.json",
+      "!**/node_modules/zpl-renderer-js/dist/index.cjs.js",
+      "!**/node_modules/zpl-renderer-js/dist/index.esm.js",
+      "!**/node_modules/zpl-renderer-js/dist/index.external.esm.js",
+      "!**/node_modules/zpl-renderer-js/dist/*.d.ts"
     ],
     "asar": true,
     "win": {
@@ -83,6 +87,7 @@
   },
   "dependencies": {
     "electron-updater": "^6.8.11",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "zpl-renderer-js": "5.0.0"
   }
 }
