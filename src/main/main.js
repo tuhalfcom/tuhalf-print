@@ -24,6 +24,7 @@ const Paket = require('./paket');
 const Yazdir = require('./yazdir');
 const Hazir = require('./hazir');
 const Ty = require('./trendyol');
+const TyApi = require('./tyapi');
 const Tib = require('./teeinblue');
 const { labelPdf } = require('./etiket');
 
@@ -62,7 +63,7 @@ function defaults() {
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
     // Trendyol siparislerinin baski dosyasini Teeinblue uretir: Teeinblue paneli > AI Connection (MCP) > "mcp:access" yetkili token.
     // tibUrl: paneldeki "Endpoint URL" farkliysa (bos = https://mcp.teeinblue.com/mcp)
-    trendyol: { tibToken: '', tibUrl: '' },
+    trendyol: { tibToken: '', tibUrl: '', sellerId: '', apiKey: '', apiSecret: '' },
     photoshopPath: '', schema: 5,
     station: '', roles: { download: true }, sound: true, autoUpdate: true,
   };
@@ -1018,6 +1019,8 @@ function safeConfig() {
   const c = { ...config.data, kargo: { ...(config.data.kargo || {}) }, trendyol: { ...(config.data.trendyol || {}) } };
   c.clientSecret = c.clientSecret ? MASK : '';
   c.trendyol.tibToken = c.trendyol.tibToken ? MASK : '';
+  c.trendyol.apiKey = c.trendyol.apiKey ? MASK : '';
+  c.trendyol.apiSecret = c.trendyol.apiSecret ? MASK : '';
   c.kargo.geliverToken = c.kargo.geliverToken ? MASK : '';
   c.kargo.codKey = c.kargo.codKey ? MASK : '';
   return c;
@@ -2315,7 +2318,7 @@ async function tyRows() {
   await thumbAll(rows.flatMap((r) => r.items).filter((x) => x.file), (x) => x.file);
   return rows;
 }
-ipcMain.handle('ty-list', async () => { try { return { on: tibOn(), rows: await tyRows() }; } catch (e) { return { on: tibOn(), rows: [], error: e.message }; } });
+ipcMain.handle('ty-list', async () => { try { return { on: tibOn(), api: tyApiOn(), rows: await tyRows() }; } catch (e) { return { on: tibOn(), api: tyApiOn(), rows: [], error: e.message }; } });
 ipcMain.handle('ty-products', async (_e, q) => {
   try {
     const all = await tyCampaigns();
@@ -2486,6 +2489,25 @@ ipcMain.handle('ty-delete', async (_e, no) => {
   return { ok: true };
 });
 // Baglanti denemesi: kutuya yeni yazilan token henuz kaydedilmemis olabilir, o deger denenir (kaydedilmez, gunluge yazilmaz)
+// ---------- Trendyol satici API'si: siparisi numarasindan okuma (tyapi.js) ----------
+// Satici ID / API Key / API Secret yalnizca bu bilgisayarin ayarlarinda durur (disa aktarilmaz, gunluge yazilmaz) ve
+// yalnizca apigw.trendyol.com adresine gonderilir. Yalnizca okunur; ekrana alici adi, durum ve urun satirlari gecer.
+const tyApiCfg = () => { const t = config.data.trendyol || {}; return { sellerId: t.sellerId, apiKey: t.apiKey, apiSecret: t.apiSecret }; };
+const tyApiOn = () => TyApi.configured(tyApiCfg());
+const tyApiErr = (e) => (e instanceof TyApi.TrendyolError ? e.message : 'Trendyol’dan okunamadı: ' + String((e && e.message) || e).slice(0, 160));
+ipcMain.handle('ty-order', async (_e, no) => {
+  if (!tyApiOn()) return { off: true };
+  try {
+    const o = await TyApi.createApi(tyApiCfg()).order(no);
+    return o ? { order: o } : { none: true };
+  } catch (e) { return { error: tyApiErr(e) }; }
+});
+ipcMain.handle('ty-api-test', async (_e, input) => {
+  const cur = tyApiCfg(), i = input || {};
+  const pick = (v, old) => { const x = String(v == null ? '' : v).trim(); return x && x !== MASK ? x : String(old || '').trim(); };
+  const cfg = { sellerId: String(i.sellerId == null ? '' : i.sellerId).replace(/\D/g, '') || String(cur.sellerId || ''), apiKey: pick(i.apiKey, cur.apiKey), apiSecret: pick(i.apiSecret, cur.apiSecret) };
+  try { return await TyApi.createApi(cfg, { timeoutMs: 25000 }).test(); } catch (e) { return { error: tyApiErr(e) }; }
+});
 ipcMain.handle('ty-test', async (_e, token, url) => {
   const t = String(token || '').trim();
   const use = t && t !== MASK ? t : tibToken();
@@ -3050,6 +3072,11 @@ ipcMain.handle('save-config', (_e, patch) => {
   if (patch.clientSecret === MASK) delete patch.clientSecret;
   if (patch.kargo) { if (patch.kargo.geliverToken === MASK) delete patch.kargo.geliverToken; if (patch.kargo.codKey === MASK) delete patch.kargo.codKey; kargoCache = null; }
   if (patch.trendyol && patch.trendyol.tibToken === MASK) delete patch.trendyol.tibToken;
+  // Trendyol API bilgileri: degismeyen gizli kutu oldugu gibi kalir; Satici ID yalnizca rakam
+  if (patch.trendyol) {
+    for (const k of ['apiKey', 'apiSecret']) { if (patch.trendyol[k] === MASK) delete patch.trendyol[k]; else if (patch.trendyol[k] !== undefined) patch.trendyol[k] = String(patch.trendyol[k] || '').trim(); }
+    if (patch.trendyol.sellerId !== undefined) patch.trendyol.sellerId = String(patch.trendyol.sellerId == null ? '' : patch.trendyol.sellerId).replace(/\D/g, '').slice(0, 12);
+  }
   // Token yalnizca Teeinblue'nun adresine gonderilir: baska bir adres kaydedilmez
   if (patch.trendyol && patch.trendyol.tibUrl !== undefined) { try { const u = String(patch.trendyol.tibUrl || '').trim(); patch.trendyol.tibUrl = u && Tib.endpoint(u) !== Tib.DEFAULT_URL ? Tib.endpoint(u) : ''; } catch { delete patch.trendyol.tibUrl; } }
   config.set(patch);

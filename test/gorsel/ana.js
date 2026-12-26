@@ -215,6 +215,36 @@ function tibDesignFile(u) {
 // ---------- sahte fetch ----------
 const calls = [];
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
+// ---------- sahte Trendyol satici API'si (siparis okuma) ----------
+// Gercek uc gibi: Basic kimlik + "{satici} - SelfIntegration" kimligi; yanlis kimlikte 401, kimliksiz 403; yalnizca v2 yolu.
+const TYAPI = { calls: [], seller: '424242', key: 'ty-anahtar-GIZLI', secret: 'ty-sifre-GIZLI' };
+const tyLine = (id, code, name, size, color, qty = 1, st = 'Created') => ({ lineId: id, quantity: qty, stockCode: code, barcode: 'THTB' + code.replace(/^TH-|[^0-9A-Z]/g, ''), productName: name, productSize: size, productColor: color, orderLineItemStatusName: st, lineUnitPrice: 499 });
+const tyPkg = (no, id, status, name, lines) => ({ orderNumber: String(no), shipmentPackageId: id, status, shipmentPackageStatus: status, orderDate: Date.now() - 3600e3, customerFirstName: 'Hesap', customerLastName: 'Sahibi', customerEmail: 'gizli@ornek.invalid',
+  identityNumber: '11111111111', shipmentAddress: { firstName: name.split(' ')[0], lastName: name.split(' ').slice(1).join(' '), fullName: name, address1: 'Gizli Mah. Saklı Sok. 5', city: 'Mersin', phone: '05551112233' }, lines });
+const TY_NAME = 'Yeni Sezon Forma Arkası İsimli Numaralı Taraftar Çerçeveli Poster Tablo', TY_NAME2 = 'Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo';
+const TY_ORDERS = {
+  10666000101: [tyPkg(10666000101, 9001, 'Created', 'Kaan Yıldız', [tyLine(1, 'TH-8011113889853-SYH-50x70', TY_NAME, '50x70', 'Siyah')])],
+  // iki urun: ilki 2 adet; ikincisinin urunu Teeinblue'da yok
+  10666000102: [tyPkg(10666000102, 9002, 'Picking', 'Zeynep Arslan', [tyLine(2, 'TH-8124218507325-BYZ-30x42', TY_NAME2, '30x42', 'Beyaz', 2), tyLine(3, 'TH-7000000000001-SYH-50x70', 'Listede Olmayan Poster Tablo', '50x70', 'Siyah')])],
+  10666000103: [tyPkg(10666000103, 9003, 'Cancelled', 'İptal Eden', [tyLine(4, 'TH-8011113889853-SYH-50x70', TY_NAME, '50x70', 'Siyah', 1, 'Cancelled')])],
+  10666000104: [tyPkg(10666000104, 9004, 'Awaiting', 'Bekleyen Müşteri', [tyLine(5, 'TH-8011113889853-BYZ-30x42', TY_NAME, '30x42', 'Beyaz')])],
+  // paket bolunmus: eski paket duruyor, bir urun iptal
+  10666000105: [tyPkg(10666000105, 9005, 'UnPacked', 'Bölünen Paket', [tyLine(6, 'TH-8011113889853-SYH-50x70', TY_NAME, '50x70', 'Siyah'), tyLine(7, 'TH-8124218507325-SYH-50x70', TY_NAME2, '50x70', 'Siyah')]),
+    tyPkg(10666000105, 9006, 'Created', 'Bölünen Paket', [tyLine(6, 'TH-8011113889853-SYH-50x70', TY_NAME, '50x70', 'Siyah')]),
+    tyPkg(10666000105, 9007, 'Cancelled', 'Bölünen Paket', [tyLine(7, 'TH-8124218507325-SYH-50x70', TY_NAME2, '50x70', 'Siyah', 1, 'Cancelled')])],
+};
+function tyApi(u, opts) {
+  const h = opts.headers || {};
+  TYAPI.calls.push({ path: u.pathname, q: u.search, ua: h['User-Agent'], redirect: opts.redirect, method: opts.method || 'GET' });
+  if (process.env.H_TYDOWN === '1') return json({ message: 'bakim' }, 503);
+  if (h['User-Agent'] !== TYAPI.seller + ' - SelfIntegration') return new Response('<html><body>403 Forbidden</body></html>', { status: 403, headers: { 'Content-Type': 'text/html' } });
+  if (h.Authorization !== 'Basic ' + Buffer.from(TYAPI.key + ':' + TYAPI.secret).toString('base64')) return json({ timestamp: Date.now(), exception: 'ClientApiAuthenticationException' }, 401);
+  if (u.pathname !== `/integration/order/sellers/${TYAPI.seller}/v2/orders`) return json({}, 404);
+  const no = u.searchParams.get('orderNumber'), all = Object.values(TY_ORDERS).flat();
+  const content = no ? (TY_ORDERS[no] || []) : all.slice(0, Number(u.searchParams.get('size')) || 50);
+  return json({ totalElements: no ? content.length : all.length, totalPages: 1, page: 0, size: content.length, content });
+}
+
 global.fetch = async (url, opts = {}) => {
   url = String(url);
   const u = new URL(url);
@@ -262,6 +292,7 @@ global.fetch = async (url, opts = {}) => {
     return json({ result: true, data: { balance: 1840.25, amount: 1840.25 } });
   }
   if (u.host === 'geliver.invalid') return new Response(fs.readFileSync(path.join(ROOT, 'etiket.pdf')), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+  if (u.host === 'apigw.trendyol.com') return tyApi(u, opts);
   if (u.host === 'mcp.teeinblue.com') { TIB.node++; return tibMcp(opts); }   // program buraya Node fetch ile gelmemeli (Chromium ag altyapisi kullanilir)
   if (u.host === 'cdn.teeinblue.com' && /\/designs\/td-\d+\//.test(u.pathname)) return tibDesignFile(u);
   if (/teeinblue\.com$/.test(u.host)) return new Response(fs.readFileSync(path.join(ROOT, 'onizleme.png')), { status: 200, headers: { 'Content-Type': 'image/png' } });
@@ -901,6 +932,164 @@ app.whenReady().then(async () => {
       const ara = async (q, re) => { await yaz('.ty-q', q); return bekle(() => js(`${re}.test((document.querySelector('.ty-res') || {}).textContent || '')`), 8000, 200); };
       const plan = async () => JSON.parse(await js(`window.api.plan(false).then((p) => JSON.stringify({ nos: p.sheets.flatMap((s) => s.items.map((i) => i.order)), held: p.held.map((h) => [h.order, h.reason]), tekrar: p.tekrar }))`));
 
+      // 18-25) Trendyol API: siparisi numarasindan okuma. H_FROM=api ile yalnizca bu adimlar kosar (hizli deneme icin)
+      const apiAdimlari = async () => { const ord = () => metin('#tyOrd');
+        const urunler = async () => JSON.parse(await js(`JSON.stringify(TYD ? TYD.items.map((it) => ({ urun: it.prod ? it.prod.name : null, ebat: it.size, renk: it.color, adet: it.qty, q: it.q, hata: it.error || '', not: it.note || '' })) : null)`));
+        const okundu = (re, ms = 9000) => bekle(async () => re.test(await ord()), ms, 150);
+        const cozuldu = (n, ms = 9000) => bekle(async () => { const u = await urunler(); return u && u.length === n && u.every((x) => x.urun || x.not || x.hata) ? u : null; }, ms, 150);
+        const yeni = async () => { await js(`closeTy(); setView('trendyol')`); await sleep(250); await tikla('#btnTyNew'); await sleep(300); };
+        await js(`closeOrder(); document.querySelector('#drawer').classList.remove('open'); setView('trendyol')`); await sleep(500);
+
+        // API bilgileri girilmemis: pencere eskisi gibi calisir, Trendyol'a istek gitmez
+        await yeni(); await yaz('#tyNo', '10666000101'); await sleep(1400);
+        beklenen('API bilgisi yokken Trendyol’a istek gitti', TYAPI.calls.length === 0, TYAPI.calls.length);
+        beklenen('API bilgisi yokken ozet kutusu gorunuyor', await gizli('#tyOrd'), await ord());
+        beklenen('API bilgisi yokken yan ipucu', /Ebat ve çerçeve rengi Trendyol siparişinde yazar/.test(await metin('#tySideHint')), await metin('#tySideHint'));
+        const off = JSON.parse(await js(`window.api.tyOrder('10666000101').then((x) => JSON.stringify(x))`));
+        beklenen('API bilgisi yokken siparis okundu', off.off === true, off);
+
+        // baglanti denemesi (kaydetmeden): yanlis ve dogru bilgiler
+        const bad = JSON.parse(await js(`window.api.tyApiTest({ sellerId: '${TYAPI.seller}', apiKey: 'yanlis-anahtar', apiSecret: 'yanlis-sifre' }).then((x) => JSON.stringify(x))`));
+        const badId = JSON.parse(await js(`window.api.tyApiTest({ sellerId: '999', apiKey: '${TYAPI.key}', apiSecret: '${TYAPI.secret}' }).then((x) => JSON.stringify(x))`));
+        const ok = JSON.parse(await js(`window.api.tyApiTest({ sellerId: ' ${TYAPI.seller} ', apiKey: ' ${TYAPI.key} ', apiSecret: '${TYAPI.secret}' }).then((x) => JSON.stringify(x))`));
+        console.log('18 baglanti         ', JSON.stringify(ok), '|', JSON.stringify(bad).slice(0, 120), '|', JSON.stringify(badId).slice(0, 120));
+        beklenen('yanlis API bilgisi kabul edildi', !!bad.error && /API Key ya da API Secret Key hatalı/.test(bad.error) && !/yanlis-/.test(bad.error), bad);
+        beklenen('yanlis Satici ID kabul edildi', !!badId.error && /403|Satıcı ID/.test(badId.error) && !badId.error.includes(TYAPI.key), badId);
+        beklenen('Trendyol baglanti denemesi', ok.ok === true && ok.total === Object.values(TY_ORDERS).flat().length, ok);
+
+        // Tercihler'den kaydet: gizli kutular arayuze acik donmez; maskeyle yeniden kaydetmek bilgiyi bozmaz
+        await js(`openDrawer(true); setTimeout(() => gotoPref('set-ty'), 150)`); await sleep(700);
+        await yaz('[name="trendyol.sellerId"]', ' ' + TYAPI.seller + ' '); await yaz('[name="trendyol.apiKey"]', TYAPI.key); await yaz('[name="trendyol.apiSecret"]', TYAPI.secret);
+        await tikla('#btnTyApiTest');
+        beklenen('Tercihler’deki deneme dugmesi', await bekle(async () => /Bağlantı tamam/.test(await metin('#tyApiTestOut')), 8000, 150), await metin('#tyApiTestOut'));
+        await js(`document.querySelector('#btnTyApiTest').scrollIntoView({ block: 'center' })`); await shot('t18-tercihler-api');
+        await tikla('#btnSave'); await sleep(900);
+        const c1 = JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.config.trendyol))`));
+        beklenen('API bilgileri arayuze acik dondu', c1.sellerId === TYAPI.seller && c1.apiKey === '••••••••' && c1.apiSecret === '••••••••', { sellerId: c1.sellerId, apiKey: c1.apiKey === TYAPI.key ? 'ACIK' : c1.apiKey, apiSecret: c1.apiSecret === TYAPI.secret ? 'ACIK' : c1.apiSecret });
+        await js(`openDrawer(true)`); await sleep(500); await tikla('#btnSave'); await sleep(900);   // kutularda maske varken yeniden kaydet
+        const cf = JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'config.json'), 'utf8')).trendyol;
+        beklenen('maskeyle kaydedince API bilgisi bozuldu', cf.apiKey === TYAPI.key && cf.apiSecret === TYAPI.secret && cf.sellerId === TYAPI.seller && cf.tibToken === 'deneme-token', { sellerId: cf.sellerId, key: cf.apiKey === TYAPI.key, secret: cf.apiSecret === TYAPI.secret, tib: cf.tibToken === 'deneme-token' });
+        await js(`loadTy()`); await sleep(500);
+        beklenen('liste API’nin acik oldugunu bildirmedi', (await js(`TY.api`)) === true);
+
+        // 19) numara yazilinca: alici adi, urun, ebat, cerceve ve adet kendiliginden dolar; yazilan yerden odak alinmaz
+        const once = TYAPI.calls.length;
+        await yeni();
+        beklenen('API acikken yan ipucu', /Numarayı yazınca alıcı adı, ürün, ebat ve çerçeve Trendyol’dan gelir/.test(await metin('#tySideHint')), await metin('#tySideHint'));
+        await yaz('#tyNo', '10666000101'); await js(`document.querySelector('#tyMsg').focus()`);
+        beklenen('siparis Trendyol’dan okunmadi', await okundu(/Trendyol’dan okundu/), await ord());
+        const u1 = await cozuldu(1);
+        console.log('19 numaradan okuma  ', await ord(), '|', JSON.stringify(u1), '| ad:', await js(`document.querySelector('#tyName').value`));
+        beklenen('alici adi dolmadi', (await js(`document.querySelector('#tyName').value`)) === 'Kaan Yıldız');
+        beklenen('ozet: ad, urun sayisi, durum', /Kaan Yıldız · 1 ürün · Yeni/.test(await ord()), await ord());
+        beklenen('urun, ebat, cerceve kendiliginden secilmedi', u1 && u1[0].urun && /^Kadıköy Sarı Lacivert Yeni Sezon/.test(u1[0].urun) && u1[0].ebat === '50x70' && u1[0].renk === 'Siyah' && u1[0].adet === 1, u1);
+        beklenen('urunler dolarken odak mesaj kutusundan alindi', (await js(`document.activeElement && document.activeElement.id`)) === 'tyMsg', await js(`document.activeElement && (document.activeElement.id || document.activeElement.tagName)`));
+        beklenen('tek siparis icin birden fazla istek', TYAPI.calls.length - once === 1, TYAPI.calls.slice(once));
+        beklenen('istek bicimi (v2, kimlik, yonlendirme izlenmez)', TYAPI.calls.slice(once).every((c) => /\/424242\/v2\/orders$/.test(c.path) && c.ua === '424242 - SelfIntegration' && c.redirect === 'manual' && c.method === 'GET' && /orderNumber=10666000101/.test(c.q)), TYAPI.calls.slice(once));
+        await yaz('#tyMsg', 'isim:Kaan\nnumara:7'); await yaz('[data-tyf$="|layer-462046"]', 'Kaan'); await yaz('[data-tyf$="|layer-353418"]', '7');
+        await shot('t19-numaradan-okuma');
+        const uretimOnce2 = uretim().length;
+        await tikla('#tySave');
+        beklenen('numaradan okunan siparis kaydedilemedi', await bekle(() => gizli('#tyBg'), 12000, 200), await metin('#tyErr'));
+        { const g = uretim().slice(uretimOnce2), k = await kayit(10666000101);
+          beklenen('uretim istegi (numaradan okunan)', g.length === 1 && JSON.stringify(g[0].args) === JSON.stringify({ campaign_id: 1087200, customization_data: { 'layer-462046': 'Kaan', 'layer-353418': '7' }, variant_id: 7620302, templates: { 1486394: 'template-624733' } }), g.map((x) => x.args));
+          beklenen('kayitta alici adi ve mesaj', !!k && k.name === 'Kaan Yıldız' && /numara:7/.test(k.msg || ''), k && { name: k.name, msg: k.msg }); }
+
+        // 20) iki urun: ilki 2 adet (ipucu), ikincisinin urunu Teeinblue'da yok (Trendyol satiri gosterilir)
+        await yeni(); await yaz('#tyNo', '10666000102');
+        await okundu(/Trendyol’dan okundu/); const u2 = await cozuldu(2);
+        console.log('20 iki urun         ', await ord(), '|', JSON.stringify(u2));
+        beklenen('ozet: 3 urun, Hazirlaniyor', /Zeynep Arslan · 3 ürün · Hazırlanıyor/.test(await ord()), await ord());
+        beklenen('ilk urun cozulmedi (30x42 Beyaz, 2 adet)', u2 && u2[0].urun && /^Sarı Lacivert Baba ve 1 Çocuk/.test(u2[0].urun) && u2[0].ebat === '30x42' && u2[0].renk === 'Beyaz' && u2[0].adet === 2, u2);
+        beklenen('bilinmeyen urun secilmis gorunuyor', u2 && !u2[1].urun && /Teeinblue’da bulunamadı/.test(u2[1].not), u2);
+        beklenen('2 adet ipucu yok', /bu üründen 2 adet alınmış/.test(await metin('#tyItems')), (await metin('#tyItems')).slice(0, 300));
+        beklenen('cozulemeyen urunde Trendyol satiri yok', /Trendyol’daki satır: Listede Olmayan Poster Tablo · 50x70 · Siyah/.test(await metin('#tyItems')), (await metin('#tyItems')).slice(-300));
+        await shot('t20-iki-urun');
+        // kaydetmeye calis: secilmemis urun durdurur
+        await sec('[data-tytpl]', 'template-125253'); await sleep(200);
+        await yaz('[data-tyf$="|layer-374969"]', 'Hakan'); await yaz('[data-tyf$="|layer-506421"]', '7'); await yaz('[data-tyf$="|layer-817305"]', 'Can'); await yaz('[data-tyf$="|layer-394607"]', '9');
+        await tikla('#tySave'); await sleep(250);
+        beklenen('urunu secilmemis siparis kaydedildi', /2\. ürün: Ürünü seçin/.test(await metin('#tyErr')) && !(await gizli('#tyBg')), await metin('#tyErr'));
+
+        // 21) numara degisince: urunler onceki siparisten kalmis uyarisi, kayit durur; yeni siparis okununca urunler degisir
+        await yaz('#tyNo', '1066600010'); await sleep(200);
+        beklenen('numara degisince eski urun uyarisi cikmadi', /#10666000102 siparişinden doldurulmuştu; numara değişti/.test(await ord()), await ord());
+        await yaz('#tyNo', '10666000999');   // Trendyol'da olmayan numara
+        beklenen('bulunamayan numara uyarisi', await okundu(/sipariş bulunamadı/), await ord());
+        beklenen('bulunamayan numarada "Ürünleri temizle" yok', (await js(`!!document.querySelector('#tyOrd [data-tyord="clear"]')`)) === true);
+        await tikla('#tySave'); await sleep(250);
+        beklenen('baska siparisin urunleriyle kaydedildi', /Ürünler #10666000102 siparişinden doldurulmuştu, numara ise #10666000999/.test(await metin('#tyErr')) && !(await gizli('#tyBg')), await metin('#tyErr'));
+        await shot('t21-numara-degisti');
+        await yaz('#tyNo', '10666000101'); await okundu(/Kaan Yıldız/); const u3 = await cozuldu(1);
+        console.log('21 numara degisti   ', await ord(), '|', JSON.stringify(u3), '| ad:', await js(`document.querySelector('#tyName').value`));
+        beklenen('yeni siparis okununca urunler degismedi', u3 && u3.length === 1 && /^Kadıköy/.test(u3[0].urun || ''), u3);
+        beklenen('kendiliginden gelen alici adi yeni siparise gore degismedi', (await js(`document.querySelector('#tyName').value`)) === 'Kaan Yıldız');
+        // "Ürünleri temizle"
+        await yaz('#tyNo', '10666000998'); await okundu(/sipariş bulunamadı/); await tikla('#tyOrd [data-tyord="clear"]'); await sleep(200);
+        const u4 = await urunler();
+        beklenen('"Ürünleri temizle" urunleri bosaltmadi', u4 && u4.length === 1 && !u4[0].urun && !u4[0].q && (await js(`TYD.appliedNo`)) === 0, u4);
+
+        // 22) iptal edilmis / odeme onayi bekleyen / bolunmus paket
+        await yeni(); await yaz('#tyNo', '10666000103'); await okundu(/iptal edilmiş/);
+        console.log('22 iptal            ', await ord(), '|', JSON.stringify(await urunler()));
+        beklenen('iptal siparis uyarisi', /İptal edildi/.test(await ord()) && /Basmayın/.test(await ord()), await ord());
+        beklenen('iptal sipariste urun dolduruldu', (await urunler()).every((x) => !x.urun && !x.q), await urunler());
+        await shot('t22-iptal');
+        await yeni(); await yaz('#tyNo', '10666000104'); await okundu(/ödemeyi henüz onaylamadı/); await cozuldu(1);
+        beklenen('odeme bekleyen siparis uyarisi', /Ödeme onayı bekleniyor/.test(await ord()), await ord());
+        // odemesi onaylanmamis siparis: ilk basista durur, ikinci basista olusturulur
+        await yaz('[data-tyf$="|layer-462046"]', 'Mert'); await yaz('[data-tyf$="|layer-353418"]', '9');
+        const uretim22 = uretim().length;
+        await tikla('#tySave'); await sleep(300);
+        beklenen('odemesi onaylanmamis siparis ilk basista olusturuldu', /ödemesini henüz onaylamadı.*bir kez daha basın/.test(await metin('#tyErr')) && !(await gizli('#tyBg')) && uretim().length === uretim22, await metin('#tyErr'));
+        await tikla('#tySave');
+        beklenen('ikinci basista olusturulmadi', await bekle(() => gizli('#tyBg'), 12000, 200) && uretim().length === uretim22 + 1, await metin('#tyErr'));
+        await yeni(); await yaz('#tyNo', '10666000105'); await okundu(/Trendyol’dan okundu/); const u5 = await cozuldu(1);
+        console.log('   bolunmus paket   ', await ord(), '|', JSON.stringify(u5));
+        beklenen('bolunmus pakette yalnizca canli urun gelmeli', u5 && u5.length === 1 && /^Kadıköy/.test(u5[0].urun || '') && /Bölünen Paket · 1 ürün · Yeni/.test(await ord()), [u5, await ord()]);
+
+        // 23) elle secilmis urune dokunulmaz; "Ürünleri Trendyol’dan doldur" ile degisir. Enter formu gondermez, okur
+        await yeni();
+        await yaz('.ty-q', 'sarı lacivert baba 1 çocuk'); await bekle(() => js(`document.querySelectorAll('.ty-res').length`), 8000, 200); await tikla('.ty-res');
+        await bekle(() => js(`!!document.querySelector('[data-tytpl]')`), 8000, 200);
+        await yaz('#tyName', 'Elle Yazılan Ad');
+        await js(`(() => { const el = document.querySelector('#tyNo'); el.value = '10666000101'; el.focus(); })()`);
+        const kayitOnce3 = (await liste()).rows.length;
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); win.webContents.sendInputEvent({ type: 'char', keyCode: 'Enter' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
+        beklenen('Enter siparisi okumadi', await okundu(/Kaan Yıldız/), await ord());
+        const u6 = await urunler();
+        console.log('23 elle secilmis    ', await ord(), '|', JSON.stringify(u6), '| hata:', await metin('#tyErr'));
+        beklenen('Enter formu gonderdi', (await gizli('#tyErr')) && !(await gizli('#tyBg')) && (await liste()).rows.length === kayitOnce3, await metin('#tyErr'));
+        beklenen('elle yazilan alici adi degistirildi', (await js(`document.querySelector('#tyName').value`)) === 'Elle Yazılan Ad', await js(`document.querySelector('#tyName').value`));
+        beklenen('elle secilen urun degistirildi', u6 && u6.length === 1 && /^Sarı Lacivert Baba ve 1 Çocuk/.test(u6[0].urun || ''), u6);
+        beklenen('"Ürünleri Trendyol’dan doldur" dugmesi yok', (await js(`!!document.querySelector('#tyOrd [data-tyord="fill"]')`)) === true, await ord());
+        await tikla('#tyOrd [data-tyord="fill"]'); const u7 = await cozuldu(1);
+        beklenen('doldur dugmesi urunleri degistirmedi', u7 && /^Kadıköy/.test(u7[0].urun || '') && (await js(`!document.querySelector('#tyOrd [data-tyord="fill"]')`)) === true, u7);
+
+        // 24) duzeltme penceresinde Trendyol'a istek gitmez; Trendyol yanit vermezse pencere yine kullanilir
+        const n24 = TYAPI.calls.length;
+        await js(`closeTy(); openTy(10666000101)`); await sleep(1500);
+        beklenen('duzeltme penceresinde Trendyol’a istek gitti', TYAPI.calls.length === n24 && (await gizli('#tyOrd')), [TYAPI.calls.length - n24, await ord()]);
+        process.env.H_TYDOWN = '1';
+        await yeni(); await yaz('#tyNo', '10666000101');
+        beklenen('Trendyol yanit vermeyince ileti yok', await okundu(/Trendyol yanıt vermedi \(HTTP 503: bakim\)/), await ord());
+        await yaz('.ty-q', 'sarı lacivert baba 1 çocuk');
+        beklenen('Trendyol yanit vermezken urun aranamadi', (await bekle(() => js(`document.querySelectorAll('.ty-res').length`), 8000, 200)) >= 1);
+        delete process.env.H_TYDOWN;
+        await js(`closeTy()`);
+
+        // 25) API bilgileri hicbir yere yazilmadi mi (gunluk, durum dosyalari, arayuz); kisisel bilgi arayuze gecmedi mi
+        const logs = JSON.stringify(JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.logs))`)));
+        const dosyalar = fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8') + fs.readFileSync(path.join(ROOT, 'BASKI', '.tuhalf', 'ortak-durum.json'), 'utf8');
+        const B64 = Buffer.from(TYAPI.key + ':' + TYAPI.secret).toString('base64');
+        beklenen('API bilgisi gunlukte / durum dosyasinda', ![TYAPI.key, TYAPI.secret, B64].some((x) => logs.includes(x) || dosyalar.includes(x)));
+        const sip = JSON.stringify(JSON.parse(await js(`window.api.tyOrder('10666000101').then((x) => JSON.stringify(x))`)));
+        beklenen('adres / telefon / e-posta arayuze gecti', !/Gizli Mah|0555|gizli@|11111111111|Hesap/.test(sip) && /Kaan Yıldız/.test(sip), sip.slice(0, 200));
+        beklenen('adres / telefon durum dosyasina yazildi', !/Gizli Mah|05551112233|gizli@ornek/.test(dosyalar));
+        beklenen('Trendyol’a yalnizca okuma istegi gitmeli', TYAPI.calls.every((c) => c.method === 'GET' && c.redirect === 'manual'), TYAPI.calls.filter((c) => c.method !== 'GET'));
+        beklenen('Trendyol disinda bir adrese API istegi', !calls.some((c) => /trendyol/i.test(c) && !/^GET apigw\.trendyol\.com\/integration\/order\/sellers\//.test(c)), calls.filter((c) => /trendyol/i.test(c)).slice(0, 3));
+        console.log('25 Trendyol istekleri:', TYAPI.calls.length);
+      };
       if (process.env.H_NOTOKEN === '1') {
         // Token girilmemis: kurulum kutusu gorunur, kayit yapilamaz
         await js(`setView('trendyol')`); await sleep(900);
@@ -915,6 +1104,7 @@ app.whenReady().then(async () => {
         return app.exit(0);
       }
 
+      if (process.env.H_FROM === 'api') { await apiAdimlari(); console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok'); return app.exit(0); }
       // 0) Baglanti denemesi + bos ekran
       { const ok = JSON.parse(await js(`window.api.tyTest('').then((x) => JSON.stringify(x))`)), bad = JSON.parse(await js(`window.api.tyTest('yanlis-token').then((x) => JSON.stringify(x))`));
         console.log('0 baglanti          ', JSON.stringify(ok), '|', JSON.stringify(bad));
@@ -1265,6 +1455,7 @@ app.whenReady().then(async () => {
           beklenen('"Yeniden indir" dosyayi geri getirmedi', !!geldi, await js(`window.__rq || ''`));
           beklenen('yeniden indirme Teeinblue’da yeni uretim yapti', uretim().length === uretimOnce, uretim().length - uretimOnce);
         } }
+      await apiAdimlari();   // 18-25: Trendyol API (siparisi numarasindan okuma)
       beklenen('Teeinblue istegi Node fetch ile gitti (Chromium ag altyapisi kullanilmali)', TIB.node === 0, TIB.node);
       beklenen('teeinblue oturumundan baska bir adrese istek gitti', TIB.net.length > 0 && TIB.net.every((h) => h === 'mcp.teeinblue.com'), [...new Set(TIB.net)]);
       console.log('Teeinblue cagrilari:', TIB.tools.length, JSON.stringify(TIB.tools.reduce((a, x) => { a[x.name] = (a[x.name] || 0) + 1; return a; }, {})), '| oturum:', TIB.inits);

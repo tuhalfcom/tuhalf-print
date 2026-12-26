@@ -61,6 +61,8 @@ contextBridge.exposeInMainWorld('api', {
   tyRequeue: (no, id) => ipcRenderer.invoke('ty-requeue', no, id),
   tyDelete: (no) => ipcRenderer.invoke('ty-delete', no),
   tyTest: (t, u) => ipcRenderer.invoke('ty-test', t, u),
+  tyOrder: (no) => ipcRenderer.invoke('ty-order', no),
+  tyApiTest: (c) => ipcRenderer.invoke('ty-api-test', c),
   openInPhotoshop: (p) => ipcRenderer.invoke('open-in-ps', p),
   pickCard: () => ipcRenderer.invoke('pick-card'),
   cardThumb: () => ipcRenderer.invoke('card-thumb'),

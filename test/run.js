@@ -1285,6 +1285,132 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.ok(c.bitmap.width <= Math.floor(((150 - 16) * 300) / 25.4));
   });
 
+  console.log('Trendyol API (siparisi numarasindan okuma)');
+  const TyApi = require('../src/main/tyapi');
+  {
+    const KEY = 'anahtar-GIZLI-1', SEC = 'sifre-GIZLI-2', B64 = Buffer.from(KEY + ':' + SEC).toString('base64');
+    const cfg = { sellerId: ' 123456 ', apiKey: KEY, apiSecret: SEC };
+    const leak = (e) => assert.ok(![KEY, SEC, B64].some((x) => (String(e.message) + String(e.stack) + JSON.stringify(e)).includes(x)), 'API bilgisi hata iletisinde');
+    const J = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
+    const line = (o) => ({ quantity: 1, stockCode: 'TH-8124218507325-SYH-50x70', barcode: 'THTB8124218507325SYH5070', productName: 'Baba 2 Çocuk Forma Arkası Poster Tablo', productSize: '50x70', productColor: 'Siyah', lineId: 1, orderLineItemStatusName: 'Created', ...o });
+    const pkg = (o) => ({ orderNumber: '10731080069', shipmentPackageId: 1, status: 'Created', shipmentPackageStatus: 'Created', orderDate: 1766700000000, customerFirstName: 'Hesap', customerLastName: 'Sahibi',
+      shipmentAddress: { firstName: 'Deniz', lastName: 'Kaya', fullName: 'Deniz  Kaya', address1: 'Gizli Sok. 1', phone: '05550000000' }, customerEmail: 'gizli@ornek.com', identityNumber: '11111111111', lines: [line()], ...o });
+    // srv(fn): fn(url, init) -> Response; istekler kaydedilir
+    const srv = (fn) => { const reqs = []; return { reqs, api: (c = cfg, o = {}) => TyApi.createApi(c, { fetchImpl: async (url, init) => { reqs.push({ url: String(url), init }); return fn(new URL(url), init, reqs.length); }, ...o }) }; };
+
+    await t('trendyol api: istek yalnizca apigw.trendyol.com v2 siparis ucuna gider; Basic kimlik ve "{satici} - SelfIntegration" kimligiyle; yonlendirme izlenmez', async () => {
+      const s = srv(() => J({ totalElements: 1, content: [pkg()] }));
+      const o = await s.api().order('10731080069');
+      assert.strictEqual(s.reqs.length, 1);
+      const r = s.reqs[0], u = new URL(r.url);
+      assert.strictEqual(u.origin + u.pathname, 'https://apigw.trendyol.com/integration/order/sellers/123456/v2/orders');
+      assert.strictEqual(u.searchParams.get('orderNumber'), '10731080069'); assert.strictEqual(u.searchParams.get('startDate'), null);
+      assert.strictEqual(r.init.method, 'GET'); assert.strictEqual(r.init.redirect, 'manual'); assert.ok(r.init.signal);
+      assert.strictEqual(r.init.headers.Authorization, 'Basic ' + B64);
+      assert.strictEqual(r.init.headers['User-Agent'], '123456 - SelfIntegration');
+      // ozet: alici adi (hesap sahibi degil), durum, urun satiri; adres / telefon / e-posta / kimlik alinmaz
+      assert.deepStrictEqual(o, { no: 10731080069, name: 'Deniz Kaya', statuses: ['Created'], status: 'Yeni', cancelled: false, waiting: false, shipped: false, orderDate: 1766700000000, dropped: 0,
+        lines: [{ code: 'TH-8124218507325-SYH-50x70', barcode: 'THTB8124218507325SYH5070', name: 'Baba 2 Çocuk Forma Arkası Poster Tablo', size: '50x70', color: 'Siyah', qty: 1 }] });
+      assert.ok(!/Gizli Sok|0555|gizli@|11111111111/.test(JSON.stringify(o)), 'kisisel bilgi ozete gecti');
+      // stok kodu, programin urun cozucusuyle okunur
+      assert.deepStrictEqual(Ty.parseTyCode(o.lines[0].code), Ty.parseTyCode('TH-8124218507325-SYH-50x70'));
+      assert.ok(Ty.parseTyCode(o.lines[0].code), 'stok kodu cozulmeli');
+    });
+
+    await t('trendyol api: bolunen / iptal edilen paketler — olu paket sayilmaz, iptal satiri listeye girmez, ayni satir iki kez sayilmaz', async () => {
+      const S = (pkgs) => TyApi.summarize('10731080069', pkgs);
+      // paket bolunmus: eski paket (UnPacked) iki satirla duruyor, yerine iki yeni paket acilmis (biri iptal)
+      let o = S([pkg({ shipmentPackageId: 1, status: 'UnPacked', lines: [line({ lineId: 1 }), line({ lineId: 2, stockCode: 'TH-1-BYZ-30x42' })] }),
+        pkg({ shipmentPackageId: 2, status: 'Picking', lines: [line({ lineId: 1, quantity: 2 })] }),
+        pkg({ shipmentPackageId: 3, status: 'Cancelled', lines: [line({ lineId: 2, stockCode: 'TH-1-BYZ-30x42', orderLineItemStatusName: 'Cancelled' })] })]);
+      assert.deepStrictEqual(o.lines.map((l) => l.code + '×' + l.qty), ['TH-8124218507325-SYH-50x70×2']);
+      assert.deepStrictEqual([o.status, o.cancelled, o.statuses], ['Hazırlanıyor', false, ['Picking']]);
+      // canli pakette iptal edilmis satir
+      o = S([pkg({ lines: [line({ lineId: 1 }), line({ lineId: 2, orderLineItemStatusName: 'Cancelled' }), line({ lineId: 3, orderLineItemStatusName: 'UnSupplied' })] })]);
+      assert.deepStrictEqual([o.lines.length, o.dropped, o.cancelled], [1, 2, false]);
+      // ayni satir iki canli pakette gorunurse bir kez sayilir
+      o = S([pkg({ shipmentPackageId: 1, lines: [line({ lineId: 7 })] }), pkg({ shipmentPackageId: 2, lines: [line({ lineId: 7 }), line({ lineId: 8, stockCode: 'TH-2-NTR-21x30' })] })]);
+      assert.deepStrictEqual(o.lines.map((l) => l.code), ['TH-8124218507325-SYH-50x70', 'TH-2-NTR-21x30']);
+      // siparisin tamami iptal
+      o = S([pkg({ status: 'Cancelled', lines: [line({ orderLineItemStatusName: 'Cancelled' })] })]);
+      assert.deepStrictEqual([o.lines.length, o.cancelled, o.status], [0, true, 'İptal edildi']);
+      o = S([pkg({ status: 'UnSupplied' })]); assert.strictEqual(o.cancelled, true);
+      // odeme onayi bekleyen, kargoya verilmis
+      assert.deepStrictEqual([S([pkg({ status: 'Awaiting' })]).waiting, S([pkg({ status: 'Created' })]).waiting], [true, false]);
+      assert.deepStrictEqual([S([pkg({ status: 'Shipped' })]).shipped, S([pkg({ status: 'Delivered' })]).shipped, S([pkg({ status: 'Created' })]).shipped], [true, true, false]);
+      assert.strictEqual(S([pkg({ status: 'BilinmeyenDurum' })]).status, 'BilinmeyenDurum');
+      // eski yanit bicimi (merchantSku, id) ve bozuk alanlar
+      o = S([{ orderNumber: '10731080069', id: 5, status: 'Created', customerFirstName: 'Ece', customerLastName: 'Polat', lines: [{ id: 9, quantity: '3', merchantSku: 'TH-9-SYH-30x42', barcode: null }, null, { quantity: 500, stockCode: 'x'.repeat(300) }] }, null, 'x']);
+      assert.deepStrictEqual([o.name, o.lines.map((l) => [l.code.length, l.qty])], ['Ece Polat', [[14, 3], [80, 99]]]);
+      assert.deepStrictEqual(S([]).lines, []); assert.strictEqual(S(null).cancelled, false);
+    });
+
+    await t('trendyol api: bulunamayan siparis — son dort hafta ikiser haftalik araliklarla sorulur; baska siparisin paketi alinmaz', async () => {
+      const T = 1767000000000;
+      // hic yok: 3 sorgu, sonuc null
+      let s = srv(() => J({ totalElements: 0, content: [] }));
+      assert.strictEqual(await s.api(cfg, { now: () => T }).order(10731080069), null);
+      assert.strictEqual(s.reqs.length, 3);
+      const w = s.reqs.slice(1).map((r) => { const u = new URL(r.url); return [Number(u.searchParams.get('startDate')), Number(u.searchParams.get('endDate')), u.searchParams.get('orderNumber')]; });
+      assert.ok(w.every((x) => x[2] === '10731080069' && x[1] - x[0] <= 14 * 864e5 && x[1] > x[0]), 'aralik iki haftayi asmamali');
+      assert.deepStrictEqual([w[0][1], w[1][1] === w[0][0], T - w[1][0] >= 27 * 864e5], [T, true, true]);
+      // ikinci aralikta bulunur: orada durur
+      s = srv((u, _i, n) => J({ content: n === 2 ? [pkg()] : [] }));
+      assert.strictEqual((await s.api().order('10731080069')).name, 'Deniz Kaya'); assert.strictEqual(s.reqs.length, 2);
+      // yanitta baska numarali paket: sayilmaz
+      s = srv(() => J({ content: [pkg({ orderNumber: '10731080070' })] }));
+      assert.strictEqual(await s.api().order('10731080069'), null);
+      // aralikli sorgu kabul edilmezse (400) "bulunamadi" sayilir, hata verilmez
+      s = srv((u) => (u.searchParams.get('startDate') ? J({ errors: [{ message: 'tarih araligi' }] }, 400) : J({ content: [] })));
+      assert.strictEqual(await s.api().order('10731080069'), null); assert.strictEqual(s.reqs.length, 2);
+      // numara bicimi: istek gonderilmez
+      s = srv(() => J({}));
+      for (const no of ['', '3301', '0123456789', '123456789012345', 'abc']) await assert.rejects(s.api().order(no), (e) => e.code === 'no', String(no));
+      assert.strictEqual(s.reqs.length, 0);
+      assert.strictEqual((await srv(() => J({ content: [pkg({ orderNumber: 10731080069 })] })).api().order(' 10731080069 ')).no, 10731080069);
+    });
+
+    await t('trendyol api: hatalar anlasilir iletilere cevrilir; API bilgileri hicbirinde gecmez; yonlendirme izlenmez', async () => {
+      const fails = async (res, code, re) => { const s = srv(() => res()); await assert.rejects(s.api().order('10731080069'), (e) => { leak(e); assert.ok(e instanceof TyApi.TrendyolError); return e.code === code && re.test(e.message); }, code); return s; };
+      await fails(() => J({ timestamp: 1, exception: 'ClientApiAuthenticationException' }, 401), 'yetki', /API Key ya da API Secret Key hatalı.*ClientApiAuthenticationException/);
+      await fails(() => J({ errors: [{ key: 'x', message: `anahtar ${KEY} sifre ${SEC} ${B64} yanlis` }] }, 401), 'yetki', /•••/);
+      await fails(() => new Response('<html><title>Forbidden</title></html>', { status: 403, headers: { 'Content-Type': 'text/html' } }), 'yetki', /403.*Satıcı ID/);
+      await fails(() => J({}, 429), 'sinir', /çok fazla istek/);
+      await fails(() => J({ message: 'ic hata' }, 500), 'http', /HTTP 500: ic hata/);
+      await fails(() => new Response('<html>bakim</html>', { status: 200 }), 'yanit', /anlaşılmayan/);
+      await fails(() => new Response('null', { status: 200 }), 'yanit', /anlaşılmayan/);
+      const r = await fails(() => new Response('', { status: 302, headers: { location: 'https://baska.ornek/' } }), 'adres', /yönlendirdi/);
+      assert.strictEqual(r.reqs.length, 1); assert.ok(r.reqs.every((x) => x.url.startsWith('https://apigw.trendyol.com/')));
+      await fails(() => { throw new TypeError('fetch failed'); }, 'ag', /ulaşılamadı/);
+      await fails(() => { const e = new Error('The operation was aborted due to timeout'); e.name = 'TimeoutError'; throw e; }, 'ag', /zamanında/);
+      // ayar eksik / bozuk: istek gonderilmez
+      for (const [c, code] of [[{}, 'yok'], [{ sellerId: '', apiKey: '', apiSecret: '' }, 'yok'], [{ sellerId: '12a', apiKey: KEY, apiSecret: SEC }, 'ayar'], [{ sellerId: '123', apiKey: KEY, apiSecret: ' ' }, 'ayar'], [{ sellerId: '123', apiKey: '', apiSecret: SEC }, 'ayar']]) {
+        const s = srv(() => J({}));
+        await assert.rejects(s.api(c).order('10731080069'), (e) => { leak(e); return e.code === code; }, JSON.stringify(c).length + code);
+        assert.strictEqual(s.reqs.length, 0);
+        assert.strictEqual(TyApi.configured(c), false);
+      }
+      assert.strictEqual(TyApi.configured(cfg), true);
+      assert.strictEqual(TyApi.configured({ sellerId: 123456, apiKey: KEY, apiSecret: SEC }), true);
+    });
+
+    await t('trendyol api: v2 yolu yoksa (404) eski yol denenir ve hatirlanir; ikisi de yoksa Satici ID uyarisi; baglanti denemesi', async () => {
+      let s = srv((u) => (/\/v2\/orders$/.test(u.pathname) ? J({}, 404) : J({ totalElements: 4, content: [pkg({ lines: [{ id: 1, quantity: 1, merchantSku: 'TH-9-SYH-30x42' }] })] })));
+      const api = s.api();
+      assert.strictEqual((await api.order('10731080069')).lines[0].code, 'TH-9-SYH-30x42');
+      assert.deepStrictEqual(s.reqs.map((r) => new URL(r.url).pathname.replace(/^.*sellers\/123456/, '')), ['/v2/orders', '/orders']);
+      await api.order('10731080069');
+      assert.strictEqual(new URL(s.reqs[2].url).pathname.endsWith('/123456/orders'), true); assert.strictEqual(s.reqs.length, 3);
+      s = srv(() => J({}, 404));
+      await assert.rejects(s.api().order('10731080069'), (e) => e.code === 'yol' && /Satıcı ID/.test(e.message)); assert.strictEqual(s.reqs.length, 2);
+      // baglanti denemesi
+      s = srv(() => J({ totalElements: 37, content: [pkg()] }));
+      assert.deepStrictEqual(await s.api().test(), { ok: true, total: 37 });
+      assert.strictEqual(new URL(s.reqs[0].url).search, '?size=1');
+      await assert.rejects(srv(() => J({}, 401)).api().test(), (e) => e.code === 'yetki');
+    });
+  }
+
   console.log('Teeinblue baglantisi');
   // Sahte MCP sunucusu (fetch yerine gecer): kimlik, oturum, JSON ve olay akisi yanitlari
   const mcp = (opt = {}) => {

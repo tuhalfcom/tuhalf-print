@@ -255,13 +255,14 @@
       <div class="dialog-title"><span id="tyTitle">Yeni Trendyol siparişi</span><button class="icon-btn" id="tyClose" title="Kapat" type="button"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button></div>
       <form class="ty-form" id="tyForm" autocomplete="off">
         <div class="ty-body">
-          <aside class="ty-side">
-            <label>Trendyol sipariş no<input id="tyNo" inputmode="numeric" placeholder="ör. 10731080069" /></label>
+          <aside class="ty-side scroll">
+            <label>Trendyol sipariş no<input id="tyNo" inputmode="numeric" placeholder="ör. 10123456789" /></label>
+            <div class="ty-ord hidden" id="tyOrd"></div>
             <label>Müşteri adı<input id="tyName" placeholder="Trendyol’daki alıcı adı" /></label>
             <label>Müşterinin mesajı<textarea id="tyMsg" rows="7" placeholder="Müşterinin yazdığını buraya yapıştırın. Sağdaki alanları doldururken gözünüzün önünde durur; baskıyı kontrol ederken de siparişte görünür."></textarea></label>
-            <p class="muted small">Ebat ve çerçeve rengi Trendyol siparişinde yazar. Dosyanın hazırlanması yaklaşık 2 dakika sürer; beklemeniz gerekmez.</p>
+            <p class="muted small" id="tySideHint">Ebat ve çerçeve rengi Trendyol siparişinde yazar. Dosyanın hazırlanması yaklaşık 2 dakika sürer; beklemeniz gerekmez.</p>
           </aside>
-          <div class="ty-prods">
+          <div class="ty-prods scroll">
             <div id="tyItems"></div>
             <button type="button" class="btn ghost small hidden" id="tyAdd">Bu siparişe başka ürün ekle</button>
           </div>
@@ -443,6 +444,14 @@
       <label>Teeinblue token’ı<input name="trendyol.tibToken" type="password" autocomplete="off" /><small>Token yalnızca bu bilgisayarda saklanır; ayar dosyasına (Dışa aktar) yazılmaz. Teeinblue hesabınızın tamamına erişim verir: kimseyle paylaşmayın.</small></label>
       <label>Bağlantı adresi<input name="trendyol.tibUrl" placeholder="https://mcp.teeinblue.com/mcp" autocomplete="off" /><small>Boş bırakın. Yalnızca Teeinblue panelindeki “Endpoint URL” bundan farklıysa yazın.</small></label>
       <div class="update-actions"><button type="button" class="btn small" id="btnTyTest">Bağlantıyı dene</button><span class="muted small" id="tyTestOut"></span></div>
+      <p class="muted small"><b>Siparişi numarasından çekmek için</b> (isteğe bağlı): Trendyol satıcı panelinde mağaza adınıza tıklayın › “Hesap Bilgilerim” › “Entegrasyon Bilgileri” sayfasındaki üç bilgiyi aşağıya yapıştırın. Sonrasında Trendyol ekranında sipariş numarasını yazınca alıcı adı, ürün, ebat, çerçeve ve adet kendiliğinden dolar. Program Trendyol’dan yalnızca okur; siparişin durumunu değiştirmez.</p>
+      <div class="row2">
+        <label>Satıcı ID<input name="trendyol.sellerId" inputmode="numeric" autocomplete="off" placeholder="ör. 123456" /></label>
+        <label>API Key<input name="trendyol.apiKey" type="password" autocomplete="off" /></label>
+        <label>API Secret Key<input name="trendyol.apiSecret" type="password" autocomplete="off" /></label>
+      </div>
+      <p class="muted small">Bu bilgiler yalnızca bu bilgisayarda saklanır; ayar dosyasına (Dışa aktar) yazılmaz ve yalnızca Trendyol’a gönderilir. Kimseyle paylaşmayın.</p>
+      <div class="update-actions"><button type="button" class="btn small" id="btnTyApiTest">Trendyol bağlantısını dene</button><span class="muted small" id="tyApiTestOut"></span></div>
       <h4 id="set-phone">Telefondan takip</h4>
       <div class="phone-box">
         <div class="phone-qr" id="phoneQr"><span class="muted small">Bağlantıyı göstermek için düğmeye basın.</span></div>

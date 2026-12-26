@@ -2106,7 +2106,7 @@ document.addEventListener('keydown', (e) => {
 
 // ================= Trendyol =================
 // Trendyol siparisinde musterinin istedigi isim / numara buraya yazilir; baski dosyasini Teeinblue uretir (main.js "Trendyol").
-let TY = { on: false, rows: [], filter: 'open', q: '' };
+let TY = { on: false, api: false, rows: [], filter: 'open', q: '' };
 let TY_T = null;
 const tyMin = (t) => { const m = Math.max(0, Math.round((Date.now() - (t || Date.now())) / 60000)); return m < 1 ? 'az önce başladı' : m + ' dk oldu'; };
 const tyFold = (s) => String(s || '').toLocaleLowerCase('tr');
@@ -2118,7 +2118,7 @@ function tyCounts() {
   return { err, wait };
 }
 async function loadTy() {
-  try { const r = await window.api.tyList(); TY.on = !!r.on; TY.rows = r.rows || []; TYQ = new Map(TY.rows.map((x) => [x.no, x.items.reduce((a, it) => a + it.qty, 0)])); } catch { /* */ }
+  try { const r = await window.api.tyList(); TY.on = !!r.on; TY.api = !!r.api; TY.rows = r.rows || []; TYQ = new Map(TY.rows.map((x) => [x.no, x.items.reduce((a, it) => a + it.qty, 0)])); } catch { /* */ }
   const c = tyCounts();
   if (VIEW === 'trendyol') renderTy();
   // Hazirlanan dosya varken liste kendiliginden yenilenir
@@ -2207,6 +2207,15 @@ $('#btnTyTest').onclick = async () => {
   out.textContent = r.ok ? `Bağlantı tamam · Teeinblue’da ${r.total} ürün görünüyor. “Tamam”a basıp kaydedin.` : r.error;
 };
 
+$('#btnTyApiTest').onclick = async () => {
+  const b = $('#btnTyApiTest'), out = $('#tyApiTestOut'), v = (n) => document.querySelector(`[name="trendyol.${n}"]`).value;
+  b.disabled = true; out.className = 'muted small'; out.textContent = 'Deneniyor…';
+  const r = await window.api.tyApiTest({ sellerId: v('sellerId'), apiKey: v('apiKey'), apiSecret: v('apiSecret') }).catch((e) => ({ error: String(e.message || e) }));
+  b.disabled = false;
+  out.className = 'small ' + (r.ok ? 'ok-text' : 'warn-text');
+  out.textContent = r.ok ? `Bağlantı tamam · Trendyol’da son günlerde ${r.total} sipariş paketi görünüyor. “Tamam”a basıp kaydedin.` : r.error;
+};
+
 // ---------- Trendyol siparis penceresi ----------
 let TYD = null, TYD_SEQ = 0;
 const TY_COLOR_ORDER = ['SIYAH', 'BEYAZ', 'NATUREL', 'CEVIZ', 'MESE', 'AHSAP', 'ALTIN', 'GUMUS'];
@@ -2228,7 +2237,8 @@ function tyItemForm(it, i) {
       : it.results == null ? '<div class="ty-hint">Trendyol siparişindeki <b>ürün satırını</b> (… TH-…, 15 x 21) ya da stok kodunu yapıştırın: ürün ve ebat kendiliğinden seçilir, stok kodunda çerçeve de. Kod yoksa ürün adından birkaç kelime yazın.</div>'
       : it.results.length ? it.results.map((c) => `<button type="button" class="ty-res" data-typick="${it.key}|${c.id}">${esc(c.name)}</button>`).join('')
       : `<div class="ty-hint">${esc(it.note || 'Bu adla ürün bulunamadı. Daha az kelime deneyin (ör. takım rengi + “baba 1 çocuk”).')}</div>`;
-    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Trendyol’daki ürün satırı, stok kodu ya da ürün adı" /><div class="ty-results">${res}</div></section>`;
+    const tyLine = it.ty && !it.loading ? `<div class="ty-hint ty-line">Trendyol’daki satır: <b>${esc(it.ty.name || it.ty.code || it.ty.barcode)}</b>${[it.ty.size, it.ty.color, it.ty.qty > 1 ? it.ty.qty + ' adet' : ''].filter(Boolean).map((x) => ' · ' + esc(x)).join('')}</div>` : '';
+    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Trendyol’daki ürün satırı, stok kodu ya da ürün adı" /><div class="ty-results">${res}</div>${tyLine}</section>`;
   }
   const p = it.prod, t = tyTpl(it);
   const sizes = [...new Map(p.variants.map((v) => [v.size, v])).values()].sort((a, b) => tyArea(a.size) - tyArea(b.size));
@@ -2251,6 +2261,7 @@ function tyItemForm(it, i) {
     <div class="ty-sel"><span title="${esc(p.name)}">${esc(p.name)}</span><button type="button" class="btn ghost small" data-tychange="${it.key}">Değiştir</button></div>
     <div class="ty-var"><div><small>Ebat</small><div class="ty-pills">${sizeP}</div></div><div><small>Çerçeve</small><div class="ty-pills">${colorP}</div></div>
       <label class="ty-qty"><small>Adet</small><input type="number" min="1" max="20" data-tyqty="${it.key}" value="${it.qty}" /></label></div>
+    ${it.ty && it.ty.qty > 1 ? `<div class="ty-hint ty-line">Trendyol’da bu üründen <b>${it.ty.qty} adet</b> alınmış. İsimler farklı olacaksa adedi 1 yapıp alttaki “Bu siparişe başka ürün ekle” ile diğerini ekleyin.</div>` : ''}
     <div class="ty-fields">${sel}${fields}</div>
   </section>`;
 }
@@ -2258,7 +2269,8 @@ function tyRenderItems(focusSel) {
   if (!TYD) return;
   $('#tyItems').innerHTML = TYD.items.map(tyItemForm).join('');
   $('#tyAdd').classList.toggle('hidden', TYD.items.length >= 12 || !TYD.items.every((x) => x.prod));
-  if (focusSel) { const el = $('#tyItems').querySelector(focusSel); if (el) { el.focus({ preventScroll: false }); if (el.select && el.tagName === 'INPUT' && el.type !== 'number') { const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* */ } } } }
+  const side = document.activeElement && document.activeElement.closest ? document.activeElement.closest('.ty-side') : null;
+  if (focusSel && !side) { const el = $('#tyItems').querySelector(focusSel); if (el) { el.focus({ preventScroll: false }); if (el.select && el.tagName === 'INPUT' && el.type !== 'number') { const n = el.value.length; try { el.setSelectionRange(n, n); } catch { /* */ } } } }
 }
 const tyItem = (key) => (TYD ? TYD.items.find((x) => x.key === key) : null);
 function tyError(msg) { const el = $('#tyErr'); el.textContent = msg || ''; el.classList.toggle('hidden', !msg); }
@@ -2301,6 +2313,73 @@ async function tyVisibility(it, focusSel) {
   if (!TYD || TYD.seq !== seq || it.tid !== tid || !r.visible) return;
   it.visible = r.visible; tyRenderItems(focusSel);
 }
+// ---------- Siparisi Trendyol'dan okuma (Tercihler'de Trendyol API bilgileri girilmisse) ----------
+// Numara yazilinca alici adi ve urun satirlari gelir; urun, ebat ve cerceve stok kodundan kendiliginden secilir.
+// Musterinin istedigi isim / numara Trendyol'un API'sinde yoktur: mesaj elle yapistirilir.
+let TYO_T = null;
+function tyOrdShow(html, cls) { const el = $('#tyOrd'); el.innerHTML = html || ''; el.className = 'ty-ord' + (cls ? ' ' + cls : '') + (html ? '' : ' hidden'); }
+const tyPristine = () => !!TYD && TYD.items.every((it) => !it.prod && !it.loading && !String(it.q || '').trim());
+// Urunler baska bir siparisten doldurulmus, numara sonradan degismis mi?
+const tyStaleNo = () => (TYD && TYD.appliedNo && String(TYD.appliedNo) !== $('#tyNo').value.trim() ? TYD.appliedNo : 0);
+function tyApplyOrder(o) {
+  if (!TYD || !o || !o.lines.length) return;
+  TYD.appliedNo = o.no;
+  TYD.items = o.lines.slice(0, 12).map((l) => ({ ...tyNewItem(), q: l.code || l.barcode || l.name, qty: Math.min(20, l.qty), ty: l }));
+  tyRenderItems();
+  for (const it of TYD.items) tySearchNow(it);
+}
+function tyOrdRender() {
+  if (!TYD) return;
+  const stale = tyStaleNo(), o = TYD.order && String(TYD.order.no) === $('#tyNo').value.trim() ? TYD.order : null;
+  const clear = '<button type="button" class="btn ghost small" data-tyord="clear">Ürünleri temizle</button>';
+  if (!o) {
+    if (stale) tyOrdShow(`<span class="warn-text">Aşağıdaki ürünler #${stale} siparişinden doldurulmuştu; numara değişti.</span>${clear}`, 'bad');
+    return;
+  }
+  const n = o.lines.reduce((a, l) => a + l.qty, 0);
+  const parts = [o.name, o.lines.length ? `${n} ürün` : '', o.status].filter(Boolean).map(esc).join(' · ');
+  const warn = o.cancelled ? 'Bu sipariş Trendyol’da iptal edilmiş. Basmayın.'
+    : o.waiting ? 'Trendyol ödemeyi henüz onaylamadı. Durum “Yeni” olana kadar basmayın.'
+    : o.shipped ? 'Bu sipariş Trendyol’da kargoya verilmiş görünüyor.'
+    : o.lines.length > 12 ? `Siparişte ${o.lines.length} ürün satırı var; bu pencere en fazla 12 ürün alır. Kalanı ayrıca hazırlayın.`
+    : o.dropped ? `İptal edilen ${o.dropped} ürün listeye alınmadı.` : '';
+  const fill = o.lines.length && TYD.appliedNo !== o.no ? '<button type="button" class="btn ghost small" data-tyord="fill">Ürünleri Trendyol’dan doldur</button>' : '';
+  tyOrdShow(`<b>Trendyol’dan okundu</b><span>${parts || 'Sipariş bulundu'}</span>${warn ? `<span class="warn-text">${esc(warn)}</span>` : ''}${stale ? `<span class="warn-text">Aşağıdaki ürünler #${stale} siparişinden kalma.</span>` : ''}${fill}`, o.cancelled || o.waiting || stale ? 'bad' : 'ok');
+}
+async function tyFetchOrder(force) {
+  clearTimeout(TYO_T);
+  if (!TYD || TYD.edit || !TY.api) return;
+  const no = $('#tyNo').value.trim();
+  if (!/^[1-9]\d{7,13}$/.test(no)) return;
+  if (!force && TYD.ordNo === no) return;
+  const seq = TYD.seq;
+  TYD.ordNo = no;
+  tyOrdShow('<span>Trendyol’dan okunuyor…</span>');
+  const r = await window.api.tyOrder(no).catch((e) => ({ error: String(e.message || e) }));
+  if (!TYD || TYD.seq !== seq || $('#tyNo').value.trim() !== no) return;
+  if (r.off) { TY.api = false; tyOrdShow(''); return; }
+  const stale = tyStaleNo() ? '<button type="button" class="btn ghost small" data-tyord="clear">Ürünleri temizle</button>' : '';
+  if (r.error) { TYD.ordNo = ''; tyOrdShow(`<span class="warn-text">${esc(r.error)}</span>${stale}`, 'bad'); return; }
+  if (r.none) { tyOrdShow(`<span class="warn-text">Bu numarayla Trendyol’da sipariş bulunamadı. Numarayı kontrol edin; ürünü elle de seçebilirsiniz.</span>${stale}`, 'bad'); return; }
+  const o = r.order;
+  // Alici adi: bos kutuya ya da onceki siparisten kendiliginden gelmis ada yazilir; elle yazilan ad degismez
+  const nameEl = $('#tyName');
+  if (o.name && (!nameEl.value.trim() || nameEl.value === TYD.autoName)) { nameEl.value = o.name; TYD.autoName = o.name; }
+  TYD.order = o;
+  // Urunler: kutular bossa ya da onceki siparisten kendiliginden dolmussa doldurulur; elle secilen urunlere dokunulmaz
+  if (o.lines.length && (tyPristine() || (TYD.appliedNo && TYD.appliedNo !== o.no))) tyApplyOrder(o);
+  tyOrdRender();
+}
+$('#tyOrd').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tyord]');
+  if (!b || !TYD) return;
+  if (b.dataset.tyord === 'fill' && TYD.order) tyApplyOrder(TYD.order);
+  else if (b.dataset.tyord === 'clear') { TYD.appliedNo = 0; TYD.items = [tyNewItem()]; tyRenderItems(); tyOrdShow(''); }
+  tyError(''); tyOrdRender();
+});
+$('#tyNo').addEventListener('keydown', (e) => { if (e.key === 'Enter' && TYD && !TYD.edit && TY.api) { e.preventDefault(); tyFetchOrder(true); } });
+$('#tyNo').addEventListener('change', () => tyFetchOrder());   // kutudan cikinca (8 haneli numaralar icin de)
+
 async function openTy(no) {
   TYD = { seq: ++TYD_SEQ, edit: false, items: [tyNewItem()] };
   const seq = TYD.seq;
@@ -2308,6 +2387,8 @@ async function openTy(no) {
   $('#tySave').textContent = no ? 'Kaydet ve dosyayı yenile' : 'Baskı dosyasını oluştur';
   $('#tyNo').value = no ? String(no) : ''; $('#tyNo').disabled = !!no; $('#tyName').value = ''; $('#tyMsg').value = '';
   tyError(''); $('#tySave').disabled = false;
+  clearTimeout(TYO_T); tyOrdShow('');
+  $('#tySideHint').textContent = (TY.api && !no ? 'Numarayı yazınca alıcı adı, ürün, ebat ve çerçeve Trendyol’dan gelir; müşterinin mesajını siz yapıştırın. ' : 'Ebat ve çerçeve rengi Trendyol siparişinde yazar. ') + 'Dosyanın hazırlanması yaklaşık 2 dakika sürer; beklemeniz gerekmez.';
   $('#tyBg').classList.remove('hidden');
   if (!no) { tyRenderItems(); $('#tyNo').focus(); if (!TY.on) tyError('Teeinblue bağlı değil. Önce Tercihler › Trendyol bölümüne Teeinblue token’ını girin.'); return; }
   TYD.edit = true; TYD.items = [];
@@ -2334,12 +2415,19 @@ async function openTy(no) {
   tyRenderItems();
   for (const it of TYD.items) tyVisibility(it);
 }
-function closeTy() { $('#tyBg').classList.add('hidden'); TYD = null; clearTimeout(TYQ_T); }
+function closeTy() { $('#tyBg').classList.add('hidden'); TYD = null; clearTimeout(TYQ_T); clearTimeout(TYO_T); }
 $('#tyClose').onclick = closeTy; $('#tyCancel').onclick = closeTy;
 $('#tyBg').onmousedown = (e) => { if (e.target.id === 'tyBg') closeTy(); };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && TYD && !$('#tyBg').classList.contains('hidden') && $('#askBg').classList.contains('hidden')) { e.stopPropagation(); closeTy(); } }, true);
 $('#tyAdd').onclick = () => { if (!TYD) return; const it = tyNewItem(); TYD.items.push(it); tyRenderItems(`[data-tyq="${it.key}"]`); };
-$('#tyNo').oninput = () => { const el = $('#tyNo'); const d = el.value.replace(/[^\d]/g, ''); if (d !== el.value) el.value = d; tyError(''); };
+$('#tyNo').oninput = () => {
+  const el = $('#tyNo'); const d = el.value.replace(/[^\d]/g, ''); if (d !== el.value) el.value = d; tyError('');
+  if (!TYD || TYD.edit || !TY.api) return;
+  // Numara degisti: onceki okuma gecersiz. Tam bir numara yazilinca (9+ rakam) kisa bir beklemeyle Trendyol'dan okunur
+  clearTimeout(TYO_T);
+  if (TYD.ordNo !== d) { TYD.ordNo = ''; tyOrdShow(''); tyOrdRender(); }
+  if (/^[1-9]\d{8,13}$/.test(d)) TYO_T = setTimeout(() => tyFetchOrder(), 800);
+};
 $('#tyItems').addEventListener('input', (e) => {
   if (!TYD) return;
   const el = e.target;
@@ -2392,6 +2480,7 @@ $('#tyForm').onsubmit = async (e) => {
   const fail = (msg, sel) => { tyError(msg); const el = sel && document.querySelector(sel); if (el) el.focus(); };
   const no = $('#tyNo').value.trim();
   if (!/^[1-9]\d{7,13}$/.test(no)) return fail('Trendyol sipariş numarası 8-14 rakamdır. Trendyol panelindeki siparişten kopyalayın.', '#tyNo');
+  if (tyStaleNo()) return fail(`Ürünler #${tyStaleNo()} siparişinden doldurulmuştu, numara ise #${no}. Numarayı kontrol edin; başka bir siparişse üstteki “Ürünleri temizle” ile ürünleri yeniden seçin.`, '#tyNo');
   const items = [];
   for (const [i, it] of TYD.items.entries()) {
     const n = TYD.items.length > 1 ? `${i + 1}. ürün: ` : '';
@@ -2403,6 +2492,12 @@ $('#tyForm').onsubmit = async (e) => {
     const shown = t.fields.filter((f) => tyShown(it, f));
     for (const f of shown) { const v = it.values[f.id]; if (f.required && f.type !== 'toggle' && !String(v == null ? '' : v).trim()) return fail(`${n}“${f.label}” boş bırakılamaz.`, `[data-tyf="${it.key}|${f.id}"]`); }
     items.push({ id: it.id, cid: it.prod.id, vid: tyVid(it), tid: t.id, qty: it.qty, shown: shown.map((f) => f.id), values: Object.fromEntries(shown.map((f) => [f.id, it.values[f.id]])) });
+  }
+  // Trendyol'da iptal edilmis ya da odemesi onaylanmamis siparis: bir kez durdurulur, ikinci basista olusturulur
+  const tyo = TYD.order && String(TYD.order.no) === no ? TYD.order : null;
+  if (tyo && (tyo.cancelled || tyo.waiting) && TYD.warnedNo !== no) {
+    TYD.warnedNo = no;
+    return fail((tyo.cancelled ? 'Bu sipariş Trendyol’da iptal edilmiş görünüyor.' : 'Trendyol bu siparişin ödemesini henüz onaylamadı; durum “Yeni” olunca basılmalı.') + ' Yine de oluşturmak için düğmeye bir kez daha basın.');
   }
   const b = $('#tySave'), label = b.textContent;
   b.disabled = true; b.textContent = 'Teeinblue’ya gönderiliyor…'; tyError('');

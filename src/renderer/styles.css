@@ -1161,3 +1161,11 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .ctx-sep { height: 1px; margin: 4px 6px; background: var(--line-2); }
 /* Uyari pencerelerindeki yazi secilip kopyalanabilsin (hata iletisini destege gondermek icin) */
 .ask-msg, .ask-detail { user-select: text; }
+/* Trendyol penceresi: siparis numarasindan okunan ozet */
+.ty-ord { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 9px 11px; border-radius: 8px; font-size: 12.5px; line-height: 1.45; background: var(--card-2); border: 1px solid var(--line-2); color: var(--muted); user-select: text; }
+.ty-ord.hidden { display: none; }
+.ty-ord b { color: var(--text); font-weight: 600; }
+.ty-ord.ok { border-color: rgba(52, 195, 143, .45); background: rgba(52, 195, 143, .08); color: #c9ccd3; }
+.ty-ord.bad { border-color: rgba(240, 86, 106, .4); background: rgba(240, 86, 106, .08); }
+.ty-ord .btn { margin-top: 3px; }
+.ty-line b { color: var(--text); font-weight: 600; }
