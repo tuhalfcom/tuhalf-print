@@ -176,6 +176,14 @@ const fillOf = (s) => { if (s.fill != null) return s.fill; const a = (s.widthMm 
 const minFill = () => (CFG && CFG.print && Number(CFG.print.minFill)) || 0;
 const fillChip = (f) => `<span class="fill ${f < minFill() ? 'low' : f < 85 ? 'mid' : ''}" title="Tasarım ve kartların, basılacak alanda kapladığı yer. Yazıcı son tasarımdan sonra kestiği için sayfanın kalanı sayılmaz.">%${f} dolu</span>`;
 const prName = (id) => { const P = (CFG && CFG.printers) || {}; return id === 'b' ? (P.b && P.b.name) || 'Canon 4600S' : (P.a && P.a.name) || 'Canon 2600S'; };
+// "Baski al" ekraninda: dizilmeyi bekleyen tasarim varsa (or. yazici degisince bozulan sayfalar) dizme ekranina goturen dugme.
+// Basilacak sayfa hic yoksa ayni cagri bos durum kutusunda zaten vardir; iki kez gosterilmez.
+function renderPlanGo() {
+  const n = PLAN ? PLAN.sheets.length : 0, two = !!PLAN && (PLAN.allPrinters || []).length > 1;
+  const emptyTodo = SHEET_TAB !== 'done' && !SHEETS.some((s) => !s.printedAt);
+  $('#pModeGo').classList.toggle('hidden', !two || !n || emptyTodo);
+  $('#pModeGo').textContent = `${n} sayfa dizilmeyi bekliyor · Tasarımları diz`;
+}
 async function loadPlan() {
   const p = await window.api.plan(true);
   PLAN = p;
@@ -191,13 +199,16 @@ async function loadPlan() {
   $('#heldBox').classList.toggle('hidden', !(pay.length + tyh.length));
   $('#heldTitle').textContent = !tyh.length ? `Ödeme bekleniyor (${pay.length})` : !pay.length ? `Trendyol: bekletilen baskı (${tyh.length})` : `Bekletilenler (${pay.length + tyh.length})`;
   $('#heldList').innerHTML = pay.concat(tyh).map((h) => `<span class="tag hold" title="${esc(h.reason)}">${esc(h.name)} · ${esc(h.reason)}</span>`).join('');
+  // Yazici secimi iki ekranda da durur ("Tasarimlari diz" ve "Baski al"): rulosu biten yazici buradan devre disi birakilir
   const two = (p.allPrinters || []).length > 1;
-  $('#pMode').classList.toggle('hidden', !two);
-  if (two) {
-    $('#pModeSeg').innerHTML = [{ id: 'both', name: 'İki yazıcıya dağıt' }, ...p.allPrinters.map((x) => ({ id: x.id, name: `Sadece ${x.name}` }))]
+  for (const suf of ['', '2']) {
+    $('#pMode' + suf).classList.toggle('hidden', !two);
+    if (!two) continue;
+    $('#pModeSeg' + suf).innerHTML = [{ id: 'both', name: 'İki yazıcıya dağıt' }, ...p.allPrinters.map((x) => ({ id: x.id, name: `Sadece ${x.name}` }))]
       .map((x) => `<button data-pmode="${x.id}" class="${p.mode === x.id ? 'active' : ''}">${esc(x.name)}</button>`).join('');
-    $('#pModeNote').textContent = p.mode === 'both' ? 'Tasarımlar ebadına göre ayrılır.' : `Tüm ebatlar ${p.printers[0].name} için diziliyor.`;
+    $('#pModeNote' + suf).textContent = p.mode === 'both' ? 'Tasarımlar ebadına göre ayrılır.' : `Tüm ebatlar ${p.printers[0].name} için diziliyor.`;
   }
+  renderPlanGo();
   $('#btnBuild').disabled = !p.sheets.length || !!STATUS.job;
   $('#btnBuild').lastChild.textContent = p.sheets.length ? `Sayfaları hazırla (${p.sheets.length})` : 'Sayfaları hazırla';
   const fmt = (n) => String(n).replace('.', ',');
@@ -240,6 +251,7 @@ async function loadSheets() {
   $('#btnPrintAll').lastChild.textContent = toPrint.length ? `Basılmamışları bas (${toPrint.length})` : 'Basılmamışları bas';
   $('#sheetsCount').textContent = unprinted.length;
   $('#sheetsCount').classList.toggle('hidden', !unprinted.length);
+  renderPlanGo();
   const list = SHEETS.filter((s) => (SHEET_TAB === 'done' ? !!s.printedAt : !s.printedAt));
   if (SHEET_TAB === 'done') list.sort((a, b) => b.printedAt - a.printedAt);
   else list.sort((a, b) => String((a.meta && a.meta.printer) || 'a').localeCompare(String((b.meta && b.meta.printer) || 'a')) || a.path.localeCompare(b.path));
@@ -261,7 +273,8 @@ document.addEventListener('click', async (e) => {
   t.disabled = false;
   if (r && r.error) toast(r.error, true);
   else if (r && r.failed && r.failed.length) toast(`Yeniden dizilemeyen sayfa: ${r.failed.join(', ')}`, true);
-  else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Sayfaları hazırla”ya basın.`);
+  else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın.`);
+  else if (t.dataset.pmode && r && r.ok) { const pr = ((PLAN && PLAN.allPrinters) || []).find((x) => x.id === t.dataset.pmode); toast(pr ? `Bundan sonra tüm ebatlar ${pr.name} için dizilir.` : 'Tasarımlar ebadına göre iki yazıcıya dağıtılır.'); }
   refreshAll();
 });
 // Kargo fisi yazdirilmis ama tasarimi hala sirada duran siparisler: secili kalanlar "basildi" isaretlenir

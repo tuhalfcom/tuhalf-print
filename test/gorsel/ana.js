@@ -591,6 +591,24 @@ app.whenReady().then(async () => {
       console.log('  hepsini bas sirasi', await js(`JSON.stringify((() => { const l = SHEETS.filter((s) => !s.printedAt).map((s) => s.name).reverse(); return [l[0], l[1], l[l.length - 1], l.length]; })())`));
       await shot('c1-basilacaklar');
       await js(`document.querySelector('.main').scrollTop = 99999`); await sleep(500); await shot('c2-liste-sonu');
+      // Yazici secimi "Baski al" ekranindan: diger yazici icin hazirlanmis, basilmamis sayfalar varsa tasinsin mi diye sorulur
+      await js(`document.querySelector('.main').scrollTop = 0; document.querySelector('#pModeSeg2 [data-pmode="b"]').click()`);
+      let soru = '';
+      for (let i = 0; i < 40 && !soru; i++) { soru = await js(`document.querySelector('#askBg').classList.contains('hidden') ? '' : document.querySelector('#askTitle').textContent + ' | ' + document.querySelector('#askMsg').textContent + ' | ' + [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent).join(' / ')`); if (!soru) await sleep(200); }
+      console.log('3 yazici secimi     ', soru.slice(0, 220));
+      if (!/Hazırlanmış sayfalar da taşınsın mı/.test(soru) || !/Canon 4600S için yeniden diz/.test(soru) || !/\d+ basılmamış sayfa/.test(soru)) console.log('HATA yazici secimi sorusu cikmadi', soru);
+      await shot('c3-yazici-sorusu');
+      await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(1500);   // oldugu gibi kalsin
+      const mod = await js(`window.api.plan(true).then((p) => p.mode)`), kalan = await js(`SHEETS.filter((s) => !s.printedAt).length`);
+      console.log('  secim / kalan sayfa', mod, kalan);
+      if (mod !== 'b') console.log('HATA yazici secimi kaydedilmedi', mod);
+      // hazir sayfalar listelenirken dizilmeyi bekleyen tasarim varsa ustteki dugme dizme ekranina goturur
+      const git = await js(`document.querySelector('#pModeGo').classList.contains('hidden') ? '' : document.querySelector('#pModeGo').textContent`);
+      if (!/^\d+ sayfa dizilmeyi bekliyor · Tasarımları diz$/.test(git)) console.log('HATA dizilmeyi bekleyen sayfa dugmesi yok', git);
+      await js(`document.querySelector('#pModeGo').click()`); await sleep(900);
+      if ((await js(`VIEW`)) !== 'plan') console.log('HATA dugme dizme ekranina goturmedi', await js(`VIEW`));
+      await js(`setView('sheets')`); await sleep(600);
+      await js(`window.api.printerMode('both')`); await sleep(800);
       await js(`setView('home')`); await sleep(1500);
       console.log('2 bugun             ', await js(`(document.querySelector('#view-home') || {}).innerText.split('\\n').filter((x) => /sayfa/i.test(x)).slice(0, 4).join(' | ')`));
     } catch (e) { console.log('HATA', e && e.stack || e); }
@@ -1195,6 +1213,29 @@ app.whenReady().then(async () => {
     await js(`setView('plan')`); await sleep(1200); await shot('23-baski-sirasi');
     await js(`setView('orders')`); await sleep(2000); await shot('24-siparisler');
     await js(`setView('sheets')`); await sleep(1200); await shot('25-sayfalar');
+    // Yazici secimi "Baski al" ekraninda da var: rulosu biten yazici buradan devre disi birakilir, hepsi digerine dizilir
+    { const bek = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const pl = async () => JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify({ mode: p.mode, pr: p.sheets.map((s) => s.printer), n: p.placed, skipped: p.skipped }))`));
+      const seg = (id) => js(`JSON.stringify([...document.querySelectorAll('#${id} button')].map((b) => [b.dataset.pmode, b.textContent, b.classList.contains('active')]))`);
+      const p0 = await pl();
+      bek('Baski al ekraninda yazici secimi yok', !(await js(`document.querySelector('#pMode2').classList.contains('hidden')`)) && /"b","Sadece Canon 4600S",false/.test(await seg('pModeSeg2')) && /"a","Sadece Canon 2600S",false/.test(await seg('pModeSeg2')) && /"both","İki yazıcıya dağıt",true/.test(await seg('pModeSeg2')), await seg('pModeSeg2'));
+      bek('baslangicta iki yaziciya dagitilmiyor', p0.mode === 'both' && p0.pr.includes('a') && p0.pr.includes('b'), p0);
+      await js(`document.querySelector('#pModeSeg2 [data-pmode="b"]').click()`); await sleep(1500);
+      const p1 = await pl();
+      bek('"Sadece 4600S" secilince tasarimlar 4600S icin dizilmedi', p1.mode === 'b' && p1.pr.length > 0 && p1.pr.every((x) => x === 'b') && p1.n === p0.n && !(p1.skipped || []).length, p1);
+      bek('secim iki ekranda da gorunmuyor', /"b","Sadece Canon 4600S",true/.test(await seg('pModeSeg2')) && /"b","Sadece Canon 4600S",true/.test(await seg('pModeSeg')) && /Canon 4600S için diziliyor/.test(await js(`document.querySelector('#pModeNote2').textContent`)), [await seg('pModeSeg2'), await seg('pModeSeg')]);
+      // basilacak sayfa hic yokken dizme cagrisi bos durum kutusundadir; ustteki kucuk dugme ikinci kez gosterilmez
+      bek('dizme cagrisi iki kez gosterildi', (await js(`document.querySelector('#pModeGo').classList.contains('hidden')`)) === true && /dizilmeyi bekliyor/.test(await js(`document.querySelector('#sheets .empty-state').textContent`)));
+      bek('secim sonrasi bilgi yok', /tüm ebatlar Canon 4600S için dizilir/.test(await js(`document.querySelector('#toast').textContent`)), await js(`document.querySelector('#toast').textContent`));
+      await shot('25a-sadece-4600s');
+      await js(`document.querySelector('#sheets .empty-state [data-view="plan"]').click()`); await sleep(900);
+      bek('"Tasarimlari dizmeye git" dizme ekranina goturmedi', (await js(`VIEW`)) === 'plan', await js(`VIEW`));
+      await shot('25a2-dizme-ekrani');
+      await js(`document.querySelector('#pModeSeg [data-pmode="both"]').click()`); await sleep(1500);
+      const p2 = await pl();
+      bek('"Iki yaziciya dagit"a donulmedi', p2.mode === 'both' && p2.pr.includes('a') && p2.pr.includes('b') && /"both","İki yazıcıya dağıt",true/.test(await seg('pModeSeg2')), p2);
+      console.log('yazici secimi'.padEnd(26), JSON.stringify([p0, p1, p2].map((x) => [x.mode, x.pr.join(''), x.n])));
+      await js(`setView('sheets')`); await sleep(600); }
     await js(`setView('kargo')`); await sleep(2200); await shot('25b-kargo');
     await js(`setView('sorunlu')`); await sleep(1200); await shot('25c-sorunlu');
     await js(`setView('adres')`); await sleep(1200); await shot('25d-adres');
