@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor, powerSaveBlocker } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor, powerSaveBlocker, session, clipboard } = require('electron');
 // Ag istekleri asla sonsuza kadar beklemesin (bilgisayar uykudan donunce ya da internet kopunca
 // asili kalan bir istek otomatik kontrolu durduruyordu). Kendi suresi verilmeyen istekler 60 sn'de kesilir.
 {
@@ -1562,6 +1562,7 @@ let gelLoginWin = null;
 ipcMain.handle('geliver-login', () => {
   if (gelLoginWin && !gelLoginWin.isDestroyed()) { gelLoginWin.focus(); return true; }
   gelLoginWin = new BrowserWindow({ width: 1100, height: 820, parent: win, title: 'Geliver\'e giriş — Tuhalf Print', icon: ICON, autoHideMenuBar: true, backgroundColor: '#ffffff', webPreferences: { partition: GELIVER_PART, sandbox: true } });
+  nativeEditMenu(gelLoginWin);
   gelLoginWin.loadURL('https://app.geliver.io/payment').catch(() => {});
   const timer = setInterval(async () => {
     if (!gelLoginWin || gelLoginWin.isDestroyed()) return clearInterval(timer);
@@ -2038,6 +2039,12 @@ ipcMain.handle('open-url', (_e, u) => { if (/^https:\/\//.test(String(u))) shell
 // Kayitlar ortak durum dosyasinda tutulur (trendyol.js): hangi bilgisayarda yazildiysa digerleri de gorur.
 const tibToken = () => String(((config.data.trendyol || {}).tibToken) || '').trim();
 const tibUrl = () => String(((config.data.trendyol || {}).tibUrl) || '').trim();
+// Teeinblue istekleri programin Chromium ag altyapisiyla (Electron net) gider, Node'un fetch'iyle degil: 1.23.1'de Node
+// istegi Teeinblue'nun guvenlik duvarinda (Cloudflare) kesildi, ayni agdaki tarayicinin istegi gecti. Ayri ve kalici
+// olmayan bir oturum kullanilir (programin diger oturumlariyla cerez paylasmaz, diske yazmaz); kimlik Electron'un kendi
+// kimligidir (userAgent: null), yonlendirme izlenmez.
+const tibFetch = (url, init) => session.fromPartition('teeinblue').fetch(url, init);
+const tibOpts = (extra) => ({ version: app.getVersion(), fetchImpl: tibFetch, userAgent: null, ...extra });
 const tibOn = () => !!tibToken();
 let tibClient = null, tibKey = '';
 const tibCache = new Map();   // anahtar -> { at, p }
@@ -2045,7 +2052,7 @@ function tib() {
   const t = tibToken();
   if (!t) throw new Tib.TeeinblueError('Teeinblue bağlı değil. Tercihler › Trendyol bölümüne Teeinblue token’ını girin.', 'token-yok');
   const key = t + '\n' + tibUrl();
-  if (!tibClient || tibKey !== key) { tibClient = Tib.createClient({ token: t, url: tibUrl() }, { version: app.getVersion() }); tibKey = key; tibCache.clear(); }
+  if (!tibClient || tibKey !== key) { tibClient = Tib.createClient({ token: t, url: tibUrl() }, tibOpts()); tibKey = key; tibCache.clear(); }
   return tibClient;
 }
 function tibCached(key, ttl, fn) {
@@ -2132,8 +2139,8 @@ async function tyPoll() {
         try { d = await Tib.design(tib(), it.did); }
         catch (e) {
           failed++;
-          if (e.code !== 'yetki' && e.code !== 'adres') continue;   // ag hatasi: sonraki turda
-          if (Date.now() - tyAuthWarn > 30 * 60000) { tyAuthWarn = Date.now(); log('warn', e.code === 'adres' ? 'Trendyol: bekleyen baskı dosyaları alınamıyor. ' + tyErr(e) : 'Trendyol: Teeinblue token’ı kabul edilmedi; bekleyen baskı dosyaları alınamıyor. Tercihler › Trendyol bölümünden token’ı yenileyin.'); }
+          if (e.code !== 'yetki' && e.code !== 'adres' && e.code !== 'engel') continue;   // ag hatasi: sonraki turda
+          if (Date.now() - tyAuthWarn > 30 * 60000) { tyAuthWarn = Date.now(); log('warn', e.code === 'adres' || e.code === 'engel' ? 'Trendyol: bekleyen baskı dosyaları alınamıyor. ' + tyErr(e) : 'Trendyol: Teeinblue token’ı kabul edilmedi; bekleyen baskı dosyaları alınamıyor. Tercihler › Trendyol bölümünden token’ı yenileyin.'); }
           failed = asked = 99; return changed;
         }
         if (d.status === 'bekliyor' && Date.now() - (it.dat || 0) < 80 * 60000) continue;
@@ -2484,7 +2491,7 @@ ipcMain.handle('ty-test', async (_e, token, url) => {
   const use = t && t !== MASK ? t : tibToken();
   if (!use) return { error: 'Önce Teeinblue token’ını yazın.' };
   try {
-    const c = Tib.createClient({ token: use, url: url == null ? tibUrl() : String(url) }, { version: app.getVersion(), timeoutMs: 25000 });
+    const c = Tib.createClient({ token: use, url: url == null ? tibUrl() : String(url) }, tibOpts({ timeoutMs: 25000 }));
     const r = await c.call('list-campaigns-tool', { per_page: 1, fields: [] });
     return { ok: true, total: Number(r.total) || 0 };
   } catch (e) { return { error: tyErr(e) }; }
@@ -3017,6 +3024,27 @@ ipcMain.handle('pick-card', async () => {
 });
 ipcMain.handle('card-thumb', async () => { const c = config.data.card; return c && c.file && fs.existsSync(c.file) ? thumb(c.file) : null; });
 ipcMain.handle('open-path', (_e, p) => shell.openPath(p));
+// ---------- Sag tik menusu (kes / kopyala / yapistir / tumunu sec) ----------
+// Menu programin kendi arayuzunde cizilir; komut, odaktaki kutuya Chromium'un kendi duzenleme komutuyla uygulanir (geri al calisir).
+const EDIT_CMDS = { cut: 'cut', copy: 'copy', paste: 'paste', selectAll: 'selectAll' };
+ipcMain.handle('edit-cmd', (e, cmd) => {
+  const fn = Object.prototype.hasOwnProperty.call(EDIT_CMDS, cmd) ? EDIT_CMDS[cmd] : null;
+  if (!fn || !e.sender || e.sender.isDestroyed()) return false;
+  e.sender[fn]();
+  return true;
+});
+ipcMain.handle('clip-write', (_e, text) => { clipboard.writeText(String(text == null ? '' : text).slice(0, 20000)); return true; });
+ipcMain.handle('clip-has', () => { try { return clipboard.readText().length > 0; } catch { return true; } });
+// Baska sitenin acildigi pencerelerde (Geliver girisi) programin arayuzu yok: Windows'un kendi menusu, Turkce
+function nativeEditMenu(w) {
+  w.webContents.on('context-menu', (_e, p) => {
+    const f = p.editFlags || {}, items = [];
+    if (p.isEditable) items.push({ label: 'Kes', role: 'cut', enabled: !!f.canCut }, { label: 'Kopyala', role: 'copy', enabled: !!f.canCopy }, { label: 'Yapıştır', role: 'paste', enabled: !!f.canPaste },
+      { type: 'separator' }, { label: 'Tümünü seç', role: 'selectAll', enabled: !!f.canSelectAll });
+    else if (String(p.selectionText || '').trim()) items.push({ label: 'Kopyala', role: 'copy' });
+    if (items.length) Menu.buildFromTemplate(items).popup({ window: w });
+  });
+}
 ipcMain.handle('show-item', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('save-config', (_e, patch) => {
   if (patch.clientSecret === MASK) delete patch.clientSecret;

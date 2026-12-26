@@ -135,9 +135,20 @@ function parseSku(text) {
 // Trendyol'daki stok kodu ve barkod (urunler Trendyol'a bu duzende yuklendi):
 //   stok kodu  TH-<urun no>-<SYH|BYZ|NTR>-<ebat>      or. TH-8124218507325-SYH-50x70
 //   barkod     THTB<urun no><SYH|BYZ|NTR><ebat>       or. THTB8124218507325SYH5070
+//   siparis satiri  "<urun adi> TH-<urun no>, 15 x 21"   (Trendyol siparis ekranindaki urun satiri: model kodu + ebat)
 // urun no: urunun Shopify'daki urun numarasi (ilk yuklenen urunde Teeinblue urun numarasi). Donus: { pid, color, size };
-// cerceve kodu taninmiyorsa color '' (urun ve ebat yine bulunur), kod bu duzende degilse null.
+// cerceve bulunamazsa color '' , ebat bulunamazsa size '' (urun yine bulunur); metinde kod yoksa null.
 const TY_FRAMES = { SYH: 'Siyah', BYZ: 'Beyaz', NTR: 'Naturel' };
+const TY_FRAME_WORDS = { siyah: 'Siyah', beyaz: 'Beyaz', naturel: 'Naturel' };
+// Siparis satirindaki cerceve rengi. Urun adindaki renkler takim rengidir ("Siyah Beyaz Forma..."), cerceve degil:
+// yalnizca "Renk: Siyah" / "Siyah Cerceve" gibi acik bir ifade ya da model kodundan SONRA gecen tek renk sayilir.
+function frameOfLine(all, rest) {
+  const f = fold(all);
+  const m = f.match(/(?:renk|renk secenegi|cerceve rengi|cerceve)\s+(siyah|beyaz|naturel)(?![a-z0-9])/) || f.match(/(?:^|\s)(siyah|beyaz|naturel)\s+cerceve(?![a-z0-9])/);
+  if (m) return TY_FRAME_WORDS[m[1]];
+  const after = [...new Set(fold(rest).split(' ').filter((w) => TY_FRAME_WORDS[w]))];
+  return after.length === 1 ? TY_FRAME_WORDS[after[0]] : '';
+}
 const sizeOfDigits = (d) => { const k = d.length === 6 ? 3 : 2; return `${Number(d.slice(0, k))}x${Number(d.slice(k))}`; };   // 5070, 70100, 100140
 function parseTyCode(text) {
   const s = String(text || '');
@@ -145,6 +156,13 @@ function parseTyCode(text) {
   if (m) return { pid: m[1], color: TY_FRAMES[m[2].toUpperCase()] || '', size: `${Number(m[3])}x${Number(m[4])}` };
   m = s.match(/(?:^|[^A-Za-z0-9])THTB(\d{4,15})([A-Za-z]{2,4})(\d{4,6})(?![A-Za-z0-9])/i);
   if (m) return { pid: m[1], color: TY_FRAMES[m[2].toUpperCase()] || '', size: sizeOfDigits(m[3]) };
+  // Siparis satiri: model kodu (TH-<urun no>) ve ardindan ebat ("15 x 21"); cerceve satirda yoksa elle secilir
+  m = s.match(/(?:^|[^A-Za-z0-9])TH-(\d{4,15})(?![A-Za-z0-9-])/i);
+  if (m) {
+    const rest = s.slice(m.index + m[0].length), SZ = /(\d{2,3})\s*[xX×*]\s*(\d{2,3})(?!\d)/;
+    const z = rest.match(SZ) || s.slice(0, m.index).match(SZ);
+    return { pid: m[1], color: frameOfLine(s, rest), size: z ? `${Number(z[1])}x${Number(z[2])}` : '' };
+  }
   return null;
 }
 // Koddaki urun: once magazadaki (Shopify) urun numarasi, yoksa Teeinblue urun numarasi

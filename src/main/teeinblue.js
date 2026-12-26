@@ -21,6 +21,8 @@ function endpoint(u) {
   let p = null;
   try { p = new URL(s); } catch { /* asagida */ }
   if (!p || p.protocol !== 'https:' || p.username || p.password || !/(^|\.)teeinblue\.com$/i.test(p.hostname)) throw new TeeinblueError('Teeinblue bağlantı adresi https://mcp.teeinblue.com/mcp biçiminde olmalı (token başka bir adrese gönderilmez).', 'adres');
+  // Sik yapilan hata: kutuya Teeinblue panelinin (portal.teeinblue.com) adresi yapistirilir; orasi baglanti adresi degildir
+  if (/^portal\./i.test(p.hostname)) throw new TeeinblueError('Bağlantı adresi kutusuna Teeinblue panelinin adresi yazılmış. Kutuyu boş bırakın: program https://mcp.teeinblue.com/mcp adresini kullanır.', 'adres');
   return p.toString();
 }
 
@@ -33,12 +35,24 @@ function eventJson(block) {
 const answers = (msg, id) => (Array.isArray(msg) ? msg : [msg]).find((m) => m && m.id === id && ('result' in m || 'error' in m)) || null;
 
 // Hata yanitinin kisa ozeti (tanilama icin): JSON ise iletisi, degilse metnin basi. Token gecerse gizlenir.
-async function brief(res, token) {
-  let t = '';
-  try { t = (await res.text()).slice(0, 4000); } catch { return ''; }
+function brief(text, token) {
+  let t = String(text || '').slice(0, 4000);
   try { const j = JSON.parse(t); t = String(j.message || (j.error && (j.error.message || j.error)) || ''); } catch { t = t.replace(/<[^>]*>/g, ' '); }
   t = t.replace(/\s+/g, ' ').trim().slice(0, 120);
   return token ? t.split(token).join('•••') : t;
+}
+
+// Yaniti Teeinblue degil, onundeki guvenlik duvari (Cloudflare) mi verdi? Duvar istegi keserse (engel ya da dogrulama
+// sayfasi) yanit bir HTML sayfasidir ve istek Teeinblue'ya hic ulasmamistir: token'la ilgisi yoktur, "token gecersiz"
+// demek yaniltir. Donus: kullaniciya gosterilecek aciklama, duvar yaniti degilse ''.
+function firewall(res, text, host) {
+  const h = (n) => String(res.headers.get(n) || '');
+  const t = String(text || '');
+  const page = /Attention Required!|Just a moment\.\.\.|Sorry, you have been blocked|cf-error-details|challenge-platform|used Cloudflare to restrict access/i.test(t);
+  if (!h('cf-mitigated') && !(page && /text\/html/i.test(h('content-type')))) return '';
+  if (!h('cf-mitigated') && !h('cf-ray') && !/cloudflare/i.test(h('server') + ' ' + t)) return '';
+  const ray = (h('cf-ray') || (t.replace(/<[^>]*>/g, ' ').match(/Ray ID:\s*([0-9a-f]{12,24})/i) || [])[1] || '').replace(/[^0-9A-Za-z-]/g, '').slice(0, 40);
+  return `Teeinblue’nun güvenlik duvarı (Cloudflare) programın isteğini engelledi; istek Teeinblue’ya ulaşmadı. Token’la ilgili değil (adres: ${host}${ray ? ', Ray ID: ' + ray : ''}). Sürerse bu yazıyı Teeinblue desteğine iletin.`;
 }
 
 // Yanit govdesinden (JSON ya da olay akisi) bizim istegimizin yanitini bulur. Akista yanit gelir gelmez okuma birakilir.
@@ -78,7 +92,13 @@ function createClient(cfg, opts = {}) {
   // Yonlendirme kendiliginden izlenmez: token ve siparis bilgisi yalnizca teeinblue.com adreslerine gider.
   // 307 / 308 teeinblue.com icindeyse izlenir (en fazla 2 kez); digerlerinde istek gonderilmez, ne yapilacagi soylenir.
   async function send(url, init, hop = 0) {
-    const res = await (opts.fetchImpl || fetch)(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
+    let res;
+    try { res = await (opts.fetchImpl || fetch)(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) }); }
+    catch (e) {
+      // Electron'un ag altyapisi elle yonlendirmede yaniti vermez, istegi iptal eder ("Redirect was cancelled"): yonlendirme izlenmemistir
+      if (/redirect/i.test(String(e && e.message))) throw new TeeinblueError('Teeinblue başka bir adrese yönlendirdi; istek gönderilmedi. Tercihler › Trendyol’daki bağlantı adresini Teeinblue panelindekiyle karşılaştırın.', 'adres');
+      throw e;
+    }
     const loc = res.status >= 300 && res.status < 400 && res.status !== 304 ? res.headers.get('location') : null;
     if (!loc) return res;
     let next = null;
@@ -90,23 +110,35 @@ function createClient(cfg, opts = {}) {
   async function post(body, { expectAnswer = true } = {}) {
     if (!token) throw new TeeinblueError('Teeinblue token’ı girilmemiş (Tercihler › Trendyol).', 'token-yok');
     const url = endpoint(cfg && cfg.url);
-    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + token, 'User-Agent': 'tuhalf-print/' + String(opts.version || '0') };
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream', Authorization: 'Bearer ' + token };
+    // userAgent: null ise baslik yazilmaz (Electron'un ag altyapisi kendi tarayici kimligini yollar)
+    const ua = opts.userAgent === undefined ? 'tuhalf-print/' + String(opts.version || '0') : opts.userAgent;
+    if (ua) headers['User-Agent'] = ua;
     if (session) { headers['MCP-Protocol-Version'] = session.proto; if (session.id) headers['Mcp-Session-Id'] = session.id; }
     let res;
     try { res = await send(url, { method: 'POST', headers, body: JSON.stringify(body) }); }
     catch (e) {
       if (e instanceof TeeinblueError) throw e;
-      throw new TeeinblueError(/abort|timeout/i.test(String(e && (e.name + ' ' + e.message))) ? 'Teeinblue zamanında yanıt vermedi.' : 'Teeinblue’ya ulaşılamadı (internet bağlantısını kontrol edin).', 'ag');
+      // Ag altyapisinin kisa hata kodu (or. net::ERR_NAME_NOT_RESOLVED) tanilama icin eklenir; icinde adres ya da baslik yoktur
+      const net = (String((e && e.message) || '').match(/net::ERR_[A-Z0-9_]+/) || [])[0];
+      throw new TeeinblueError(/abort|timeout/i.test(String(e && (e.name + ' ' + e.message))) ? 'Teeinblue zamanında yanıt vermedi.' : `Teeinblue’ya ulaşılamadı (internet bağlantısını kontrol edin${net ? '; ' + net : ''}).`, 'ag');
     }
-    if (res.status === 401 || res.status === 403) { const why = await brief(res, token); throw new TeeinblueError('Teeinblue token’ı geçersiz ya da “mcp:access” yetkisi yok' + (why ? ` (Teeinblue: ${why})` : '') + '.', 'yetki'); }
-    // Oturumu taniyamayan sunucu 404 (ya da 400) doner: oturum yeniden acilir
-    if ((res.status === 404 || res.status === 400) && session && session.id && body.method !== 'initialize') {
-      const why = await brief(res, token), err = new TeeinblueError('Teeinblue oturumu kapanmış.', 'oturum');
-      err.detail = `HTTP ${res.status}${why ? ': ' + why : ''}`;
-      throw err;
+    if (!res.ok) {
+      const text = await res.text().then((x) => x.slice(0, 8000), () => '');
+      // Once: yaniti Teeinblue mu verdi, onundeki guvenlik duvari mi? (duvar keserse token'a hic bakilmamistir)
+      const wall = firewall(res, text, new URL(url).host);
+      if (wall) throw new TeeinblueError(wall, 'engel');
+      const why = brief(text, token);
+      if (res.status === 401 || res.status === 403) throw new TeeinblueError('Teeinblue token’ı geçersiz ya da “mcp:access” yetkisi yok' + (why ? ` (Teeinblue: ${why})` : '') + '.', 'yetki');
+      // Oturumu taniyamayan sunucu 404 (ya da 400) doner: oturum yeniden acilir
+      if ((res.status === 404 || res.status === 400) && session && session.id && body.method !== 'initialize') {
+        const err = new TeeinblueError('Teeinblue oturumu kapanmış.', 'oturum');
+        err.detail = `HTTP ${res.status}${why ? ': ' + why : ''}`;
+        throw err;
+      }
+      if (res.status === 429) throw new TeeinblueError('Teeinblue çok fazla istek aldı; birazdan yeniden deneyin.', 'sinir');
+      throw new TeeinblueError(`Teeinblue yanıt vermedi (HTTP ${res.status}${why ? ': ' + why : ''}).`, 'http');
     }
-    if (res.status === 429) throw new TeeinblueError('Teeinblue çok fazla istek aldı; birazdan yeniden deneyin.', 'sinir');
-    if (!res.ok) { const why = await brief(res, token); throw new TeeinblueError(`Teeinblue yanıt vermedi (HTTP ${res.status}${why ? ': ' + why : ''}).`, 'http'); }
     if (!expectAnswer) return { res };
     return { res, answer: await readAnswer(res, body.id) };
   }

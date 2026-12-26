@@ -1214,7 +1214,19 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ70100'), { pid: '8124218507325', color: 'Beyaz', size: '70x100' });
     assert.deepStrictEqual(Ty.parseTyCode('THTB8124218507325BYZ100140'), { pid: '8124218507325', color: 'Beyaz', size: '100x140' });
     assert.deepStrictEqual(Ty.parseTyCode('TH-8124218507325-CVZ-50x70'), { pid: '8124218507325', color: '', size: '50x70' });   // bilinmeyen cerceve kodu
-    for (const bad of ['', 'kgs_1087200_7620303', 'baba 1 çocuk', '10731080069', 'TH-VG-BADEM-SYH-50x70', 'XTH-8124218507325-SYH-50x70', 'TH-8124218507325-SYH-50x70X', 'TH-8124218507325-SYH', 'THTB8124218507325SYH50']) assert.strictEqual(Ty.parseTyCode(bad), null, bad);
+    for (const bad of ['', 'kgs_1087200_7620303', 'baba 1 çocuk', 'baba 1 çocuk 15 x 21', '10731080069', 'TH-VG-BADEM-SYH-50x70', 'XTH-8124218507325-SYH-50x70', 'TH-8124218507325-SYH-50x70X', 'TH-8124218507325-SYH', 'THTB8124218507325SYH50', 'ATH-8124732801085, 15 x 21']) assert.strictEqual(Ty.parseTyCode(bad), null, bad);
+    // Trendyol siparis ekranindaki urun satiri: urun adi + model kodu + ebat. Addaki renkler takim rengidir, cerceve degil
+    assert.deepStrictEqual(Ty.parseTyCode('Yeşil Siyah Yeni Sezon Forma Arkası İsimli Numaralı Taraftar Çerçeveli Poster Tablo TH-8124732801085, 15 x 21'), { pid: '8124732801085', color: '', size: '15x21' });
+    assert.deepStrictEqual(Ty.parseTyCode('Tuhalf Siyah Beyaz Yeni Sezon Forma Arkası Taraftar Çerçeveli Poster Tablo TH-8013716815933, 50 x 70'), { pid: '8013716815933', color: '', size: '50x70' });
+    assert.deepStrictEqual(Ty.parseTyCode('TH-8124732801085'), { pid: '8124732801085', color: '', size: '' });
+    assert.deepStrictEqual(Ty.parseTyCode('Forma 26-27 Poster TH-8124732801085'), { pid: '8124732801085', color: '', size: '' });   // 26-27 ebat degildir
+    assert.deepStrictEqual(Ty.parseTyCode('th-8124732801085,70 x 100'), { pid: '8124732801085', color: '', size: '70x100' });
+    assert.deepStrictEqual(Ty.parseTyCode('Model Kodu: TH-818799 Beden: 50 x 70'), { pid: '818799', color: '', size: '50x70' });
+    assert.deepStrictEqual(Ty.parseTyCode('… Poster Tablo TH-8124732801085, 15 x 21, Siyah'), { pid: '8124732801085', color: 'Siyah', size: '15x21' });   // koddan sonra tek renk
+    assert.deepStrictEqual(Ty.parseTyCode('… Poster Tablo TH-8124732801085, 30 x 42 Renk: Naturel'), { pid: '8124732801085', color: 'Naturel', size: '30x42' });
+    assert.deepStrictEqual(Ty.parseTyCode('Sarı Lacivert Poster Tablo Beyaz Çerçeve 21x30 cm TH-8124732801085'), { pid: '8124732801085', color: 'Beyaz', size: '21x30' });
+    assert.deepStrictEqual(Ty.parseTyCode('TH-8124732801085 Siyah Beyaz'), { pid: '8124732801085', color: '', size: '' });   // iki renk: tahmin edilmez
+    assert.strictEqual(Ty.parseTyCode('TH-8124732801085-XYZ'), null);
     { const list = [{ id: 1087194, name: 'A', pid: '8124218507325' }, { id: 1087195, name: 'B', pid: '8124218507326' }, { id: 818799, name: 'C', pid: '7698726748221' }, { id: 5, name: 'D', pid: '' }];
       assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-8124218507326-SYH-50x70')).id, 1087195);   // magazadaki urun numarasi
       assert.strictEqual(Ty.campaignOfCode(list, Ty.parseTyCode('TH-818799-SYH-50x70')).id, 818799);            // Teeinblue urun numarasi (ilk yuklenen urun)
@@ -1363,6 +1375,36 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       urls.length = 0;
       await assert.rejects(Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async (u) => { urls.push(String(u)); return new Response(null, { status: 307, headers: { Location: 'https://mcp.teeinblue.com/mcp' } }); } }).call('a'), (e) => e.code === 'adres');
       assert.strictEqual(urls.length, 3); }
+    // Teeinblue'nun onundeki guvenlik duvari (Cloudflare) istegi keserse: istek Teeinblue'ya ulasmamistir, "token gecersiz"
+    // denmez (1.23.1'de boyle gorunup yaniltti); duvarin kestigi, hangi adres ve Ray ID yazilir
+    { const page = '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title><style>body{margin:0;padding:0}</style><script>if (!navigator.cookieEnabled) { window.addEventListener(\'DOMContentLoaded\', function () {}) }</script></head><body><h1>Sorry, you have been blocked</h1><p>Cloudflare Ray ID: <strong>9d2f0c1a2b3c4d5e</strong></p></body></html>';
+      const wall = (status, body, headers) => Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async () => new Response(body, { status, headers }) }).call('a');
+      await assert.rejects(wall(403, page, { 'Content-Type': 'text/html; charset=UTF-8', 'cf-ray': '9d2f0c1a2b3c4d5e-IST', server: 'cloudflare' }),
+        (e) => { leak(e); return e.code === 'engel' && /güvenlik duvarı \(Cloudflare\)/.test(e.message) && /Ray ID: 9d2f0c1a2b3c4d5e-IST/.test(e.message) && /mcp\.teeinblue\.com/.test(e.message) && !/token’ı geçersiz/.test(e.message); });
+      // Ray ID basliginda yoksa sayfadan okunur; dogrulama sayfasi ("Just a moment...") ve cf-mitigated basligi da duvardir
+      await assert.rejects(wall(403, page, { 'Content-Type': 'text/html', server: 'cloudflare' }), (e) => e.code === 'engel' && /Ray ID: 9d2f0c1a2b3c4d5e\)/.test(e.message));
+      await assert.rejects(wall(403, '<html><head><title>Just a moment...</title></head><body><script src="/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page/v1"></script></body></html>', { 'Content-Type': 'text/html', 'cf-mitigated': 'challenge', 'cf-ray': 'abc123def4567890-IST' }), (e) => e.code === 'engel');
+      await assert.rejects(wall(503, '', { 'cf-mitigated': 'challenge' }), (e) => e.code === 'engel');
+      // Teeinblue'nun kendi yanitlari duvar sayilmaz: 403 JSON ve Cloudflare izi tasimayan HTML "yetki" olarak kalir
+      await assert.rejects(wall(403, '{"message":"This action is unauthorized."}', { 'Content-Type': 'application/json', 'cf-ray': 'abc-IST', server: 'cloudflare' }), (e) => e.code === 'yetki' && /unauthorized/.test(e.message));
+      await assert.rejects(wall(401, '{"message":"Unauthenticated."}', { 'Content-Type': 'application/json', 'cf-ray': 'abc-IST', server: 'cloudflare' }), (e) => e.code === 'yetki');
+      await assert.rejects(wall(403, '<html><body>Forbidden</body></html>', { 'Content-Type': 'text/html' }), (e) => e.code === 'yetki');
+      // Teeinblue'nun kendi HTML hata sayfasi da Cloudflare'dan gecer (cf-ray tasir) ama duvar sayfasi degildir
+      await assert.rejects(wall(403, '<html><head><title>403 Forbidden</title></head><body>THIS ACTION IS UNAUTHORIZED.</body></html>', { 'Content-Type': 'text/html', 'cf-ray': 'abc-IST', server: 'cloudflare' }), (e) => e.code === 'yetki' && /UNAUTHORIZED/.test(e.message));
+      await assert.rejects(wall(403, '<html><title>Attention Required! | Baska</title></html>', { 'Content-Type': 'text/html' }), (e) => e.code === 'yetki'); }
+    // Kimlik basligi: varsayilan "tuhalf-print/<surum>"; userAgent: null ise baslik hic yazilmaz (Electron ag altyapisi kendi kimligini yollar)
+    { const seenUa = [];
+      const cl = (o) => Tib.createClient({ token: 'gizli-token-123' }, { version: '9.9.9', fetchImpl: async (u, i) => { seenUa.push(new Headers(i.headers).get('user-agent')); return new Response('{"message":"Unauthenticated."}', { status: 401, headers: { 'Content-Type': 'application/json' } }); }, ...o });
+      await assert.rejects(cl({}).call('a')); await assert.rejects(cl({ userAgent: null }).call('a')); await assert.rejects(cl({ userAgent: 'x/1' }).call('a'));
+      assert.deepStrictEqual(seenUa, ['tuhalf-print/9.9.9', null, 'x/1']); }
+    // Electron'un ag altyapisi elle yonlendirmede yanit vermez, istegi iptal eder: yonlendirme izlenmemis sayilir
+    await assert.rejects(Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async () => { throw new Error('Redirect was cancelled'); } }).call('a'), (e) => { leak(e); return e.code === 'adres' && /başka bir adrese yönlendirdi/.test(e.message); });
+    // Kutuya Teeinblue panelinin adresi yazilmissa istek gonderilmez
+    { let sent = 0;
+      await assert.rejects(Tib.createClient({ token: 'gizli-token-123', url: 'https://portal.teeinblue.com/mcp' }, { fetchImpl: async () => { sent++; return new Response('{}'); } }).call('a'), (e) => { leak(e); return e.code === 'adres' && /panelinin adresi/.test(e.message); });
+      assert.strictEqual(sent, 0);
+      assert.throws(() => Tib.endpoint('https://PORTAL.teeinblue.com/'), (e) => e.code === 'adres');
+      assert.strictEqual(Tib.endpoint('https://mcp.teeinblue.com/mcp'), 'https://mcp.teeinblue.com/mcp'); assert.strictEqual(Tib.endpoint('https://eu.mcp.teeinblue.com/mcp'), 'https://eu.mcp.teeinblue.com/mcp'); }
     // ag yok / zaman asimi
     await assert.rejects(mcp({ down: true }).client().call('a'), (e) => { leak(e); return e.code === 'ag' && /ulaşılamadı/.test(e.message); });
     await assert.rejects(Tib.createClient({ token: 'gizli-token-123' }, { timeoutMs: 30, fetchImpl: (u, o) => new Promise((ok, no) => o.signal.addEventListener('abort', () => no(o.signal.reason))) }).call('a'), (e) => { leak(e); return e.code === 'ag' && /zamanında/.test(e.message); });

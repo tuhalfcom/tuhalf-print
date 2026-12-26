@@ -66,6 +66,87 @@ function showAsk(a) {
 }
 window.api.on('ask', showAsk);
 
+// ---------- Sag tik menusu: kes / kopyala / yapistir / tumunu sec ----------
+// Yazi kutularinda dort komut; secili metinde "Kopyala"; secim yoksa imlecin altindaki yazi ("Kopyala: ...").
+const CTX = { open: false, inp: null, items: [] };
+const CTX_TYPES = /^(text|search|url|tel|email|password|number|)$/;
+const CTX_SKIP = 'button, a, select, summary, label, nav, h1, h2, h3, h4, th, .btn, .seg, #ctx';
+function ctxOwnText(t) {
+  if (!t || !t.closest || t.closest(CTX_SKIP)) return '';
+  let own = '';
+  for (const n of t.childNodes) if (n.nodeType === 3) own += n.nodeValue;
+  if (!own.trim()) return '';
+  const s = String(t.innerText || t.textContent || '').trim();
+  return s.length <= 800 ? s : '';
+}
+function ctxItems(t) {
+  const inp = t && t.closest ? t.closest('input, textarea') : null;
+  const sel = String(window.getSelection() || '');
+  if (inp && !inp.disabled && (inp.tagName === 'TEXTAREA' || CTX_TYPES.test(inp.getAttribute('type') || ''))) {
+    let has = !!sel;
+    try { if (inp.selectionStart != null) has = inp.selectionEnd > inp.selectionStart; } catch { /* sayi kutusunda secim okunamaz */ }
+    const secret = inp.type === 'password', ro = inp.readOnly;
+    return { inp, items: [
+      { id: 'cut', label: 'Kes', key: 'Ctrl+X', off: !has || ro || secret },
+      { id: 'copy', label: 'Kopyala', key: 'Ctrl+C', off: !has || secret },
+      { id: 'paste', label: 'Yapıştır', key: 'Ctrl+V', off: ro },
+      { sep: true },
+      { id: 'selectAll', label: 'Tümünü seç', key: 'Ctrl+A', off: !inp.value },
+    ] };
+  }
+  if (sel.trim()) return { inp: null, items: [{ id: 'copy', label: 'Kopyala', key: 'Ctrl+C' }] };
+  const own = ctxOwnText(t);
+  return { inp: null, items: own ? [{ id: 'text', text: own, label: `Kopyala: “${own.length > 34 ? own.slice(0, 33).trim() + '…' : own}”` }] : [] };
+}
+function ctxClose() { if (!CTX.open) return; CTX.open = false; CTX.items = []; CTX.inp = null; $('#ctx').classList.add('hidden'); }
+function ctxOpen(e) {
+  if (e.target.closest && e.target.closest('#ctx')) { e.preventDefault(); return; }
+  e.preventDefault();
+  ctxClose();
+  const r = ctxItems(e.target);
+  if (!r.items.length) return;
+  const m = $('#ctx');
+  m.innerHTML = r.items.map((it, i) => (it.sep ? '<div class="ctx-sep"></div>'
+    : `<button type="button" class="ctx-item" role="menuitem" data-ctx="${i}"${it.off ? ' disabled' : ''}><span>${esc(it.label)}</span>${it.key ? `<kbd>${it.key}</kbd>` : ''}</button>`)).join('');
+  CTX.items = r.items; CTX.inp = r.inp; CTX.open = true;
+  m.classList.remove('hidden');
+  const b = m.getBoundingClientRect(), pad = 8;
+  m.style.left = Math.max(pad, Math.min(e.clientX, window.innerWidth - b.width - pad)) + 'px';
+  m.style.top = Math.max(pad, Math.min(e.clientY, window.innerHeight - b.height - pad)) + 'px';
+  // Panoda yazi yoksa "Yapistir" soluk kalir
+  const paste = r.items.findIndex((it) => it.id === 'paste');
+  if (paste >= 0 && !r.items[paste].off) {
+    const items = r.items;
+    window.api.clipHas().then((has) => {
+      if (has || CTX.items !== items) return;
+      items[paste].off = true; const el = m.querySelector(`[data-ctx="${paste}"]`); if (el) el.disabled = true;
+    }).catch(() => {});
+  }
+}
+async function ctxRun(i) {
+  const it = CTX.items[i], inp = CTX.inp;
+  if (!it || it.off || it.sep) return;
+  ctxClose();
+  try {
+    if (it.id === 'text') { await window.api.clipWrite(it.text); toast('Kopyalandı'); return; }
+    if (inp && document.activeElement !== inp) inp.focus();
+    await window.api.editCmd(it.id);
+  } catch { toast('İşlem yapılamadı', true); }
+}
+document.addEventListener('contextmenu', ctxOpen);
+// Menuye basmak odagi ve secimi kutudan almasin
+$('#ctx').addEventListener('mousedown', (e) => e.preventDefault());
+$('#ctx').addEventListener('click', (e) => { const b = e.target.closest('[data-ctx]'); if (b && !b.disabled) ctxRun(Number(b.dataset.ctx)); });
+window.addEventListener('mousedown', (e) => { if (CTX.open && !(e.target.closest && e.target.closest('#ctx'))) ctxClose(); }, true);
+window.addEventListener('keydown', (e) => {
+  if (!CTX.open) return;
+  if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); ctxClose(); }   // yalnizca menu kapanir, arkadaki pencere degil
+  else if (!['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) ctxClose();
+}, true);
+window.addEventListener('blur', ctxClose);
+window.addEventListener('resize', ctxClose);
+document.addEventListener('scroll', ctxClose, true);
+
 function dayLabel(name) {
   const m = name.match(/^(\d\d)-(\d\d)-(\d\d)/); if (!m) return name;
   const d = new Date(2000 + +m[3], +m[2] - 1, +m[1]);
@@ -2144,10 +2225,10 @@ function tyItemForm(it, i) {
   const head = `<div class="ty-ph"><b>${many ? `${i + 1}. ürün` : 'Ürün'}</b>${many ? `<button type="button" class="btn ghost small" data-tyrm="${it.key}">Kaldır</button>` : ''}</div>`;
   if (!it.prod) {
     const res = it.loading ? `<div class="ty-hint">${esc(it.loading)}</div>` : it.error ? `<div class="ty-hint warn-text">${esc(it.error)}</div>`
-      : it.results == null ? '<div class="ty-hint">Trendyol siparişindeki <b>stok kodunu</b> (TH-…) ya da barkodu yapıştırın: ürün, ebat ve çerçeve kendiliğinden seçilir. Kod yoksa ürün adından birkaç kelime yazın.</div>'
+      : it.results == null ? '<div class="ty-hint">Trendyol siparişindeki <b>ürün satırını</b> (… TH-…, 15 x 21) ya da stok kodunu yapıştırın: ürün ve ebat kendiliğinden seçilir, stok kodunda çerçeve de. Kod yoksa ürün adından birkaç kelime yazın.</div>'
       : it.results.length ? it.results.map((c) => `<button type="button" class="ty-res" data-typick="${it.key}|${c.id}">${esc(c.name)}</button>`).join('')
       : `<div class="ty-hint">${esc(it.note || 'Bu adla ürün bulunamadı. Daha az kelime deneyin (ör. takım rengi + “baba 1 çocuk”).')}</div>`;
-    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Stok kodu, barkod ya da ürün adı" /><div class="ty-results">${res}</div></section>`;
+    return `<section class="ty-item" data-key="${it.key}">${head}<input class="ty-q" data-tyq="${it.key}" value="${esc(it.q)}" placeholder="Trendyol’daki ürün satırı, stok kodu ya da ürün adı" /><div class="ty-results">${res}</div></section>`;
   }
   const p = it.prod, t = tyTpl(it);
   const sizes = [...new Map(p.variants.map((v) => [v.size, v])).values()].sort((a, b) => tyArea(a.size) - tyArea(b.size));

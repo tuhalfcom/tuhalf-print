@@ -33,4 +33,5 @@ kos "silinen (Shopify'a sorulamiyor)" H_SCEN=silinen H_IDFAIL=1
 kos "silinen (okunabilen araligin disinda)" H_SCEN=silinen H_OLDEST=3290
 kos "trendyol"              H_SCEN=trendyol
 kos "trendyol (token yok)"  H_SCEN=trendyol H_NOTOKEN=1
+kos "sag tik menusu"        H_SCEN=sagtik
 exit $kotu

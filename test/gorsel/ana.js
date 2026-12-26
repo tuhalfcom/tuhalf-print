@@ -18,7 +18,7 @@
 // H_SCEN=trendyol (Trendyol siparisi: sahte Teeinblue ile urun arama, baski dosyasi, duzeltme, paketleme, yeniden baski, silme;
 //   H_NOTOKEN=1: Teeinblue token'i girilmemis).
 // Beklenmeyen bir sonuc "HATA ..." satiri olarak yazilir.
-const { app, BrowserWindow } = require('electron');
+const { app, BrowserWindow, session } = require('electron');
 const fs = require('fs');
 const path = require('path');
 
@@ -95,7 +95,7 @@ const codLabel = (no) => `<!doctype html><html><head><meta charset="utf-8"><styl
 
 // ---------- sahte Teeinblue (MCP, "Streamable HTTP") ----------
 // Gercek sunucunun yanit bicimleriyle: kimlik (Bearer), oturum, JSON ve olay akisi (SSE) yanitlari sirayla.
-const TIB = { tools: [], designs: new Map(), seq: 0, n: 0, session: 'oturum-1', inits: 0 };
+const TIB = { tools: [], designs: new Map(), seq: 0, n: 0, session: 'oturum-1', inits: 0, net: [], node: 0, block: false };
 const tV = (id, color, size, hex) => ({ campaign_product_id: 1, variant_id: id, campaign_mockup_id: 1, color, size, color_hex: hex });
 const TIB_VARS = [tV(7620308, 'Naturel', '30x42 cm', '#c78a54'), tV(7620310, 'Naturel', '50x70 cm', '#c78a54'), tV(7620302, 'Siyah', '50x70 cm', '#000000'), tV(7620303, 'Beyaz', '30x42 cm', '#FFFFFF'),
   tV(7620304, 'Beyaz', '50x70 cm', '#FFFFFF'), tV(7620299, 'Siyah', '30x42 cm', '#000000'), tV(7677999, 'Siyah', '15x21 cm', '#000000')];
@@ -188,6 +188,19 @@ function tibMcp(opts) {
   const out = tibTool(b.params.name, b.params.arguments || {});
   return reply(out.error ? { content: [{ type: 'text', text: out.error }], isError: true } : { content: [{ type: 'text', text: JSON.stringify(out) }] });
 }
+// Program Teeinblue'ya Chromium ag altyapisiyla ("teeinblue" oturumu) baglanir: o oturumun https istekleri burada karsilanir.
+// TIB.block: Teeinblue'nun onundeki guvenlik duvari (Cloudflare) istegi kesmis gibi yanit verilir.
+const CF_ENGEL = '<!DOCTYPE html><html><head><title>Attention Required! | Cloudflare</title><style>body{margin:0;padding:0}</style><script>if (!navigator.cookieEnabled) { window.addEventListener(\'DOMContentLoaded\', function () {}) }</script></head>'
+  + '<body><div id="cf-error-details"><h1>Sorry, you have been blocked</h1><h2>You are unable to access teeinblue.com</h2><p>Cloudflare Ray ID: <strong>9d2f0c1a2b3c4d5e</strong></p></div></body></html>';
+app.whenReady().then(() => {
+  session.fromPartition('teeinblue').protocol.handle('https', async (req) => {
+    const u = new URL(req.url);
+    TIB.net.push(u.host);
+    if (u.host !== 'mcp.teeinblue.com') return new Response('beklenmeyen adres', { status: 404 });
+    if (TIB.block) return new Response(CF_ENGEL, { status: 403, headers: { 'Content-Type': 'text/html; charset=UTF-8', 'cf-ray': '9d2f0c1a2b3c4d5e-IST', server: 'cloudflare' } });
+    return tibMcp({ method: req.method, headers: Object.fromEntries(req.headers.entries()), body: req.method === 'POST' ? await req.text() : '' });
+  });
+});
 // Uretilen baski dosyasi: her is icin baska bir ornek tasarim (duzeltmede dosyanin degistigi anlasilsin)
 let tibPool = null;   // ornek tasarimlar ilk istekte bellege alinir ("Dosyalari resetle" klasoru sildikten sonra da sunulabilsin)
 function tibDesignFile(u) {
@@ -249,7 +262,7 @@ global.fetch = async (url, opts = {}) => {
     return json({ result: true, data: { balance: 1840.25, amount: 1840.25 } });
   }
   if (u.host === 'geliver.invalid') return new Response(fs.readFileSync(path.join(ROOT, 'etiket.pdf')), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
-  if (u.host === 'mcp.teeinblue.com') return tibMcp(opts);
+  if (u.host === 'mcp.teeinblue.com') { TIB.node++; return tibMcp(opts); }   // program buraya Node fetch ile gelmemeli (Chromium ag altyapisi kullanilir)
   if (u.host === 'cdn.teeinblue.com' && /\/designs\/td-\d+\//.test(u.pathname)) return tibDesignFile(u);
   if (/teeinblue\.com$/.test(u.host)) return new Response(fs.readFileSync(path.join(ROOT, 'onizleme.png')), { status: 200, headers: { 'Content-Type': 'image/png' } });
   return json({}, 404);
@@ -686,6 +699,105 @@ app.whenReady().then(async () => {
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
   }
+  if (process.env.H_SCEN === 'sagtik') {
+    // Sag tik menusu: kes / kopyala / yapistir / tumunu sec. Tiklamalar gercek fare olaylariyla yapilir (odak ve secim korunuyor mu).
+    try {
+      const { clipboard } = require('electron');
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const fare = async (x, y, button) => { win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: 1 }); win.webContents.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: 1 }); await sleep(300); };
+      const orta = (sel) => js(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; e.scrollIntoView({ block: 'center' }); const r = e.getBoundingClientRect(); return [Math.round(r.left + Math.min(r.width / 2, 60)), Math.round(r.top + r.height / 2)]; })()`);
+      const sag = async (sel) => { const p = await orta(sel); if (!p) return 'yok: ' + sel; await sleep(150); await fare(p[0], p[1], 'right'); return 'ok'; };
+      const menu = () => js(`document.querySelector('#ctx').classList.contains('hidden') ? 'kapali' : [...document.querySelectorAll('#ctx .ctx-item')].map((b) => b.querySelector('span').textContent + (b.disabled ? '-' : '+')).join(' | ')`);
+      const sec = async (label) => {
+        const p = await js(`(() => { const b = [...document.querySelectorAll('#ctx .ctx-item')].find((x) => x.querySelector('span').textContent.startsWith(${JSON.stringify(label)})); if (!b) return null; const r = b.getBoundingClientRect(); return [Math.round(r.left + 24), Math.round(r.top + r.height / 2)]; })()`);
+        if (!p) return 'yok: ' + label; await fare(p[0], p[1], 'left'); return 'ok';
+      };
+      const deger = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).value`);
+      await js(`setView('orders')`); await sleep(2200);
+
+      // 1) bos arama kutusu: yalnizca Yapistir acik; panodaki yazi kutuya girer
+      clipboard.writeText('3302');
+      console.log('1 bos kutu          ', await sag('#ordSearch'), '|', await menu()); await shot('s1-bos-kutu');
+      beklenen('bos kutuda yalnizca Yapistir acik olmali', (await menu()) === 'Kes- | Kopyala- | Yapıştır+ | Tümünü seç-', await menu());
+      console.log('  yapistir          ', await sec('Yapıştır'), '| kutu:', await deger('#ordSearch'), '| menu:', await menu());
+      beklenen('yapistir kutuya yazmali', (await deger('#ordSearch')) === '3302', await deger('#ordSearch'));
+      beklenen('yapistirinca liste suzulmeli (input olayi)', (await js(`document.querySelectorAll('#ordRows tr').length`)) === 1, await js(`document.querySelectorAll('#ordRows tr').length`));
+      beklenen('komuttan sonra menu kapanmali', (await menu()) === 'kapali');
+
+      // 2) tumunu sec -> kes: kutu bosalir, yazi panoya gecer
+      console.log('2 dolu kutu         ', await sag('#ordSearch'), '|', await menu());
+      beklenen('secim yokken Kes / Kopyala kapali, Tumunu sec acik', (await menu()) === 'Kes- | Kopyala- | Yapıştır+ | Tümünü seç+', await menu());
+      console.log('  tumunu sec        ', await sec('Tümünü seç'), '| secim:', await js(`(() => { const e = document.querySelector('#ordSearch'); return e.selectionStart + '-' + e.selectionEnd + ' odak:' + (document.activeElement === e); })()`));
+      beklenen('tumunu sec butun yaziyi secmeli, odak kutuda kalmali', (await js(`(() => { const e = document.querySelector('#ordSearch'); return e.selectionStart === 0 && e.selectionEnd === 4 && document.activeElement === e; })()`)) === true);
+      clipboard.writeText('baska');
+      console.log('  secili kutu       ', await sag('#ordSearch'), '|', await menu()); await shot('s2-secili-kutu');
+      beklenen('secim varken dort komut da acik', (await menu()) === 'Kes+ | Kopyala+ | Yapıştır+ | Tümünü seç+', await menu());
+      console.log('  kes               ', await sec('Kes'), '| kutu:', JSON.stringify(await deger('#ordSearch')), '| pano:', clipboard.readText());
+      beklenen('kes kutuyu bosaltmali', (await deger('#ordSearch')) === '', await deger('#ordSearch'));
+      beklenen('kes yaziyi panoya almali', clipboard.readText() === '3302', clipboard.readText());
+
+      // 3) pano bos: Yapistir soluk
+      clipboard.clear(); await sleep(150);
+      console.log('3 pano bos          ', await sag('#ordSearch'), '|', await menu());
+      beklenen('pano bosken Yapistir kapali', (await menu()) === 'Kes- | Kopyala- | Yapıştır- | Tümünü seç-', await menu());
+      // Esc yalnizca menuyu kapatir
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' }); await sleep(250);
+      beklenen('Esc menuyu kapatmali', (await menu()) === 'kapali', await menu());
+
+      // 4) yazi (secim yok): imlecin altindaki yazi kopyalanir
+      const hucre = await js(`(() => { const c = [...document.querySelectorAll('#ordRows td')].find((x) => x.childNodes.length === 1 && x.firstChild.nodeType === 3 && x.textContent.trim().length > 2); if (!c) return ''; c.id = 'hcr'; return c.textContent.trim(); })()`);
+      console.log('4 yazi              ', JSON.stringify(hucre), await sag('#hcr'), '|', await menu()); await shot('s3-yazi');
+      beklenen('yazida tek komut: Kopyala: ...', /^Kopyala: “.+”\+$/.test(await menu()), await menu());
+      console.log('  kopyala           ', await sec('Kopyala'), '| pano:', JSON.stringify(clipboard.readText()), '| toast:', await js(`document.querySelector('#toast').textContent`));
+      beklenen('imlecin altindaki yazi panoya gecmeli', hucre && clipboard.readText() === hucre, clipboard.readText());
+
+      // 5) secili yazi: Kopyala secimi alir
+      clipboard.clear();
+      await js(`(() => { const c = document.querySelector('#hcr'); const r = document.createRange(); r.selectNodeContents(c); const s = getSelection(); s.removeAllRanges(); s.addRange(r); })()`);
+      console.log('5 secili yazi       ', await sag('#hcr'), '|', await menu());
+      beklenen('secili yazida Kopyala', (await menu()) === 'Kopyala+', await menu());
+      console.log('  kopyala           ', await sec('Kopyala'), '| pano:', JSON.stringify(clipboard.readText()));
+      beklenen('secim panoya gecmeli', clipboard.readText().trim() === hucre, clipboard.readText());
+      await js(`getSelection().removeAllRanges()`);
+
+      // 6) dugme ve baslik: menu yok
+      console.log('6 dugme             ', await sag('.side button, nav.side a, nav.side [data-view]'), '|', await menu());
+      beklenen('dugmede menu acilmamali', (await menu()) === 'kapali', await menu());
+
+      // 7) Tercihler: gizli kutuda (anahtar) kes / kopyala yok, yapistir var; Esc cekmeceyi kapatmaz
+      clipboard.writeText('gizli-deneme');
+      await js(`openDrawer(true)`); await sleep(700);
+      const gizli = await js(`(() => { const e = document.querySelector('#drawer input[type=password]'); if (!e) return ''; e.id = e.id || 'gzl'; e.value = 'abc'; e.select(); return '#' + e.id; })()`);
+      console.log('7 gizli kutu        ', gizli || 'YOK', gizli ? await sag(gizli) : '', '|', await menu()); await shot('s4-gizli-kutu');
+      beklenen('gizli kutu bulunmali', !!gizli);
+      beklenen('gizli kutuda Kes / Kopyala kapali, Yapistir acik', (await menu()) === 'Kes- | Kopyala- | Yapıştır+ | Tümünü seç+', await menu());
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' }); await sleep(300);
+      console.log('  Esc               ', await menu(), '| cekmece acik:', await js(`document.querySelector('#drawer').classList.contains('open')`));
+      beklenen('Esc yalnizca menuyu kapatmali, cekmece acik kalmali', (await menu()) === 'kapali' && (await js(`document.querySelector('#drawer').classList.contains('open')`)) === true);
+      // sayi kutusu: yapistir calisir
+      clipboard.writeText('42');
+      const sayi = await js(`(() => { const e = document.querySelector('#drawer input[type=number]'); if (!e) return ''; e.id = e.id || 'sy'; e.dataset.eski = e.value; e.value = ''; return '#' + e.id; })()`);
+      console.log('  sayi kutusu       ', sayi || 'YOK', sayi ? await sag(sayi) : '', '|', await menu(), '|', await sec('Yapıştır'), '| deger:', sayi ? await deger(sayi) : '');
+      beklenen('sayi kutusuna yapistirilmali', sayi && (await deger(sayi)) === '42', sayi ? await deger(sayi) : 'kutu yok');
+      if (sayi) await js(`(() => { const e = document.querySelector(${JSON.stringify(sayi)}); e.value = e.dataset.eski; })()`);
+      // baska yere tiklayinca kapanir
+      if (gizli) { await sag(gizli); await fare(700, 20, 'left'); }
+      beklenen('baska yere tiklayinca menu kapanmali', (await menu()) === 'kapali', await menu());
+      await js(`openDrawer(false)`); await sleep(300);
+      // 8) not penceresi (Esc ile kapanan pencere): menu acikken Esc yalnizca menuyu kapatir, ikinci Esc pencereyi
+      clipboard.writeText('Nice yıllara');
+      await js(`openNote(3302)`); await sleep(1300);
+      console.log('8 not penceresi     ', await sag('#noteText'), '|', await menu()); await shot('s5-not-penceresi');
+      beklenen('not kutusunda menu acilmali', /Yapıştır\+/.test(await menu()), await menu());
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' }); await sleep(300);
+      console.log('  Esc               ', await menu(), '| pencere acik:', await js(`!document.querySelector('#noteBg').classList.contains('hidden')`));
+      beklenen('ilk Esc yalnizca menuyu kapatmali', (await menu()) === 'kapali' && (await js(`!document.querySelector('#noteBg').classList.contains('hidden')`)) === true);
+      win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' }); await sleep(300);
+      beklenen('ikinci Esc pencereyi kapatmali', (await js(`document.querySelector('#noteBg').classList.contains('hidden')`)) === true);
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
   if (process.env.H_SCEN === 'not') {
     try {
       const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
@@ -993,6 +1105,12 @@ app.whenReady().then(async () => {
         await tikla('[data-tychange]'); await sleep(200);
         await yaz('.ty-q', 'TH-8124218507325-CVZ-30x42');
         beklenen('bilinmeyen cerceve kodunda urun / ebat secilmedi', await bekle(() => js(`!!document.querySelector('[data-tysize$="|30x42"].on') && !document.querySelector('[data-tycolor].on') && /^Sarı Lacivert Baba ve 1 Çocuk/.test((document.querySelector('.ty-sel span') || {}).textContent || '')`), 8000, 200), await metin('.ty-item'));
+        // Trendyol siparis ekranindaki urun satiri (ad + model kodu + ebat): urun ve ebat secilir; cerceve elle secilir
+        // (addaki "Siyah" takim rengidir). Trendyol'daki adda takim adi yoktur: dogru urunu model kodu belirler.
+        await tikla('[data-tychange]'); await sleep(200);
+        await yaz('.ty-q', 'Yeşil Siyah Yeni Sezon Forma Arkası İsimli Numaralı Taraftar Çerçeveli Poster Tablo TH-8124218507326, 30 x 42');
+        beklenen('Trendyol urun satiriyla urun / ebat secilmedi', await bekle(() => js(`!!document.querySelector('[data-tysize$="|30x42"].on') && !document.querySelector('[data-tycolor].on') && /^Sarı Kırmızı Baba ve 1 Çocuk/.test((document.querySelector('.ty-sel span') || {}).textContent || '')`), 8000, 200), await metin('.ty-item'));
+        await shot('t12c-urun-satiri');
         // Teeinblue'da olmayan urunun kodu: ad ile aramaya yonlendirir (rastgele urun onermez)
         await tikla('[data-tychange]'); await sleep(200);
         await yaz('.ty-q', 'TH-7516831121469-SYH-50x70');
@@ -1095,9 +1213,19 @@ app.whenReady().then(async () => {
         await tikla('#btnTyTest');
         beklenen('Tercihler: baglanti denemesi sonucu yazmadi', await bekle(() => js(`/Bağlantı tamam/.test(document.querySelector('#tyTestOut').textContent)`), 8000, 200), await metin('#tyTestOut'));
         await shot('t15-tercihler');
+        // Teeinblue'nun guvenlik duvari (Cloudflare) istegi keserse: "token gecersiz" denmez, duvarin kestigi ve Ray ID yazilir
+        TIB.block = true; await tikla('#btnTyTest');
+        const duvar = await bekle(async () => { const t = await metin('#tyTestOut'); return /güvenlik duvarı \(Cloudflare\)/.test(t) ? t : null; }, 8000, 200);
+        beklenen('Cloudflare engeli "token gecersiz" diye gosterildi', !!duvar && /Ray ID: 9d2f0c1a2b3c4d5e-IST/.test(duvar) && /mcp\.teeinblue\.com/.test(duvar) && !/token’ı geçersiz/.test(duvar), await metin('#tyTestOut'));
+        await shot('t15b-guvenlik-duvari');
+        TIB.block = false;
+        // Kutuya Teeinblue panelinin adresi yazilirsa: istek gonderilmez, ne yapilacagi soylenir
+        const netOnce = TIB.net.length;
+        await yaz('[name="trendyol.tibUrl"]', 'https://portal.teeinblue.com/mcp'); await tikla('#btnTyTest');
+        beklenen('Tercihler: panel adresi icin aciklama yok', await bekle(() => js(`/panelinin adresi/.test(document.querySelector('#tyTestOut').textContent)`), 8000, 200), await metin('#tyTestOut'));
         await yaz('[name="trendyol.tibUrl"]', 'https://ornek.invalid/mcp'); await tikla('#btnTyTest');
         beklenen('Tercihler: baska adrese deneme yapildi', await bekle(() => js(`/başka bir adrese gönderilmez/.test(document.querySelector('#tyTestOut').textContent)`), 8000, 200), await metin('#tyTestOut'));
-        beklenen('token baska adrese gonderildi', !calls.some((c) => /ornek\.invalid/.test(c)), calls.filter((c) => /ornek/.test(c)));
+        beklenen('token baska adrese gonderildi', !calls.some((c) => /ornek\.invalid|portal\.teeinblue/.test(c)) && TIB.net.length === netOnce, [calls.filter((c) => /ornek|portal/.test(c)), TIB.net.slice(netOnce)]);
         await tikla('#btnSave'); await sleep(900);
         const c2 = JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.config.trendyol))`)), t2 = JSON.parse(await js(`window.api.tyTest('', null).then((x) => JSON.stringify(x))`));
         console.log('14 tercihler        ', JSON.stringify(c2), JSON.stringify(t2));
@@ -1137,6 +1265,8 @@ app.whenReady().then(async () => {
           beklenen('"Yeniden indir" dosyayi geri getirmedi', !!geldi, await js(`window.__rq || ''`));
           beklenen('yeniden indirme Teeinblue’da yeni uretim yapti', uretim().length === uretimOnce, uretim().length - uretimOnce);
         } }
+      beklenen('Teeinblue istegi Node fetch ile gitti (Chromium ag altyapisi kullanilmali)', TIB.node === 0, TIB.node);
+      beklenen('teeinblue oturumundan baska bir adrese istek gitti', TIB.net.length > 0 && TIB.net.every((h) => h === 'mcp.teeinblue.com'), [...new Set(TIB.net)]);
       console.log('Teeinblue cagrilari:', TIB.tools.length, JSON.stringify(TIB.tools.reduce((a, x) => { a[x.name] = (a[x.name] || 0) + 1; return a; }, {})), '| oturum:', TIB.inits);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
