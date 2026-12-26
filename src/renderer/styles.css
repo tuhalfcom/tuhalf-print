@@ -1053,3 +1053,99 @@ tr.is-multi td:first-child { box-shadow: inset 3px 0 0 #ffd23f; }
 .k-search:focus { border-color: var(--accent); }
 .k-search::placeholder { color: var(--muted); }
 #kargoState.dim button.active { opacity: .55; }
+
+/* ---------- Trendyol ---------- */
+.chip.ty { background: rgba(255, 122, 26, .16); color: #ffb680; }
+.ok-text { color: #7fe0b6; }
+.ty-setup { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 16px; padding: 12px 14px; border-radius: var(--r); border: 1px solid rgba(242,169,59,.45); background: rgba(242,169,59,.08); }
+.ty-setup b { color: #f6c26b; }
+.ty-setup span { color: var(--muted); flex: 1; min-width: 220px; }
+.ty-tools { display: flex; align-items: center; gap: 10px; margin: 0 0 14px; }
+.ty-search { height: 34px; width: 230px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; outline: none; }
+.ty-search:focus { border-color: var(--accent); }
+.ty-list { display: flex; flex-direction: column; gap: 12px; }
+.ty-card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 14px 16px; user-select: text; }
+.ty-card.held { border-color: rgba(242,89,108,.45); }
+.ty-h { display: flex; align-items: center; gap: 12px; }
+.ty-who { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; flex: 1; }
+.ty-no { font-size: 15px; font-weight: 700; color: #fff; font-variant-numeric: tabular-nums; }
+.ty-name { font-weight: 600; }
+.ty-when { color: var(--faint); font-size: 12px; white-space: nowrap; }
+.ty-msg { margin-top: 10px; padding: 8px 12px; border-left: 3px solid #ff7a1a; background: rgba(255,122,26,.07); border-radius: 0 8px 8px 0; display: flex; flex-direction: column; gap: 2px; }
+.ty-msg i { font-style: normal; font-size: 11.5px; color: #ffb680; font-weight: 600; }
+.ty-msg span { white-space: pre-line; }
+.ty-its { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.ty-it { display: grid; grid-template-columns: 76px minmax(0, 1fr); gap: 14px; align-items: start; }
+.ty-thumb { all: unset; box-sizing: border-box; width: 76px; aspect-ratio: 5 / 7; border-radius: 4px; overflow: hidden; background: #0f1012; outline: 1px solid var(--line-2); cursor: zoom-in; display: block; }
+.ty-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ty-thumb:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ty-thumb.old { position: relative; }
+.ty-thumb.old img { opacity: .3; filter: grayscale(1); }
+.ty-thumb.old::after { content: ''; position: absolute; left: 50%; top: 50%; width: 18px; height: 18px; margin: -11px 0 0 -11px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--text); animation: ty-spin .9s linear infinite; }
+.ty-thumb.empty { cursor: default; display: grid; place-items: center; color: var(--err); font-weight: 700; font-size: 20px; }
+.ty-thumb.busy::after { content: ''; width: 18px; height: 18px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--text); animation: ty-spin .9s linear infinite; }
+@keyframes ty-spin { to { transform: rotate(360deg); } }
+.ty-it-main { min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+.ty-it-h { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ty-pname { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.ty-tname { color: var(--muted); font-size: 12.5px; }
+.ty-vals { display: flex; flex-wrap: wrap; gap: 4px 6px; }
+.ty-vals span { display: inline-flex; align-items: baseline; gap: 6px; padding: 2px 8px; border-radius: 6px; background: var(--card-2); border: 1px solid var(--line); }
+.ty-vals i { font-style: normal; color: var(--muted); font-size: 11.5px; }
+.ty-vals b { font-weight: 600; color: #fff; }
+.ty-st { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.ty-sub { color: var(--muted); font-size: 12px; }
+.ty-it.bad .ty-sub { color: #ff9aa8; }
+.chip.ty-busy::before { content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; border: 2px solid rgba(255,255,255,.25); border-top-color: #fff; vertical-align: -1px; animation: ty-spin .9s linear infinite; }
+.od-note.ty { border-color: rgba(255,122,26,.55); background: rgba(255,122,26,.08); }
+.od-note.ty b { color: #ffb680; }
+.od-note.ty small { display: block; margin-top: 4px; color: var(--text); font-weight: 600; font-size: 12.5px; }
+.od-tyvals { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 3px; font-size: 12.5px; }
+.od-tyvals i { font-style: normal; color: var(--faint); }
+/* Trendyol siparis penceresi */
+.ty-dlg { width: min(980px, calc(100vw - 48px)); height: min(720px, calc(100vh - 48px)); display: flex; flex-direction: column; }
+.ty-form { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.ty-body { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+.ty-side { padding: 18px; border-right: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px; overflow: auto; }
+.ty-side label, .ty-f { display: flex; flex-direction: column; gap: 6px; font-size: 12px; font-weight: 600; color: var(--muted); min-width: 0; }
+.ty-f small, .ty-side label small { font-weight: 400; color: var(--faint); }
+.ty-dlg input:not([type=checkbox]), .ty-dlg textarea, .ty-dlg select { padding: 0 12px; height: 36px; border: 1px solid var(--line-2); border-radius: var(--r-sm); background: var(--input); color: var(--text); font: inherit; font-weight: 400; outline: none; min-width: 0; }
+.ty-dlg textarea { height: auto; padding: 9px 12px; resize: vertical; line-height: 1.45; }
+.ty-dlg input:focus, .ty-dlg textarea:focus, .ty-dlg select:focus { border-color: var(--accent); }
+.ty-dlg input:disabled { opacity: .6; }
+#tyNo { font-variant-numeric: tabular-nums; font-size: 15px; font-weight: 600; }
+.ty-prods { padding: 18px; overflow: auto; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+#tyItems { align-self: stretch; display: flex; flex-direction: column; gap: 12px; }
+.ty-item { border: 1px solid var(--line); border-radius: var(--r); padding: 14px; background: var(--card-2); display: flex; flex-direction: column; gap: 12px; }
+.ty-ph { display: flex; align-items: center; justify-content: space-between; min-height: 22px; }
+.ty-q { height: 40px !important; }
+.ty-results { display: flex; flex-direction: column; gap: 4px; }
+.ty-res { all: unset; box-sizing: border-box; cursor: pointer; padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); line-height: 1.35; }
+.ty-res:hover { border-color: var(--line-2); background: var(--hover); }
+.ty-res:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ty-hint { color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.ty-sel { display: flex; align-items: center; gap: 12px; }
+.ty-sel span { flex: 1; min-width: 0; font-weight: 600; color: #fff; line-height: 1.35; }
+.ty-var { display: flex; flex-wrap: wrap; gap: 12px 22px; align-items: flex-end; }
+.ty-var small { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+.ty-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+.ty-pill { all: unset; box-sizing: border-box; cursor: pointer; height: 34px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-2); background: var(--card); font-weight: 600; display: inline-flex; align-items: center; gap: 8px; font-variant-numeric: tabular-nums; }
+.ty-pill:hover:not(:disabled) { border-color: var(--muted); }
+.ty-pill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ty-pill.on { background: var(--text); border-color: var(--text); color: #141518; }
+.ty-pill:disabled { opacity: .35; cursor: default; }
+.ty-pill i { width: 12px; height: 12px; border-radius: 3px; outline: 1px solid rgba(128,128,128,.6); }
+.ty-qty { width: 76px; }
+.ty-qty input { width: 76px; }
+.ty-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.ty-fields > .wide, .ty-fields > .note-msg, .ty-fields > .ty-hint { grid-column: 1 / -1; }
+.ty-f.check { flex-direction: row; align-items: center; gap: 8px; color: var(--text); font-weight: 400; font-size: 13px; }
+.ty-f.check input { accent-color: var(--accent); width: 16px; height: 16px; }
+.ty-foot { display: flex; align-items: center; gap: 10px; padding: 12px 18px; border-top: 1px solid var(--line); flex: none; }
+.ty-foot .note-msg { flex: 1; min-width: 0; }
+.ty-foot .btn { min-width: 110px; justify-content: center; }
+@media (max-width: 860px) { .ty-body { grid-template-columns: 1fr; overflow: auto; } .ty-side { border-right: 0; border-bottom: 1px solid var(--line); overflow: visible; } .ty-prods { overflow: visible; } }
+
+/* Siparisler listesinde Trendyol satiri: numara ve dosya adi uzundur; dosya adi alt satira iner (tablo yana tasmasin) */
+.ord-table tr.is-ty .ord-file { align-items: flex-start; }
+.ord-table tr.is-ty .ord-file .fname { max-width: 170px; white-space: normal; overflow-wrap: anywhere; }

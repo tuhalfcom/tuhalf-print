@@ -35,6 +35,16 @@ function piecesFromOrder(no, lineItems, colorWords) {
   });
   return { pieces: number(pieces), missing: !!missing, others: others || [] };
 }
+// Trendyol siparisi: programa yazilan kayittan (trendyol.js pieceItems). Dosya adlari ayni kuralla uretilir.
+function piecesFromItems(no, items) {
+  const pieces = [];
+  (items || []).forEach((it, i) => {
+    const urun = items.length > 1 ? i + 1 : 0;
+    const name = buildName(no, it, i + 1, items.length);
+    for (let c = 1; c <= (it.qty || 1); c++) pieces.push(piece(urun, c, { ...it, name }));
+  });
+  return number(pieces);
+}
 // Shopify'a ulasilamazsa (ya da siparis Shopify'da yoksa) indirilen dosyalardan
 function piecesFromFiles(files) {
   const byUrun = new Map();
@@ -71,7 +81,8 @@ function gunSaat(t) {
  * Paket kapatilabilir mi?
  * ctx: { no, order (Shopify'dan, yoksa null), shopError, pieces, missing, localCount, scan (parseCode sonucu),
  *        sorunlu: {not, by}|null, packed: {at, by}|null, cargo: {type, kind, labelAt, addrError, canBuy, paid, hasOffer}|null,
- *        tekrar: istek ani | 0 (tekrar baski: isi bitmis siparis bilerek yeniden basildi) }
+ *        tekrar: istek ani | 0 (tekrar baski: isi bitmis siparis bilerek yeniden basildi),
+ *        ty: Trendyol siparisi { deleted, stale } | null (Shopify'da aranmaz; kargo barkodu Trendyol panelinden cikar) }
  * Donus: { state: 'stop' | 'warn' | 'ok', stops: [{code, title, text}], warns: [{code, text}], scan, resend }
  *   stop: paketlenmez (iptal, sorunlu, zaten paketlendi...).  warn: personel bilerek onaylarsa paketlenir.
  *   resend: tekrar baski yeniden KARGOYA verilecek (ilk gonderi gitmis): eski fis kullanilmaz, bu ekrandan fis cikmaz.
@@ -80,13 +91,21 @@ function verdict(ctx) {
   const stops = [], warns = [];
   const o = ctx.order;
   const stop = (code, title, text) => stops.push({ code, title, text });
-  if (!o && !ctx.localCount) {
+  const ty = ctx.ty || null;
+  if (ty && ty.deleted) {
+    stop('iptal', 'Trendyol siparişi silinmiş', 'Bu sipariş Trendyol ekranından silinmiş (iptal ya da yanlış kayıt). Paketlemeyin; baskıyı ayırın.');
+    return { state: 'stop', stops, warns, scan: null };
+  }
+  if (!o && !ctx.localCount && !ty) {
     stop('yok', 'Sipariş bulunamadı', ctx.shopError
       ? `Shopify'a ulaşılamadı (${ctx.shopError}) ve #${ctx.no} için indirilmiş dosya yok. İnterneti kontrol edip tekrar deneyin.`
       : `#${ctx.no} numaralı sipariş Shopify'da da indirilen dosyalarda da yok. Numarayı kontrol edip yeniden yazın.`);
     return { state: 'stop', stops, warns, scan: null };
   }
-  if (o) {
+  if (ty) {
+    if (ty.stale) stop('degisti', 'Tasarım düzeltiliyor', 'Bu siparişin bilgileri Trendyol ekranında değiştirildi; yeni baskı dosyası hazırlanıyor. Elinizdeki baskı eski olabilir: yenisini bekleyin.');
+    else if (ty.oldPrint) stop('degisti', 'Düzeltilen tasarım basılmadı', `Bu siparişin tasarımı ${gunSaat(ty.fixedAt)} düzeltildi; düzeltilmiş hali henüz basılmadı. Elinizde düzeltmeden önceki baskı varsa ayırın, yenisini bekleyin. Yenisi basıldıysa “Baskı al” ekranında sayfasını basıldı olarak işaretleyin.`);
+  } else if (o) {
     const hold = holdReason(o);
     if (o.cancelled) stop('iptal', 'İptal edildi', 'Bu sipariş iptal edilmiş. Paketlemeyin; baskıyı ayırın, fişi basıldıysa yırtın.');
     else if (/REFUNDED|VOIDED/.test(o.financial || '')) stop('iade', 'Ödeme iade edildi', 'Paketlemeyin; baskıyı ayırın.');
@@ -108,13 +127,14 @@ function verdict(ctx) {
     : 'Tekrar baskı: bu sipariş daha önce paketlenmişti. Paketteki eski baskıyı çıkarıp bunu koyun.' });
   // okutulan baski siparisin guncel haliyle uyusuyor mu (Shopify'a ulasilamadiysa: indirilen en yeni dosyalarla)
   const rs = resolveScan(ctx.pieces, ctx.scan);
-  if (rs && rs.gone && !o) warns.push({ code: 'degisti-uyari', text: 'Okutulan baskı indirilen dosyalarla eşleşmedi. Ürünü ekrandaki listeyle karşılaştırın.' });
+  if (rs && rs.gone && !o && !ty) warns.push({ code: 'degisti-uyari', text: 'Okutulan baskı indirilen dosyalarla eşleşmedi. Ürünü ekrandaki listeyle karşılaştırın.' });
   else if (rs && rs.gone) stop('degisti', 'Bu baskı siparişte yok', 'Sipariş basıldıktan sonra değiştirilmiş; bu ürün kaldırılmış ya da ölçüsü, rengi değişmiş. Baskıyı ayırın.');
   else if (rs && rs.stale) stop('degisti', 'Sipariş değişmiş', `Elinizdeki baskı eski ölçü ya da renk için basılmış. Güncel sipariş: ${rs.piece.size}${rs.piece.frame.label ? ' ' + rs.piece.frame.label : ''}. Yeni baskıyı bekleyin.`);
   else if (rs && rs.moved) warns.push({ code: 'degisti-uyari', text: 'Sipariş basıldıktan sonra değiştirilmiş. Ürünleri ekrandaki listeyle tek tek karşılaştırın.' });
   if (ctx.missing) warns.push({ code: 'tasarim-yok', text: 'Bu siparişte tasarımı henüz hazırlanmamış bir ürün var; eksik olabilir.' });
   // kargo (yeniden gonderilecek tekrar baskida eldeki kargo kaydi ilk gonderiye aittir: bakilmaz)
   if (!stops.length && !resend) {
+    // Trendyol siparisinde kargo kaydi aranmaz (barkod Trendyol panelinden): siparis bilgisi olmadigi icin asagidaki dallara girmez
     if (c.addrError && !c.labelAt) stop('adres', 'Adres hatası', `${c.addrError}. Kargo fişi alınamıyor; önce “Adres hataları” ekranından düzeltin.`);
     else if (!c.type && !o) { /* siparis bilgisi yok: yukaridaki uyari bunu da soyler */ }
     else if (!c.type) warns.push({ code: 'kargo-yok', text: c.error ? `Kargo bilgisi alınamadı (${c.error}). Yeniden okutun; bu haliyle fiş yazdırılamaz.` : 'Kargo kaydı bulunamadı; fiş bu ekrandan yazdırılamaz.' });
@@ -129,8 +149,9 @@ function verdict(ctx) {
 // Enter'a basilinca ne olacak
 //   print: fis yazdirilir + paketlendi   mark: fis onceden basilmis, sadece paketlendi
 //   buy: once HepsiJet etiketi alinir (ucretli, onay sorulur)   nolabel: fissiz paketlendi   none: paketlenmez
-function actionOf(v, cargo) {
+function actionOf(v, cargo, ty) {
   if (v.state === 'stop') return { kind: 'none', label: '' };
+  if (ty) return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Trendyol siparişi · kargo barkodunu Trendyol panelinden yazdırın' };
   if (v.resend) return { kind: 'nolabel', label: 'Paketlendi işaretle', sub: 'Tekrar baskı · kargo fişi bu ekrandan çıkmaz' };
   const c = cargo || {};
   if (!c.type) return { kind: 'nolabel', label: 'Fişsiz paketlendi işaretle' };
@@ -141,4 +162,4 @@ function actionOf(v, cargo) {
   return { kind: 'nolabel', label: 'Fişsiz paketlendi işaretle' };
 }
 
-module.exports = { frameOf, piecesFromOrder, piecesFromFiles, resolveScan, verdict, actionOf, gunSaat, saat };
+module.exports = { frameOf, piecesFromOrder, piecesFromItems, piecesFromFiles, resolveScan, verdict, actionOf, gunSaat, saat };

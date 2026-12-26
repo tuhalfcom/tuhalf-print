@@ -312,6 +312,7 @@ function localCopies(root, stems) {
  * @param o.items      printItems() sonucu
  * @param o.openSheets (dosyaAdi) => [bu dosyanin durdugu, henuz BASILMAMIS sayfalarin adi]
  * @param o.arranged   { dosyaAdi: dizilen kopya } yerinde guncellenir
+ * @param o.only       Set(urun sirasi, 0'dan): yalnizca bu urunler (adlar yine butun listeye gore uretilir)
  * @returns { files: [inen dosya adi], kept: sirada olup yenilenen sayisi, onSheet: [sayfa adi] }
  */
 async function fetchOrderDesigns(o) {
@@ -320,6 +321,7 @@ async function fetchOrderDesigns(o) {
   const dayDir = path.join(o.root, orderDayFolderName(o.createdAt));
   const out = { files: [], kept: 0, onSheet: [] };
   for (let i = 0; i < o.items.length; i++) {
+    if (o.only && !o.only.has(i)) continue;
     const it = o.items[i], stem = names[i], cp = copies.get(stem) || {};
     if (cp.pending) { out.files.push(await fetchDesign({ url: it.url, dir: path.dirname(cp.pending.path), stem, old: cp.pending.path, trash: o.trash })); out.kept++; continue; }
     if (cp.done) {

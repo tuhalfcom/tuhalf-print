@@ -15,6 +15,8 @@
 // H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
+// H_SCEN=trendyol (Trendyol siparisi: sahte Teeinblue ile urun arama, baski dosyasi, duzeltme, paketleme, yeniden baski, silme;
+//   H_NOTOKEN=1: Teeinblue token'i girilmemis).
 // Beklenmeyen bir sonuc "HATA ..." satiri olarak yazilir.
 const { app, BrowserWindow } = require('electron');
 const fs = require('fs');
@@ -31,6 +33,7 @@ fs.mkdirSync(OUT, { recursive: true });
 app.setPath('userData', path.join(ROOT, 'ud'));
 app.setName('tuhalf-print-deneme');
 const Kod = require(path.join(APP, 'src', 'main', 'kod.js'));
+const Ty = require(path.join(APP, 'src', 'main', 'trendyol.js'));
 
 // ---------- sahte veriler ----------
 const iso = (minAgo) => new Date(Date.now() - minAgo * 60000).toISOString();
@@ -90,6 +93,108 @@ for (const [no, o] of byNo) {
 const SORUNLU = { 3305: { not: 'İsim yanlış yazılmış, müşteri düzeltme istedi', by: 'Ümit', at: Date.now() - 40 * 60000 } };
 const codLabel = (no) => `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:100mm 100mm;margin:0}body{margin:0;font-family:Arial;width:100mm;height:100mm;padding:6mm;box-sizing:border-box}h1{font-size:9mm;margin:0 0 3mm}p{font-size:4mm;margin:1mm 0}</style></head><body><h1>DHL · KAPIDA ÖDEME</h1><p><b>#${no}</b> ${byNo.get(no).shippingAddress.name}</p><p>Örnek fiş (deneme)</p></body></html>`;
 
+// ---------- sahte Teeinblue (MCP, "Streamable HTTP") ----------
+// Gercek sunucunun yanit bicimleriyle: kimlik (Bearer), oturum, JSON ve olay akisi (SSE) yanitlari sirayla.
+const TIB = { tools: [], designs: new Map(), seq: 0, n: 0, session: 'oturum-1', inits: 0 };
+const tV = (id, color, size, hex) => ({ campaign_product_id: 1, variant_id: id, campaign_mockup_id: 1, color, size, color_hex: hex });
+const TIB_VARS = [tV(7620308, 'Naturel', '30x42 cm', '#c78a54'), tV(7620310, 'Naturel', '50x70 cm', '#c78a54'), tV(7620302, 'Siyah', '50x70 cm', '#000000'), tV(7620303, 'Beyaz', '30x42 cm', '#FFFFFF'),
+  tV(7620304, 'Beyaz', '50x70 cm', '#FFFFFF'), tV(7620299, 'Siyah', '30x42 cm', '#000000'), tV(7677999, 'Siyah', '15x21 cm', '#000000')];
+const TIB_CAMPS = [
+  { id: 1087194, name: 'Sarı Lacivert Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
+  { id: 1087195, name: 'Sarı Kırmızı Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
+  { id: 1087196, name: 'Sarı Lacivert Anne Baba ve 2 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo', artwork: 1510093 },
+  { id: 1087200, name: 'Kadıköy Sarı Lacivert Yeni Sezon 26-27 Arkası İsimli Numaralı Forma Poster Tablo (Stadyum Serisi)', artwork: 1486394 },
+  { id: 1087300, name: 'Sokak Haritası - Klasik (İstanbul)', artwork: 1448089 },
+  { id: 1087400, name: 'Kendi Takımını Tasarla Arkası İsimli Numaralı Forma Poster Tablo', artwork: 1443798 },
+];
+const tT = (id, name, fields) => ({ template_id: id, template_name: name, template_visible: true, field_count: fields.length, shown_now_count: fields.length, fields, warnings: [], populate_warnings: [] });
+const tX = (id, label, req = true, def) => ({ layer_id: id, key: id, type: 'text', label, name: label, required: req, hidden: false, visible_now: true, ...(def ? { default_value: def, current_value: def } : {}) });
+const tHair = { layer_id: 'layer-hair', key: 'layer-hair', type: 'clipart-category', label: 'Annenin saçı', name: 'Saç', required: true, hidden: false, visible_now: true, default_value: 'users/1/cliparts/9/kumral_large.webp',
+  options: { source: 'category', category_id: 9, count: 3, items: [{ id: 1, name: 'Kumral', value: 'users/1/cliparts/9/kumral_large.webp' }, { id: 2, name: 'Sarışın', value: 'users/1/cliparts/9/sarisin_large.webp' }, { id: 3, name: 'Başörtülü', value: 'users/1/cliparts/9/basortulu_large.webp' }] } };
+const TEAMS = ['(Takımım listede yok, renkleri kendim seçeceğim)', ...Array.from({ length: 26 }, (_, i) => 'TAKIM ' + String(i + 1).padStart(2, '0'))].map((name, i) => ({ id: 5000 + i, name, url: `users/1/cliparts/5/t${i}_large.webp`, thumbnail: null, master: '', color: null, position: i, updated_at: '2026-11-20T00:00:00+00:00' }));
+const SCARF = 'BU SEVDA BİZE BABADAN MİRAS';
+const TIB_FORMS = {
+  1510093: { artwork_id: 1510093, template_selector: { shown: true, label: 'Aile ve çocuk seçimi', options: [] }, templates: [
+    tT('template-125253', 'Baba + 1 Çocuk · Erkek', [tX('layer-374969', 'Baba ismi'), tX('layer-506421', 'Baba numarası'), tX('layer-817305', 'Erkek çocuğun ismi'), tX('layer-394607', 'Erkek çocuğun numarası'), tX('layer-810183', 'Atkı yazısı', true, SCARF)]),
+    tT('template-523266', 'Baba + 1 Çocuk · Kız', [tX('layer-k1', 'Baba ismi'), tX('layer-k2', 'Baba numarası'), tX('layer-k3', 'Kız çocuğun ismi'), tX('layer-k4', 'Kız çocuğun numarası'), tX('layer-k5', 'Atkı yazısı', true, SCARF)]),
+    tT('template-900001', 'Anne Baba + 1 Çocuk · Erkek', [tX('layer-a1', 'Anne ismi'), tX('layer-a2', 'Anne numarası'), tHair, tX('layer-a3', 'Baba ismi'), tX('layer-a4', 'Baba numarası'), tX('layer-a5', 'Erkek çocuğun ismi'), tX('layer-a6', 'Erkek çocuğun numarası'), tX('layer-a7', 'Atkı yazısı', true, SCARF)]),
+  ] },
+  1486394: { artwork_id: 1486394, template_selector: { shown: false, label: 'template', options: [] }, templates: [tT('template-624733', 'Default template', [tX('layer-462046', 'İsim yazın'), tX('layer-353418', 'Sırt numarası yazın')])] },
+  1448089: { artwork_id: 1448089, template_selector: { shown: false, label: 'template', options: [] }, templates: [tT('template-495914', 'Default template', [
+    { layer_id: 'layer-982001', key: 'layer-982001', type: 'maps', label: 'Haritadaki konum', name: 'Maps layer', required: false, hidden: false, visible_now: true }, tX('layer-225605', 'Şehir adı', false, 'İSTANBUL'),
+    { ...tX('layer-412549', 'Koordinat', false, '41°N'), hidden: true, visible_now: false }])] },
+  1443798: { artwork_id: 1443798, template_selector: { shown: false, label: 'template', options: [] }, templates: [tT('template-947450', 'Default template', [
+    { layer_id: 'layer-930865', key: 'layer-930865', type: 'clipart-category', label: 'Takımını seç', name: 'Takım Forması', required: false, hidden: false, visible_now: true, default_value: TEAMS[0].url,
+      options: { source: 'category', category_id: 5, count: 27, items: TEAMS.slice(0, 10).map((x) => ({ id: x.id, name: x.name, value: x.url })) } },
+    { layer_id: 'layer-710053', key: 'layer-710053', type: 'color', label: 'Yazı rengi', name: 'Color 3', required: false, hidden: false, visible_now: true,
+      options: { source: 'category', category_id: 6, count: 2, items: [{ id: 61, name: 'Lacivert', value: '#14213d' }, { id: 62, name: 'Beyaz', value: '#ffffff' }] } },
+    tX('layer-452634', 'İsim yazın'), tX('layer-685176', 'Sırt numarası yazın'),
+    { ...tX('layer-17603', 'Takım / şehir adı (takımın listede yoksa)', false), condition: { action: 'hide', match_type: 'all', show_by_default: true, dependencies: [{ element: 'layer-930865', element_name: 'Takım Forması', element_type: 'clipart-category', value: TEAMS.slice(1).map((x) => x.url) }] } },
+  ])] },
+};
+function tibTool(name, a) {
+  TIB.tools.push({ name, args: a });
+  if (name === 'list-campaigns-tool') { const pp = a.per_page || 20, pg = a.page || 1, all = TIB_CAMPS.slice().sort((x, y) => x.name.localeCompare(y.name, 'tr'));
+    return { data: all.slice((pg - 1) * pp, pg * pp).map((c) => ({ id: c.id, name: c.name })), total: all.length, per_page: pp, current_page: pg, last_page: Math.max(1, Math.ceil(all.length / pp)) }; }
+  if (name === 'get-campaign-tool') { const c = TIB_CAMPS.find((x) => x.id === a.campaign_id); if (!c) return { error: 'Campaign not found.' };
+    return { id: c.id, name: c.name, status: { value: 0, label: 'Active' }, campaign_products: [{ id: 1, product_id: 1, position: 0, variant_count: TIB_VARS.length, mockup_count: 1, campaign_variants: TIB_VARS }],
+      campaign_artworks: [900071, 900073].map((pa) => ({ id: pa, artwork_id: c.artwork, printarea_id: pa, top: 0, left: 0, width: 5906, height: 8352, rotate: null, position: 0 })) }; }
+  if (name === 'get-form-preview-tool') {
+    const f = JSON.parse(JSON.stringify(TIB_FORMS[a.artwork_id] || null)); if (!f) return { error: 'Artwork not found.' };
+    if (a.template_id) f.templates = f.templates.filter((t) => t.template_id === a.template_id);
+    // kosullu alan: takim listeden secildiyse "takim adi" alani gizlenir
+    if (a.customization_data) for (const t of f.templates) for (const x of t.fields) if (x.condition) { const d = x.condition.dependencies[0]; x.visible_now = !d.value.includes(a.customization_data[d.element]); }
+    return f;
+  }
+  if (name === 'list-cliparts-tool') return a.category_id === 5 ? { data: TEAMS, total: TEAMS.length, per_page: a.per_page || 20, current_page: 1 } : { data: [], total: 0, per_page: 20, current_page: 1 };
+  if (name === 'generate-test-design-tool') {
+    const vals = Object.values(a.customization_data || {}).join(' ');
+    if (/SINIR/.test(vals)) return { error: 'Daily test design limit reached (50/50). The limit resets at 00:00 UTC.' };
+    const id = 'td-' + (++TIB.seq);
+    // td-2 (duzeltme) ikinci soruda biter: arada "hazirlaniyor" durumu izlenir; digerleri ilk soruda
+    TIB.designs.set(id, { polls: 0, need: TIB.seq === 2 ? 2 : 1, fail: /HATA/.test(vals), args: a });
+    return { test_design_id: id, status: 'processing', designs: [{ design_id: TIB.seq, artwork_id: 1, printarea: 'Front', width: 5906, height: 8268, status: 'processing' }], note: 'Poll get-test-design-tool.' };
+  }
+  if (name === 'get-test-design-tool') {
+    const d = TIB.designs.get(a.test_design_id); if (!d) return { error: 'Test design not found.' };
+    d.polls++;
+    const base = { design_id: 1, artwork_id: 1, printarea: 'Front', width: 5906, height: 8268 };
+    if (d.polls < d.need) return { test_design_id: a.test_design_id, status: 'processing', designs: [{ ...base, status: 'processing' }] };
+    if (d.fail) return { test_design_id: a.test_design_id, status: 'failed', designs: [{ ...base, status: 'failed', url: null, thumbnail_url: null, error_message: 'Font could not be loaded for layer “İsim”.' }] };
+    const u = `https://cdn.teeinblue.com/designs/${a.test_design_id}/${a.test_design_id}-900073.png`;
+    return { test_design_id: a.test_design_id, status: 'done', designs: [{ ...base, status: 'done', url: u, thumbnail_url: u.replace('.png', '_thumbnail.webp'), error_message: null }] };
+  }
+  return { error: 'Unknown tool ' + name };
+}
+function tibMcp(opts) {
+  const h = new Headers(opts.headers || {});
+  const J = { 'Content-Type': 'application/json' };
+  if (h.get('authorization') !== 'Bearer deneme-token') return new Response('{"message":"Unauthenticated."}', { status: 401, headers: J });
+  if (!/text\/event-stream/.test(h.get('accept') || '') || !/application\/json/.test(h.get('accept') || '')) return new Response('{"error":"Not Acceptable"}', { status: 406, headers: J });
+  const b = JSON.parse(opts.body || '{}');
+  const reply = (result, extra) => {
+    const msg = JSON.stringify({ jsonrpc: '2.0', id: b.id, result });
+    return ++TIB.n % 2 ? new Response(msg, { status: 200, headers: { ...J, ...extra } })
+      : new Response(`event: message\r\ndata: ${msg}\r\n\r\n`, { status: 200, headers: { 'Content-Type': 'text/event-stream; charset=utf-8', ...extra } });
+  };
+  if (b.method === 'initialize') { TIB.inits++; return reply({ protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'teeinblue-deneme', version: '1' } }, { 'Mcp-Session-Id': TIB.session }); }
+  if (b.method === 'notifications/initialized') return new Response(null, { status: 202 });
+  if (h.get('mcp-session-id') !== TIB.session) return new Response('{"jsonrpc":"2.0","error":{"code":-32001,"message":"Session not found"}}', { status: 404, headers: J });
+  if (b.method !== 'tools/call') return new Response(JSON.stringify({ jsonrpc: '2.0', id: b.id, error: { code: -32601, message: 'Method not found' } }), { status: 200, headers: J });
+  const out = tibTool(b.params.name, b.params.arguments || {});
+  return reply(out.error ? { content: [{ type: 'text', text: out.error }], isError: true } : { content: [{ type: 'text', text: JSON.stringify(out) }] });
+}
+// Uretilen baski dosyasi: her is icin baska bir ornek tasarim (duzeltmede dosyanin degistigi anlasilsin)
+let tibPool = null;   // ornek tasarimlar ilk istekte bellege alinir ("Dosyalari resetle" klasoru sildikten sonra da sunulabilsin)
+function tibDesignFile(u) {
+  const m = u.pathname.match(/\/designs\/td-(\d+)\//);
+  if (!tibPool) {
+    const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d));
+    tibPool = ['50x70/_Dizildi/3307-50x70-Siyah.png', '50x70/_Dizildi/3305-50x70-Siyah.png', '50x70/_Dizildi/3311-50x70-Beyaz.png', '50x70/_Dizildi/3313-50x70-Ceviz.png', '30x42/_Dizildi/3301-30x42-Siyah.png'].map((f) => fs.readFileSync(path.join(ROOT, 'BASKI', day, f)));
+  }
+  return new Response(tibPool[(Number(m[1]) - 1) % tibPool.length], { status: 200, headers: { 'Content-Type': 'image/png' } });
+}
+
 // ---------- sahte fetch ----------
 const calls = [];
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json' } });
@@ -140,6 +245,8 @@ global.fetch = async (url, opts = {}) => {
     return json({ result: true, data: { balance: 1840.25, amount: 1840.25 } });
   }
   if (u.host === 'geliver.invalid') return new Response(fs.readFileSync(path.join(ROOT, 'etiket.pdf')), { status: 200, headers: { 'Content-Type': 'application/pdf' } });
+  if (u.host === 'mcp.teeinblue.com') return tibMcp(opts);
+  if (u.host === 'cdn.teeinblue.com' && /\/designs\/td-\d+\//.test(u.pathname)) return tibDesignFile(u);
   if (/teeinblue\.com$/.test(u.host)) return new Response(fs.readFileSync(path.join(ROOT, 'onizleme.png')), { status: 200, headers: { 'Content-Type': 'image/png' } });
   return json({}, 404);
 };
@@ -216,6 +323,9 @@ if (process.env.H_SCEN === 'silinen') {
     st.pay = { ...(st.pay || {}), 3282: { cancelled: false, financial: 'PAID', gateways: ['iyzico'], shipping: 'Standart Kargo', shipped: false, at: Date.now() - 3 * 864e5 } };
     fs.writeFileSync(sp, JSON.stringify(st)); }
 }
+
+// H_SCEN=trendyol: Teeinblue token'i ayarlarda kayitli (H_NOTOKEN=1: girilmemis)
+if (process.env.H_SCEN === 'trendyol' && process.env.H_NOTOKEN !== '1') { const cp = path.join(ROOT, 'ud', 'config.json'), c = JSON.parse(fs.readFileSync(cp, 'utf8')); c.trendyol = { tibToken: 'deneme-token' }; fs.writeFileSync(cp, JSON.stringify(c)); }
 
 if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
 
@@ -631,6 +741,357 @@ app.whenReady().then(async () => {
       // 7) sil
       await js(`openNote(3321)`); await sleep(1200); console.log('7 sil               ', await click('#noteDelete')); await sleep(1500);
       console.log('  dosya             ', fs.existsSync(f) ? 'DURUYOR' : 'silindi', '| toast:', await js(`document.querySelector('#toast').textContent`));
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  if (process.env.H_SCEN === 'trendyol') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const NO = 10731080069, NO2 = 10731080070, NO3 = 10731080071;
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const st = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const md5 = (f) => require('crypto').createHash('md5').update(fs.readFileSync(f)).digest('hex');
+      const liste = async () => JSON.parse(await js(`window.api.tyList().then((r) => JSON.stringify(r))`));
+      const kayit = async (no) => (await liste()).rows.find((r) => r.no === no) || null;
+      const bekle = async (fn, ms = 30000, step = 400) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return null; await sleep(step); } };
+      const yaz = (sel, v) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return 'yok'; el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); return 'ok'; })()`);
+      const sec = (sel, v) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return 'yok'; el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('change', { bubbles: true })); return 'ok'; })()`);
+      const tikla = (sel) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return 'yok'; el.click(); return 'ok'; })()`);
+      const metin = (sel) => js(`((document.querySelector(${JSON.stringify(sel)}) || {}).textContent || '').replace(/\\s+/g, ' ').trim()`);
+      const gizli = (sel) => js(`(document.querySelector(${JSON.stringify(sel)}) || { classList: { contains: () => true } }).classList.contains('hidden')`);
+      const askOpen = () => js(`!document.querySelector('#askBg').classList.contains('hidden')`);
+      const onayla = async (n = 1) => { const a = await bekle(askOpen, 8000, 200); if (a) await js(`document.querySelector('#askBtns [data-ask="${n}"]').click()`); await sleep(300); return a; };
+      const uretim = () => TIB.tools.filter((x) => x.name === 'generate-test-design-tool');
+      // Urun arar; ilk sonuc beklenen urun olunca doner (onceki aramanin sonuclari ekranda kalmis olabilir)
+      const ara = async (q, re) => { await yaz('.ty-q', q); return bekle(() => js(`${re}.test((document.querySelector('.ty-res') || {}).textContent || '')`), 8000, 200); };
+      const plan = async () => JSON.parse(await js(`window.api.plan(false).then((p) => JSON.stringify({ nos: p.sheets.flatMap((s) => s.items.map((i) => i.order)), held: p.held.map((h) => [h.order, h.reason]), tekrar: p.tekrar }))`));
+
+      if (process.env.H_NOTOKEN === '1') {
+        // Token girilmemis: kurulum kutusu gorunur, kayit yapilamaz
+        await js(`setView('trendyol')`); await sleep(900);
+        beklenen('token yokken kurulum kutusu gizli', !(await gizli('#tySetup')));
+        const r = JSON.parse(await js(`window.api.tySave({ no: '${NO}', items: [] }).then((x) => JSON.stringify(x))`));
+        beklenen('token yokken kayit yapildi', !!r.error && /Teeinblue bağlı değil/.test(r.error), r);
+        const t = JSON.parse(await js(`window.api.tyTest('').then((x) => JSON.stringify(x))`));
+        beklenen('token yokken baglanti denemesi', !!t.error, t);
+        beklenen('token yokken Teeinblue cagrildi', TIB.tools.length === 0, TIB.tools.length);
+        await shot('t0-token-yok');
+        console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+        return app.exit(0);
+      }
+
+      // 0) Baglanti denemesi + bos ekran
+      { const ok = JSON.parse(await js(`window.api.tyTest('').then((x) => JSON.stringify(x))`)), bad = JSON.parse(await js(`window.api.tyTest('yanlis-token').then((x) => JSON.stringify(x))`));
+        console.log('0 baglanti          ', JSON.stringify(ok), '|', JSON.stringify(bad));
+        beklenen('baglanti denemesi', ok.ok && ok.total === TIB_CAMPS.length, ok);
+        beklenen('yanlis token kabul edildi', !!bad.error && /token/i.test(bad.error) && !/yanlis-token/.test(JSON.stringify(bad)), bad); }
+      await js(`setView('trendyol')`); await sleep(900);
+      beklenen('token varken kurulum kutusu gorunuyor', await gizli('#tySetup'));
+      await shot('t0-bos');
+
+      // 1) Yeni siparis: urun arama, ebat / cerceve, sablon, alanlar
+      await tikla('#btnTyNew'); await sleep(300);
+      await yaz('#tyNo', String(NO)); await yaz('#tyName', 'Ahmet Yılmaz'); await yaz('#tyMsg', 'baba ahmet 10 numara, çocuk ali 8 numara olsun');
+      await yaz('.ty-q', 'sarı lacivert baba 1 çocuk');
+      const kac = await bekle(() => js(`document.querySelectorAll('.ty-res').length`), 8000, 200);
+      beklenen('urun arama sonuc vermedi', kac >= 1, kac);
+      beklenen('ilk sonuc yanlis urun', /^Sarı Lacivert Baba ve 1 Çocuk/.test(await metin('.ty-res')), await metin('.ty-res'));
+      await shot('t1-arama');
+      await tikla('.ty-res');
+      beklenen('urun acilmadi', await bekle(() => js(`!!document.querySelector('[data-tytpl]')`), 8000, 200));
+      await tikla('[data-tysize$="|50x70"]'); await tikla('[data-tycolor$="|Siyah"]');
+      await tikla('#tySave'); await sleep(250);
+      beklenen('sablon secilmeden kaydedildi', /Aile ve çocuk seçimi/.test(await metin('#tyErr')) && !(await gizli('#tyBg')), await metin('#tyErr'));
+      await sec('[data-tytpl]', 'template-523266'); await sleep(150);
+      await yaz('[data-tyf$="|layer-k1"]', 'Ahmet');
+      // yanlis sablon secildi: dogrusuna gecince ayni adli alana yazilan tasinir
+      await sec('[data-tytpl]', 'template-125253'); await sleep(150);
+      beklenen('sablon degisince ayni adli alan tasinmadi', (await js(`document.querySelector('[data-tyf$="|layer-374969"]').value`)) === 'Ahmet');
+      beklenen('atki yazisi varsayilanla dolmadi', (await js(`document.querySelector('[data-tyf$="|layer-810183"]').value`)) === SCARF);
+      await tikla('#tySave'); await sleep(250);
+      beklenen('zorunlu alan bosken kaydedildi', /Baba numarası/.test(await metin('#tyErr')), await metin('#tyErr'));
+      await yaz('[data-tyf$="|layer-506421"]', '10'); await yaz('[data-tyf$="|layer-817305"]', 'Ali'); await yaz('[data-tyf$="|layer-394607"]', '8');
+      await shot('t2-pencere');
+      await tikla('#tySave');
+      beklenen('kayit sonrasi pencere kapanmadi', await bekle(() => gizli('#tyBg'), 12000, 200), await metin('#tyErr'));
+      { const g = uretim();
+        console.log('1 uretim istegi     ', JSON.stringify(g[0] && g[0].args));
+        beklenen('uretim istegi sayisi', g.length === 1, g.length);
+        beklenen('uretim istegi icerigi', g[0] && JSON.stringify(g[0].args) === JSON.stringify({ campaign_id: 1087194, customization_data: { 'layer-374969': 'Ahmet', 'layer-506421': '10', 'layer-817305': 'Ali', 'layer-394607': '8', 'layer-810183': SCARF }, variant_id: 7620302, templates: { 1510093: 'template-125253' } }), g[0] && g[0].args); }
+      const f1 = path.join(dp, '50x70', `${NO}-50x70-Siyah.png`);
+      const r1 = await bekle(async () => { const r = await kayit(NO); return r && r.items[0].state === 'sirada' ? r : null; }, 30000);
+      console.log('2 dosya hazir       ', JSON.stringify(r1 && { ad: r1.name, durum: r1.items.map((i) => i.state), dosya: r1.items.map((i) => i.fileName) }), '| klasorde:', fs.existsSync(f1));
+      beklenen('baski dosyasi dogru klasore dogru adla inmedi', !!r1 && fs.existsSync(f1), fs.readdirSync(path.join(dp, '50x70')).filter((x) => /^1073/.test(x)));
+      beklenen('kayittaki bilgiler', r1 && r1.name === 'Ahmet Yılmaz' && r1.msg.includes('ali 8') && r1.items[0].lines.some((l) => l[0] === 'Baba ismi' && l[1] === 'Ahmet') && r1.items[0].tname === 'Baba + 1 Çocuk · Erkek', r1);
+      await js(`loadTy()`); await sleep(1200); await shot('t3-hazir');
+      const m1 = md5(f1);
+      { const p = await plan(); beklenen('dosya dizilecek tasarimlara girmedi', p.nos.includes(NO), p); }
+      // ayni numara ikinci kez eklenemez
+      { const r = JSON.parse(await js(`window.api.tySave({ no: '${NO}', name: 'x', items: [] }).then((x) => JSON.stringify(x))`)); beklenen('ayni numara ikinci kez eklendi', r.exists && /kayıt var/.test(r.error), r); }
+      // Shopify siparis numarasi (7 rakamdan kisa) Trendyol numarasi sayilmaz
+      { const r = JSON.parse(await js(`window.api.tySave({ no: '3301', name: 'x', items: [] }).then((x) => JSON.stringify(x))`)); beklenen('kisa numara kabul edildi', !!r.error && r.field === 'no', r); }
+
+      // 2) Duzeltme: yeni dosya gelene kadar eski dosya dizilmez, paketlenmez; gelince degisir
+      await tikla(`[data-tyedit="${NO}"]`);
+      beklenen('duzeltme penceresi dolmadi', await bekle(() => js(`!!document.querySelector('[data-tyf$="|layer-817305"]') && document.querySelector('[data-tyf$="|layer-817305"]').value === 'Ali'`), 8000, 200));
+      beklenen('duzeltmede numara degistirilebiliyor', await js(`document.querySelector('#tyNo').disabled && document.querySelector('#tyNo').value === '${NO}'`));
+      beklenen('duzeltmede ebat / cerceve / sablon secili gelmedi', await js(`!!document.querySelector('[data-tysize$="|50x70"].on') && !!document.querySelector('[data-tycolor$="|Siyah"].on') && document.querySelector('[data-tytpl]').value === 'template-125253'`));
+      await yaz('[data-tyf$="|layer-817305"]', 'Ali Kemal');
+      await shot('t4-duzelt');
+      await tikla('#tySave');
+      beklenen('duzeltme kaydedilmedi', await bekle(() => gizli('#tyBg'), 12000, 200), await metin('#tyErr'));
+      await sleep(1500);
+      { const r = await kayit(NO), p = await plan();
+        console.log('3 duzeltme suruyor  ', JSON.stringify(r && r.items.map((i) => i.state)), '| plan:', JSON.stringify(p));
+        beklenen('duzeltme surerken durum', r && r.items[0].state === 'bekliyor', r && r.items);
+        beklenen('duzeltme surerken eski dosya dizilecekler arasinda', !p.nos.includes(NO) && p.held.some((h) => h[0] === NO && /Trendyol/.test(h[1])), p);
+        await js(`loadTy()`); await sleep(900); await shot('t5-hazirlaniyor');
+        await js(`setView('pack')`); await sleep(800); await submit(String(NO), 1800);
+        const s = JSON.parse(await state());
+        console.log('  paketleme         ', JSON.stringify(s));
+        beklenen('duzeltme surerken paketleme durmadi', s && /stop/.test(s.st) && /düzeltiliyor/.test(s.title || ''), s);
+        await shot('t6-paketleme-duzeltiliyor'); await js(`pkClose()`); }
+      const r2 = await bekle(async () => { const r = await kayit(NO); return r && r.items[0].state === 'sirada' ? r : null; }, 45000);
+      { const p = await plan();
+        console.log('4 duzeltme bitti    ', JSON.stringify(r2 && r2.items.map((i) => [i.state, i.lines.find((l) => /çocuğun ismi/.test(l[0]))])), '| dosya degisti:', fs.existsSync(f1) && md5(f1) !== m1, '| uretim:', uretim().length);
+        beklenen('duzeltilen dosya gelmedi', !!r2);
+        beklenen('duzeltilen dosyanin icerigi ayni kaldi', fs.existsSync(f1) && md5(f1) !== m1);
+        beklenen('duzeltme sonrasi ikinci kopya olustu', fs.readdirSync(path.join(dp, '50x70')).filter((x) => x.startsWith(String(NO))).length === 1, fs.readdirSync(path.join(dp, '50x70')).filter((x) => x.startsWith(String(NO))));
+        beklenen('duzeltme sonrasi dizilecekler arasina donmedi', p.nos.includes(NO) && !p.held.some((h) => h[0] === NO), p);
+        beklenen('duzeltme icin tek uretim istegi', uretim().length === 2, uretim().length); }
+      // duzeltilen hali basilmadan eldeki (eski) baski paketlenmez
+      await js(`setView('pack')`); await sleep(600); await submit(String(NO), 1800);
+      { const s = JSON.parse(await state()); console.log('5 basilmadan paket  ', JSON.stringify(s)); beklenen('duzeltilen hali basilmadan paketleme durmadi', s && /stop/.test(s.st) && /basılmadı/.test(s.title || ''), s); await js(`pkClose()`); }
+      // yalnizca musteri adi degisirse dosya yeniden uretilmez
+      { const g0 = uretim().length;
+        await js(`setView('trendyol')`); await sleep(500); await tikla(`[data-tyedit="${NO}"]`);
+        await bekle(() => js(`!!document.querySelector('[data-tyf$="|layer-817305"]')`), 8000, 200);
+        await yaz('#tyName', 'Ahmet Yılmaz (iş)'); await tikla('#tySave'); await bekle(() => gizli('#tyBg'), 12000, 200); await sleep(800);
+        const r = await kayit(NO);
+        beklenen('yalnizca ad degisince dosya yeniden uretildi', uretim().length === g0 && r.name === 'Ahmet Yılmaz (iş)' && r.items[0].state === 'sirada', { n: uretim().length, r }); }
+
+      // 3) Basildi -> paketleme: Trendyol karti, fissiz paketlendi
+      { const dz = path.join(dp, '50x70', '_Dizildi'); fs.renameSync(f1, path.join(dz, path.basename(f1)));
+        const sh = path.join(dp, '_Sayfalar', 'Sayfa-09-4600S');
+        fs.writeFileSync(sh + '.psd', '8BPS');
+        fs.writeFileSync(sh + '.json', JSON.stringify({ title: 'Sayfa-09-4600S', printer: 'b', printerName: 'Canon 4600S', widthMm: 1117.6, lengthMm: 720, created: Date.now() + 1000,
+          items: [{ name: `${NO}-50x70-Siyah`, fileName: `${NO}-50x70-Siyah.png`, order: NO, size: '50x70', color: 'Siyah', xMm: 3, yMm: 3, wMm: 500, hMm: 700 }] }));
+        await sleep(1200);
+        let r = await kayit(NO);
+        beklenen('dizilmis dosyanin durumu', r.items[0].state === 'dizildi' && r.items[0].sheets.includes('Sayfa-09-4600S'), r.items[0]);
+        await js(`window.api.markPrinted(${JSON.stringify(sh + '.psd')}, true)`); await sleep(900);
+        r = await kayit(NO);
+        beklenen('basilmis dosyanin durumu', r.items[0].state === 'basildi', r.items[0]);
+        const pl = JSON.parse(await js(`window.api.packList(true).then((x) => JSON.stringify(x.waiting.filter((w) => w.no === ${NO})))`));
+        beklenen('paketlenecekler listesinde yok', pl.length === 1 && pl[0].ty && pl[0].name === 'Ahmet Yılmaz (iş)', pl);
+        await js(`setView('pack')`); await sleep(900); await submit(String(NO), 2000);
+        const s = JSON.parse(await state()), btn = await metin('.pk-go span'), chip = await metin('.pk-side .chip.ty');
+        console.log('6 paketleme karti   ', JSON.stringify(s), '|', btn, '|', chip, '|', calls.filter((c) => /graphql/.test(c)).length);
+        beklenen('paketleme karti hazir degil', s && /ok/.test(s.st) && btn === 'Paketlendi işaretle' && chip === 'Trendyol', { s, btn, chip });
+        beklenen('paketleme kartinda musterinin istedigi yok', /ali 8 numara/.test(await metin('.od-note.ty')), await metin('.od-note.ty'));
+        await shot('t7-paketleme');
+        await js(`pkGo()`); await sleep(1800);
+        const s2 = JSON.parse(await state());
+        beklenen('Trendyol siparisi paketlenmedi', s2 && s2.done && !!(st().packed || {})[NO] && PRINTED.length === 0, { s2, fis: PRINTED.length });
+        await shot('t8-paketlendi'); await js(`pkClose()`); }
+
+      // 4) Yeniden bas (kirik / kayip): paketlenmis siparis tekrar baski olarak siraya girer
+      await js(`setView('trendyol')`); await sleep(700); await tikla('#tyFilter [data-f="all"]'); await sleep(300);
+      js(`document.querySelector('[data-tyrequeue^="${NO}|"]').click()`);
+      beklenen('yeniden bas onayi acilmadi', await onayla(1));
+      { const r = await bekle(async () => { const x = await kayit(NO); return x && x.items[0].state === 'sirada' ? x : null; }, 15000), p = await plan();
+        console.log('7 yeniden bas       ', JSON.stringify(r && r.items.map((i) => i.state)), JSON.stringify(p));
+        beklenen('yeniden bas: dosya siraya girmedi', !!r && fs.existsSync(f1) && p.nos.includes(NO) && p.tekrar.includes(NO), p);
+        beklenen('yeniden bas icin yeni uretim istendi', uretim().length === 2, uretim().length); }
+
+      // 5) Oturum kapanmis + uretilemeyen tasarim + yeniden dene + sil
+      TIB.session = 'oturum-2';
+      { const r = JSON.parse(await js(`window.api.tyProduct(1087200).then((x) => JSON.stringify(x))`));
+        beklenen('oturum kapaninca urun okunamadi', !r.error && r.form.templates[0].fields.length === 2 && TIB.inits >= 2, { r: r.error, inits: TIB.inits });
+        const s = JSON.parse(await js(`window.api.tySave({ no: '${NO2}', name: 'Zeynep Kaya', msg: '', items: [{ cid: 1087200, vid: 7620299, tid: 'template-624733', qty: 2, values: { 'layer-462046': 'HATA', 'layer-353418': '7' } }] }).then((x) => JSON.stringify(x))`));
+        beklenen('ikinci siparis kaydedilmedi', s.ok, s);
+        const x = await bekle(async () => { const y = await kayit(NO2); return y && y.items[0].state === 'hata' ? y : null; }, 30000);
+        console.log('8 uretilemedi       ', JSON.stringify(x && x.items.map((i) => [i.state, i.error])));
+        beklenen('uretilemeyen tasarim hata olarak gorunmedi', !!x && /Font could not be loaded/.test(x.items[0].error), x && x.items);
+        await js(`setView('trendyol')`); await sleep(900);
+        beklenen('menude hata sayisi', (await metin('[data-count="tyerr"]')) === '1' && !(await gizli('[data-count="tyerr"]')), await metin('[data-count="tyerr"]'));
+        await shot('t9-hata');
+        const g0 = uretim().length;
+        await tikla(`[data-tyretry^="${NO2}|"]`); await sleep(2500);
+        beklenen('yeniden dene yeni uretim istemedi', uretim().length === g0 + 1, uretim().length - g0);
+        beklenen('cok adetli dosya adi', Ty.stemsOf({ no: NO2, items: [{ size: '30x42', color: 'Siyah', qty: 2 }] })[0] === `${NO2}-30x42-Siyah-2Adet`);
+        js(`document.querySelector('[data-tydel="${NO2}"]').click()`);
+        beklenen('silme onayi acilmadi', await onayla(1));
+        await sleep(1200);
+        beklenen('silinen kayit listede', !(await kayit(NO2)) && (st().trendyol || {})[NO2].del === true, (st().trendyol || {})[NO2]); }
+      // gunluk sinir dolmus: Teeinblue'nun iletisi + aciklama
+      { const s = JSON.parse(await js(`window.api.tySave({ no: '${NO3}', name: '', msg: '', items: [{ cid: 1087200, vid: 7620299, tid: 'template-624733', qty: 1, values: { 'layer-462046': 'SINIR', 'layer-353418': '1' } }] }).then((x) => JSON.stringify(x))`));
+        const x = await bekle(async () => { const y = await kayit(NO3); return y && y.items[0].state === 'hata' ? y : null; }, 10000);
+        console.log('9 gunluk sinir      ', JSON.stringify(s), JSON.stringify(x && x.items[0].error));
+        beklenen('gunluk sinir iletisi', !!x && /limit reached/.test(x.items[0].error) && /03:00/.test(x.items[0].error), x && x.items[0]);
+        js(`window.api.tyDelete(${NO3})`); await onayla(1); await sleep(600); }
+
+      // 6) Bu ekrandan hazirlanamayan urun (harita) + kosullu alan + stok koduyla secim
+      await js(`setView('trendyol')`); await sleep(500); await tikla('#btnTyNew'); await sleep(300);
+      beklenen('harita urunu bulunamadi', await ara('sokak haritası', /^Sokak Haritası/)); await tikla('.ty-res');
+      beklenen('harita urunu icin uyari cikmadi', await bekle(() => js(`/hazırlanamıyor/.test((document.querySelector('.ty-fields .note-msg') || {}).textContent || '')`), 8000, 200), await metin('.ty-fields'));
+      await shot('t10-harita');
+      await tikla('[data-tychange]'); await sleep(200);
+      beklenen('takim tasarla urunu bulunamadi', await ara('kendi takımını tasarla', /^Kendi Takımını Tasarla/)); await tikla('.ty-res');
+      beklenen('takim tasarla urunu acilmadi', await bekle(() => js(`!!document.querySelector('[data-tyf$="|layer-930865"]')`), 8000, 200));
+      { const n = await js(`document.querySelector('[data-tyf$="|layer-930865"]').options.length`);
+        beklenen('kalabalik secenek listesi tamamlanmadi', n === 27 || n === 28, n);
+        beklenen('kosullu alan baslangicta gorunmuyor', await js(`!!document.querySelector('[data-tyf$="|layer-17603"]')`));
+        await sec('[data-tyf$="|layer-930865"]', TEAMS[3].url);
+        beklenen('takim secilince takim adi alani gizlenmedi', await bekle(() => js(`!document.querySelector('[data-tyf$="|layer-17603"]')`), 8000, 200));
+        beklenen('renk secenekleri', await js(`[...document.querySelector('[data-tyf$="|layer-710053"]').options].some((o) => o.value === '#14213d')`)); }
+      await shot('t11-kosullu');
+      await tikla('[data-tychange]'); await sleep(200);
+      await yaz('.ty-q', 'kgs_1087200_7620303');
+      beklenen('stok koduyla urun ve varyant secilmedi', await bekle(() => js(`!!document.querySelector('[data-tysize$="|30x42"].on') && !!document.querySelector('[data-tycolor$="|Beyaz"].on') && /Kadıköy/.test(document.querySelector('.ty-sel span').textContent)`), 8000, 200), await metin('.ty-item'));
+      await shot('t12-stok-kodu');
+      await tikla('#tyCancel'); await sleep(300);
+
+      // 7) Iki urunlu siparis, ebat degisikligi, sayfaya dizilmis tasarimin duzeltilmesi, silme
+      { const NO4 = 10731080072;
+        const kaydet = async (o) => JSON.parse(await js(`window.api.tySave(${JSON.stringify(o)}).then((x) => JSON.stringify(x))`));
+        const hazir = (ms = 40000) => bekle(async () => { const r = await kayit(NO4); return r && r.items.every((i) => i.state === 'sirada' || i.state === 'dizildi') ? r : null; }, ms);
+        const k1 = { cid: 1087200, vid: 7620303, tid: 'template-624733', qty: 1, values: { 'layer-462046': 'Mehmet', 'layer-353418': '5' } };
+        const k2 = { cid: 1087194, vid: 7620310, tid: 'template-523266', qty: 1, values: { 'layer-k1': 'Mehmet', 'layer-k2': '5', 'layer-k3': 'Elif', 'layer-k4': '7', 'layer-k5': SCARF } };
+        let s = await kaydet({ no: String(NO4), name: 'Mehmet Demir', msg: '', items: [k1, k2] });
+        beklenen('iki urunlu siparis kaydedilmedi', s.ok && s.needs === 2, s);
+        let r = await hazir();
+        const a1 = path.join(dp, '30x42', `${NO4}-30x42-Beyaz-Urun-1.png`), a2 = path.join(dp, '50x70', `${NO4}-50x70-Naturel-Urun-2.png`);
+        console.log('10 iki urun         ', JSON.stringify(r && r.items.map((i) => [i.state, i.fileName])));
+        beklenen('iki urunun dosyalari dogru adla inmedi', !!r && fs.existsSync(a1) && fs.existsSync(a2), fs.readdirSync(path.join(dp, '30x42')).concat(fs.readdirSync(path.join(dp, '50x70'))).filter((x) => x.startsWith(String(NO4))));
+        await js(`loadTy()`); await sleep(900);
+        beklenen('cok urunlu Trendyol siparisi isaretlenmedi', (await js(`qtyOf(${NO4})`)) === 2, await js(`qtyOf(${NO4})`));
+        // ebat degisti (30x42 -> 50x70): eski addaki dosya kalkar, yenisi kendi ebat klasorune iner
+        const ids = JSON.parse(await js(`window.api.tyGet(${NO4}).then((x) => JSON.stringify(x.rec.items.map((i) => i.id)))`));
+        const g0 = uretim().length;
+        s = await kaydet({ no: String(NO4), name: 'Mehmet Demir', msg: '', edit: true, items: [{ ...k1, id: ids[0], vid: 7620304 }, { ...k2, id: ids[1] }] });
+        const b1 = path.join(dp, '50x70', `${NO4}-50x70-Beyaz-Urun-1.png`);
+        r = await bekle(async () => { const x = await kayit(NO4); return x && x.items.every((i) => i.state === 'sirada') && fs.existsSync(b1) ? x : null; }, 40000);
+        console.log('11 ebat degisti     ', JSON.stringify(r && r.items.map((i) => [i.state, i.fileName])), '| eski dosya duruyor:', fs.existsSync(a1), '| uretim:', uretim().length - g0);
+        beklenen('ebat degisince yeni dosya inmedi / eski dosya kalkmadi', !!r && fs.existsSync(b1) && !fs.existsSync(a1) && fs.existsSync(a2), { yeni: fs.existsSync(b1), eski: fs.existsSync(a1) });
+        beklenen('ebat degisikliginde yalnizca degisen urun yeniden uretilmedi', uretim().length - g0 === 1, uretim().length - g0);
+        // ikinci urun bir sayfaya dizilmis ama basilmamis; tasarimi duzeltiliyor
+        const dz = path.join(dp, '50x70', '_Dizildi', path.basename(a2)); fs.renameSync(a2, dz);
+        const sh = path.join(dp, '_Sayfalar', 'Sayfa-11-4600S');
+        fs.writeFileSync(sh + '.psd', '8BPS');
+        fs.writeFileSync(sh + '.json', JSON.stringify({ title: 'Sayfa-11-4600S', printer: 'b', printerName: 'Canon 4600S', widthMm: 1117.6, lengthMm: 720, created: Date.now(),
+          items: [{ name: path.basename(a2, '.png'), fileName: path.basename(a2), order: NO4, size: '50x70', color: 'Naturel', xMm: 3, yMm: 3, wMm: 500, hMm: 700 }] }));
+        const m0 = md5(dz); await sleep(1100);
+        s = await kaydet({ no: String(NO4), name: 'Mehmet Demir', msg: '', edit: true, items: [{ ...k1, id: ids[0], vid: 7620304 }, { ...k2, id: ids[1], values: { ...k2.values, 'layer-k3': 'Elif Su' } }] });
+        r = await bekle(async () => { const x = await kayit(NO4); return x && x.items[1].state === 'dizildi' && !x.items[1].old && fs.existsSync(dz) && md5(dz) !== m0 ? x : null; }, 40000);
+        const sayfa = JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify((l.find((x) => x.name === 'Sayfa-11-4600S') || {}).stale || null))`));
+        console.log('12 sayfadaki duzeltme', JSON.stringify(r && r.items.map((i) => [i.state, i.sheets])), '| sayfa eski:', JSON.stringify(sayfa), '| siraya kopya dustu:', fs.existsSync(a2));
+        beklenen('sayfaya dizilmis tasarim yerinde degismedi', !!r && !fs.existsSync(a2));
+        beklenen('eski tasarimli sayfa isaretlenmedi (basilabilir)', Array.isArray(sayfa) && sayfa.includes(NO4), sayfa);
+        await js(`setView('sheets')`); await sleep(1200); await shot('t13-sayfa-eski');
+        await js(`openOrder(${NO4})`); await sleep(1500); await shot('t14-siparis-paneli');
+        beklenen('siparis panelinde Trendyol bilgisi yok', /Elif Su/.test(await metin('#odBody')) && /Trendyol/.test(await metin('#odSub')), await metin('#odSub'));
+        await js(`closeOrder()`);
+        // sil: sirada bekleyen dosya silinir; sayfadaki dosya kalir, siparis "silindi" olarak bekletilir (sayfasi basilmaz)
+        js(`window.api.tyDelete(${NO4})`); beklenen('silme onayi acilmadi (2)', await onayla(1));
+        const silindi = await bekle(() => !fs.existsSync(b1), 15000);
+        const oi = JSON.parse(await js(`window.api.orderInfo(${NO4}).then((x) => JSON.stringify({ hold: x.hold, del: x.trendyol && x.trendyol.deleted }))`));
+        console.log('13 silindi          ', JSON.stringify({ siradaki: fs.existsSync(b1), sayfadaki: fs.existsSync(dz) }), JSON.stringify(oi));
+        beklenen('silinen siparisin siradaki dosyasi kalkmadi', silindi && fs.existsSync(dz));
+        beklenen('silinen siparis bekletilmiyor', oi.del === true && /silindi/.test(oi.hold || ''), oi);
+        await js(`setView('pack')`); await sleep(500); await submit(String(NO4), 1800);
+        { const st2 = JSON.parse(await state()); beklenen('silinen siparis paketlemede durmadi', st2 && /stop/.test(st2.st) && /silinmiş/.test(st2.title || ''), st2); await js(`pkClose()`); } }
+
+      // Kisayollar, arama, numarayla indirme: Ctrl+8 Trendyol'u acar; pencere acikken kisayol ve barkod okuyucu arkadaki
+      // ekrana gitmez; Ctrl+K Trendyol siparisini adiyla bulur; "numarayla indir" Trendyol siparisini Shopify'da aramaz
+      { const tus = (keys, o = {}) => js(`(() => { for (const k of ${JSON.stringify(keys)}) document.body.dispatchEvent(new KeyboardEvent('keydown', Object.assign({ key: k, bubbles: true, cancelable: true }, ${JSON.stringify(o)}))); return VIEW; })()`);
+        await js(`document.querySelector('#drawer').classList.remove('open'); setView('home')`); await sleep(400);
+        const v8 = await tus(['8'], { ctrlKey: true }); await sleep(500);
+        beklenen('Ctrl+8 Trendyol ekranini acmadi', v8 === 'trendyol', v8);
+        await tikla('#btnTyNew'); await sleep(300);
+        await js(`document.activeElement && document.activeElement.blur()`);
+        const v1 = await tus(['1'], { ctrlKey: true });
+        beklenen('pencere acikken Ctrl+1 sayfa degistirdi', v1 === 'trendyol', v1);
+        const vs = await tus(['3', '3', '0', '1', 'Enter']); await sleep(400);
+        beklenen('pencere acikken okutulan kod Paketleme’ye gitti', vs === 'trendyol' && (await js(`VIEW`)) === 'trendyol' && !(await gizli('#tyBg')), vs);
+        await js(`closeTy()`);
+        const ilk = (await liste()).rows.find((x) => x.name);
+        beklenen('listede adi olan Trendyol siparisi yok', !!ilk);
+        if (ilk) {
+          await js(`openPalette()`); await sleep(300);
+          await yaz('#palInput', ilk.name.split(' ')[0].toLocaleLowerCase('tr')); await sleep(300);
+          const pal = await metin('#palList');
+          beklenen('Ctrl+K Trendyol siparisini adiyla bulmadi', pal.includes('#' + ilk.no) && /Trendyol ·/.test(pal), pal.slice(0, 200));
+          await yaz('#palInput', String(ilk.no)); await sleep(300);
+          const pal2 = await metin('#palList');
+          beklenen('Ctrl+K Trendyol numarasini bulmadi', pal2.includes('#' + ilk.no) && /Trendyol ·/.test(pal2) && !/Siparişi aç/.test(pal2), pal2.slice(0, 200));
+          await js(`closePalette()`);
+          // Siparisler ekrani: Trendyol siparisi adsiz / tarihsiz bir satir olarak degil, adi ve "Trendyol" etiketiyle gorunur
+          const od = JSON.parse(await js(`window.api.ordersDetail(true, 14).then((x) => JSON.stringify(x.rows.find((o) => o.no === ${ilk.no}) || null))`));
+          beklenen('Siparisler: Trendyol siparisinin adi / tarihi yok', !!od && od.ty === true && od.name === ilk.name && !!od.createdAt, od && { ty: od.ty, name: od.name, createdAt: od.createdAt });
+          await js(`setView('orders')`);
+          const satirHtml = await bekle(() => js(`(() => { const tr = [...document.querySelectorAll('#ordRows tr')].find((x) => x.textContent.includes('#${ilk.no}')); return tr ? tr.textContent.replace(/\\s+/g, ' ') : ''; })()`), 10000, 300);
+          beklenen('Siparisler: Trendyol satirinda ad / etiket yok', !!satirHtml && satirHtml.includes(ilk.name) && /Trendyol/.test(satirHtml), satirHtml && satirHtml.slice(0, 200));
+          await shot('t16-siparisler');
+          const bek = JSON.parse(await js(`JSON.stringify([printState({ no: 1, hold: 'Trendyol: düzeltilen tasarım hazırlanıyor', local: { files: [{ printed: false, sheets: [] }] } }), printState({ no: 1, hold: 'Trendyol siparişi silindi', local: { files: [{ printed: false, sheets: [] }] } }), printState({ no: 1, hold: 'Havale bekleniyor', local: { files: [{ printed: false, sheets: [] }] } })].map((x) => [x.key, x.html.replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim()]))`));
+          beklenen('Trendyol bekletmesi "odeme bekleniyor" diye gosterildi', bek[0][0] === 'tyhold' && /Bekletiliyor/.test(bek[0][1]) && !/Ödeme/.test(bek[0][1]) && /Basılmayacak/.test(bek[1][1]) && bek[2][0] === 'hold' && /Ödeme bekleniyor/.test(bek[2][1]), bek);
+          const etk = JSON.parse(await js(`JSON.stringify(['Trendyol: düzeltilen tasarım hazırlanıyor', 'Trendyol siparişi silindi', 'Sipariş iptal edildi', 'Ödeme iade edildi', 'Ödeme bekleniyor (havale)'].map(holdLabel))`));
+          beklenen('bekletme etiketleri yanlis', JSON.stringify(etk) === JSON.stringify(['Bekletiliyor', 'Basılmayacak', 'Basılmayacak', 'Basılmayacak', 'Ödeme bekleniyor']), etk);
+          const bn = JSON.parse(await js(`window.api.byNo('${ilk.no}').then((x) => JSON.stringify(x))`));
+          const satir = (bn.rows || [])[0] || {};
+          console.log('15 kisayol / arama  ', JSON.stringify({ v8, v1, vs }), '| numarayla indir:', JSON.stringify(satir));
+          beklenen('numarayla indir Trendyol siparisini Shopify’da aradi', satir.state === 'hata' && /Trendyol ekranındaki/.test(satir.text || ''), bn);
+        } }
+
+      // Tercihler: baglanti denemesi dugmesi; kaydedince token korunur; Teeinblue disinda bir adres kaydedilmez
+      { await js(`document.querySelector('#btnTySetup').click()`); await sleep(700);
+        await tikla('#btnTyTest');
+        beklenen('Tercihler: baglanti denemesi sonucu yazmadi', await bekle(() => js(`/Bağlantı tamam/.test(document.querySelector('#tyTestOut').textContent)`), 8000, 200), await metin('#tyTestOut'));
+        await shot('t15-tercihler');
+        await yaz('[name="trendyol.tibUrl"]', 'https://ornek.invalid/mcp'); await tikla('#btnTyTest');
+        beklenen('Tercihler: baska adrese deneme yapildi', await bekle(() => js(`/başka bir adrese gönderilmez/.test(document.querySelector('#tyTestOut').textContent)`), 8000, 200), await metin('#tyTestOut'));
+        beklenen('token baska adrese gonderildi', !calls.some((c) => /ornek\.invalid/.test(c)), calls.filter((c) => /ornek/.test(c)));
+        await tikla('#btnSave'); await sleep(900);
+        const c2 = JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.config.trendyol))`)), t2 = JSON.parse(await js(`window.api.tyTest('', null).then((x) => JSON.stringify(x))`));
+        console.log('14 tercihler        ', JSON.stringify(c2), JSON.stringify(t2));
+        beklenen('Teeinblue disinda bir adres kaydedildi', c2.tibUrl === '', c2);
+        beklenen('ayarlar kaydedilince token bozuldu', t2.ok === true, t2); }
+
+      // 7) Token hicbir yere yazilmadi mi (gunluk, durum dosyasi, ekrandaki ayar)
+      { const cfg = JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.config.trendyol))`)), logs = JSON.parse(await js(`window.api.init().then((d) => JSON.stringify(d.logs))`));
+        beklenen('token ekrana acik gitti', cfg.tibToken && cfg.tibToken !== 'deneme-token', cfg);
+        beklenen('token gunlukte / durum dosyasinda', !/deneme-token/.test(JSON.stringify(logs)) && !/deneme-token/.test(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8')) && !/deneme-token/.test(fs.readFileSync(path.join(ROOT, 'BASKI', '.tuhalf', 'ortak-durum.json'), 'utf8'))); }
+      // 8) Dosyalari resetle: Trendyol kayitlari kalir, dosyalar kendiliginden geri inmez; "Yeniden indir" ile gelir
+      { await js(`closeOrder(); document.querySelector('#drawer').classList.remove('open'); setView('trendyol')`); await sleep(500);
+        const acik = (await liste()).rows.filter((x) => !x.packed || x.tekrar);
+        const hedef = acik.find((x) => x.items.some((it) => it.state === 'sirada')) || acik[0];
+        beklenen('reset icin acik Trendyol siparisi yok', !!hedef, acik.map((x) => [x.no, x.items.map((it) => it.state)]));
+        if (hedef) {
+          const uretimOnce = uretim().length, kayitOnce = (await liste()).rows.map((x) => x.no).sort();
+          js(`window.api.resetFiles()`);
+          const acildi = await bekle(askOpen, 8000, 200), det = await metin('#askDetail');
+          beklenen('reset uyarisinda Trendyol bilgisi yok', !!acildi && /Trendyol: \d+ açık siparişin baskı dosyası da silinir/.test(det), det.slice(-220));
+          await onayla(1);
+          const yok = await bekle(async () => { const x = await kayit(hedef.no); return x && x.items.every((it) => it.state === 'yok') ? x : null; }, 15000);
+          await sleep(1500);   // kendiliginden yeniden inmemeli
+          const x1 = await kayit(hedef.no), dosyaVar = () => fs.existsSync(path.join(ROOT, 'BASKI')) && fs.readdirSync(path.join(ROOT, 'BASKI'), { recursive: true }).some((f) => String(f).includes(String(hedef.no)) && /\.png$/i.test(String(f)));
+          const kayitSonra = (await liste()).rows.map((x) => x.no).sort();
+          console.log('16 reset            ', JSON.stringify(x1 && x1.items.map((it) => it.state)), '| dosya:', dosyaVar(), '| yeni uretim:', uretim().length - uretimOnce, '| kayit:', kayitOnce.length, '->', kayitSonra.length);
+          beklenen('reset Trendyol kayitlarini sildi', kayitOnce.length > 0 && JSON.stringify(kayitOnce) === JSON.stringify(kayitSonra), [kayitOnce, kayitSonra]);
+          beklenen('reset sonrasi Trendyol kaydi kayboldu ya da dosya kendiliginden indi', !!yok && !!x1 && x1.items.every((it) => it.state === 'yok') && !dosyaVar() && uretim().length === uretimOnce, x1 && x1.items.map((it) => it.state));
+          await js(`loadTy()`); await sleep(700); await shot('t17-reset-sonrasi');
+          beklenen('reset sonrasi "Yeniden indir" dugmesi yok', /Dosya klasörde yok/.test(await metin('#tyList')) && /Yeniden indir/.test(await metin('#tyList')));
+          js(`window.api.tyRequeue(${hedef.no}, ${JSON.stringify(x1.items[0].id)}).then((r) => { window.__rq = JSON.stringify(r); })`);
+          const a2 = await bekle(askOpen, 8000, 200), baslik = await metin('#askTitle');
+          beklenen('eksik dosyada "yeniden indir" sorusu cikmadi', !!a2 && /Dosya yeniden indirilsin mi/.test(baslik), baslik);
+          await onayla(1);
+          const geldi = await bekle(async () => { const x = await kayit(hedef.no); return x && x.items[0].state === 'sirada' && dosyaVar() ? x : null; }, 20000);
+          console.log('17 yeniden indir    ', JSON.stringify(geldi && geldi.items.map((it) => it.state)), await js(`window.__rq || ''`));
+          beklenen('"Yeniden indir" dosyayi geri getirmedi', !!geldi, await js(`window.__rq || ''`));
+          beklenen('yeniden indirme Teeinblue’da yeni uretim yapti', uretim().length === uretimOnce, uretim().length - uretimOnce);
+        } }
+      console.log('Teeinblue cagrilari:', TIB.tools.length, JSON.stringify(TIB.tools.reduce((a, x) => { a[x.name] = (a[x.name] || 0) + 1; return a; }, {})), '| oturum:', TIB.inits);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

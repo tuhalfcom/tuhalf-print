@@ -11,7 +11,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { JsonStore } = require('./store');
-const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, localCopies } = require('./downloader');
+const { runDownload, findStale, replaceDesign, fetchOrderDetails, fetchPayStatuses, holdReason, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText, printItems, fetchOrderDesigns, fetchDesign, localCopies } = require('./downloader');
 const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
@@ -23,6 +23,8 @@ const Kod = require('./kod');
 const Paket = require('./paket');
 const Yazdir = require('./yazdir');
 const Hazir = require('./hazir');
+const Ty = require('./trendyol');
+const Tib = require('./teeinblue');
 const { labelPdf } = require('./etiket');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -58,6 +60,9 @@ function defaults() {
     autoPrint: { enabled: false, time: '06:30', printer: 'b', max: 5, deviceA: '', deviceB: '' },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
+    // Trendyol siparislerinin baski dosyasini Teeinblue uretir: Teeinblue paneli > AI Connection (MCP) > "mcp:access" yetkili token.
+    // tibUrl: paneldeki "Endpoint URL" farkliysa (bos = https://mcp.teeinblue.com/mcp)
+    trendyol: { tibToken: '', tibUrl: '' },
     photoshopPath: '', schema: 5,
     station: '', roles: { download: true }, sound: true, autoUpdate: true,
   };
@@ -118,7 +123,13 @@ function publicStatus() { return { ...status, platform: process.platform, versio
 function notify(title, body) { try { if (Notification.isSupported()) new Notification({ title, body, icon: ICON }).show(); } catch { /* */ } }
 
 // ---------------- Odeme durumu (havale bekleyen / iptal siparisler basilmaz) ----------------
-function holdOf(no) { if (!no) return null; const sr = sorunluOf(no); if (sr) return 'Sorunlu' + (sr.not ? ': ' + sr.not : ''); return holdReason((state.data.pay || {})[no]); }
+function holdOf(no) { if (!no) return null; const sr = sorunluOf(no); if (sr) return 'Sorunlu' + (sr.not ? ': ' + sr.not : ''); return tyHold(no) || holdReason((state.data.pay || {})[no]); }
+// Trendyol kayitlari (asagida "Trendyol"): siparis no -> kayit. Silinen kayit 30 gun "silindi" olarak durur.
+const tyAll = () => state.data.trendyol || {};
+const tyAny = (no) => tyAll()[Number(no)] || null;
+const tyOf = (no) => { const r = tyAny(no); return r && !r.del ? r : null; };
+// Silinmis siparisin ve duzeltmesi suren siparisin eski dosyasi dizilmez, sayfasi basilmaz
+const tyHold = (no) => { const r = tyAny(no); return !r ? null : r.del ? 'Trendyol siparişi silindi' : Ty.stale(r) ? 'Trendyol: düzeltilen tasarım hazırlanıyor' : null; };
 
 // ---------- Sorunlu siparisler (musteri degisiklik istedi / yazim hatasi) ----------
 // Liste etiket sunucusunda tutulur: telefondan ve programdan eklenir, tum bilgisayarlar ayni listeyi gorur.
@@ -278,8 +289,8 @@ async function refreshHeld(skip) {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return;
   const nos = new Set();
-  for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (it.order && !(skip && skip.has(it.order))) nos.add(it.order);
-  for (const s of F.listSheets(root)) if (!(state.data.printed || {})[s.path]) for (const i of (s.meta && s.meta.items) || []) { const no = Number(i.order); if (!i.card && no && !(skip && skip.has(no))) nos.add(no); }
+  for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (it.order && !(skip && skip.has(it.order)) && !tyAny(it.order)) nos.add(it.order);
+  for (const s of F.listSheets(root)) if (!(state.data.printed || {})[s.path]) for (const i of (s.meta && s.meta.items) || []) { const no = Number(i.order); if (!i.card && no && !(skip && skip.has(no)) && !tyAny(no)) nos.add(no); }
   if (nos.size) updatePay(await fetchPayStatuses(config.data, Array.from(nos)));
 }
 
@@ -385,19 +396,22 @@ let sharedCache = null, sharedMtime = 0, sharedWarnAt = 0;
 function syncShared() {
   const root = downloadDir();
   if (!root || !fs.existsSync(root)) return false;
-  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length, state.data.tekrar]);
+  const sig = () => JSON.stringify([state.data.printed, state.data.labelsPrinted, state.data.packed, state.data.arranged, (state.data.downloaded || []).length, state.data.tekrar,
+    Object.entries(state.data.trendyol || {}).map(([k, r]) => [k, r && r.at])]);
   try {
     const before = sig();
     const L = { downloaded: state.data.downloaded || [], printed: state.data.printed || {}, printedOff: state.data.printedOff || {},
       labels: state.data.labelsPrinted || {}, labelsOff: state.data.labelsOff || {}, packed: state.data.packed || {}, packedOff: state.data.packedOff || {},
-      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0, tekrar: state.data.tekrar || {} };
+      arranged: state.data.arranged || {}, arrangedAt: state.data.arrangedAt || 0, tekrar: state.data.tekrar || {}, trendyol: state.data.trendyol || {} };
+    const tyBefore = state.data.trendyol || {};
     const { S, L: out } = Shared.merge(Shared.read(root), L, { root, station: stationName(), roles: config.data.roles || {}, version: app.getVersion() });
     Shared.write(root, S);
     sharedMtime = Shared.mtime(root); sharedCache = S;
     Object.assign(state.data, { downloaded: out.downloaded.slice(-8000), printed: out.printed, printedOff: out.printedOff, printedBy: out.printedBy,
       labelsPrinted: out.labels, labelsOff: out.labelsOff, labelsBy: out.labelsBy, packed: out.packed, packedOff: out.packedOff, packedBy: out.packedBy,
-      arranged: out.arranged, arrangedAt: out.arrangedAt, tekrar: out.tekrar || {} });
+      arranged: out.arranged, arrangedAt: out.arrangedAt, tekrar: out.tekrar || {}, trendyol: out.trendyol || {} });
     state.save();
+    tyMark(tyBefore, state.data.trendyol);
     return before !== sig();
   } catch (e) {
     if (Date.now() - sharedWarnAt > 30 * 60000) { sharedWarnAt = Date.now(); log('warn', 'Ortak durum dosyası güncellenemedi: ' + e.message); }
@@ -493,7 +507,7 @@ function plan() {
   for (const it of all.items) { if (isShipped(it.order) && !tekrarAt(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; }
     // Paketlenmis siparis basilmis demektir, dizilmez (not karti sonradan eklenebilir, o dizilir)
     if (!it.note && packedDone(it.order) && !sorunluOf(it.order)) { packedSet.add(it.order); continue; }
-    const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order) }); else items.push(it); }
+    const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order), ty: !sorunluOf(it.order) && !!tyHold(it.order) }); else items.push(it); }
   // Kargo fisi yazdirilmis siparisler: sure = dosya fisten SONRA inmis (yeniden indirilmis), neredeyse kesin basilmis
   const lab = new Map();
   for (const it of items) {
@@ -633,7 +647,7 @@ function prepareStrips(jobSheets) {
         const pc = pieces.get(Number(i.order));
         const k = (pc && pc.index.get(`${i.urun || 0}-${i.copy || 1}`)) || 1;
         const portraitW = i.rotated ? i.hMm : i.wMm;
-        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1), tekrar: !!i.tekrar },
+        const st = Kod.makeStrip({ order: i.order, urun: i.urun, copy: i.copy, size: i.size, color: i.color, k, n: Math.max(k, (pc && pc.total) || 1), tekrar: !!i.tekrar, kanal: tyAny(i.order) ? 'TRENDYOL' : '' },
           { dpi, heightMm: strip.heightMm, maxWidthPx: Math.floor(((portraitW - 2 * strip.leftMm) * dpi) / 25.4) });
         if (!st) continue;
         const file = path.join(stripDir, `kod-${++stripCount}.png`);
@@ -1001,8 +1015,9 @@ const thumbAll = (list, getFile, setKey = 'thumb', width) => Promise.all(list.ma
 // ---------------- IPC ----------------
 const MASK = '••••••••';
 function safeConfig() {
-  const c = { ...config.data, kargo: { ...(config.data.kargo || {}) } };
+  const c = { ...config.data, kargo: { ...(config.data.kargo || {}) }, trendyol: { ...(config.data.trendyol || {}) } };
   c.clientSecret = c.clientSecret ? MASK : '';
+  c.trendyol.tibToken = c.trendyol.tibToken ? MASK : '';
   c.kargo.geliverToken = c.kargo.geliverToken ? MASK : '';
   c.kargo.codKey = c.kargo.codKey ? MASK : '';
   return c;
@@ -1080,6 +1095,7 @@ ipcMain.handle('order-info', async (_e, no) => {
   } catch (e) { out.fileError = e.message; }
   if (detailCache) out.order = (detailCache.data.orders || []).find((o) => o.no === no) || null;
   if (out.order) out.admin = shopAdminOrder(out.order.gid);
+  { const t = tyAny(no); if (t) out.trendyol = { name: t.name || '', msg: t.msg || '', createdAt: t.createdAt, by: t.by || '', deleted: !!t.del, items: (t.items || []).map((it) => ({ cname: it.cname, sizeLabel: it.sizeLabel || it.size, color: it.color, qty: it.qty, tname: it.tname || '', lines: it.lines || [] })) }; }
   // Gonderim adresi (Shopify'daki guncel hali)
   if (out.order && out.order.gid) { try { const a = await fetchOrderAddresses(config.data, [out.order.gid]); out.address = Object.values(a)[0] || null; } catch { /* */ } }
   try {
@@ -1120,6 +1136,7 @@ async function downloadByNo(list) {
     syncShared();
     const jobs = [];
     for (const no of nos) {
+      if (tyAny(no)) { rows.push({ no, state: 'hata', text: 'Trendyol siparişi: Trendyol ekranındaki “Yeniden bas” ile yeniden basılır' }); continue; }
       let o;
       try { o = await withTimeout(fetchOrderForPack(c, no), 15000, 'Shopify 15 saniyede yanıt vermedi'); }
       catch (e) { rows.push({ no, state: 'hata', text: String(e.message || e).slice(0, 140) }); continue; }
@@ -1351,6 +1368,8 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   if (remote) { updatePay(remote); noteAlerts(remote); }
   for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
   for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
+  // Trendyol siparisi Shopify'da yoktur: adi ve tarihi Trendyol kaydindan gelir (dosyasi inmis olanlar listede gorunur)
+  for (const r of rows.values()) { const t = r.onlyLocal ? tyAny(r.no) : null; if (t) { const d = new Date(t.createdAt || NaN); r.ty = true; r.name = t.name || ''; r.createdAt = isNaN(d) ? null : d.toISOString(); } }
   const list = Array.from(rows.values()).sort((a, b) => b.no - a.no);
   for (const r of list) { r.refreshedAt = (state.data.refreshed || {})[r.no] || null; const pk = packedOf(r.no); r.packedAt = pk ? pk.at : null; r.packedBy = pk ? pk.by : ''; r.tekrarAt = tekrarAt(r.no) || null; }
   packListCache = null;
@@ -2012,6 +2031,457 @@ ipcMain.handle('label-mark', (_e, keys, on) => {
 });
 ipcMain.handle('open-url', (_e, u) => { if (/^https:\/\//.test(String(u))) shell.openExternal(u); return true; });
 
+// ---------------- Trendyol ----------------
+// Trendyol, Teeinblue ile konusmaz: musterinin istedigi isim / numara siparisten sonra mesajla gelir. Personel bunlari
+// "Trendyol" ekranina yazar; baski dosyasini Teeinblue uretir (deneme baskisi), dosya BASKI klasorune iner ve diger
+// siparisler gibi dizilir, basilir, paketlenir. Kargo barkodu Trendyol panelinden yazdirilir.
+// Kayitlar ortak durum dosyasinda tutulur (trendyol.js): hangi bilgisayarda yazildiysa digerleri de gorur.
+const tibToken = () => String(((config.data.trendyol || {}).tibToken) || '').trim();
+const tibUrl = () => String(((config.data.trendyol || {}).tibUrl) || '').trim();
+const tibOn = () => !!tibToken();
+let tibClient = null, tibKey = '';
+const tibCache = new Map();   // anahtar -> { at, p }
+function tib() {
+  const t = tibToken();
+  if (!t) throw new Tib.TeeinblueError('Teeinblue bağlı değil. Tercihler › Trendyol bölümüne Teeinblue token’ını girin.', 'token-yok');
+  const key = t + '\n' + tibUrl();
+  if (!tibClient || tibKey !== key) { tibClient = Tib.createClient({ token: t, url: tibUrl() }, { version: app.getVersion() }); tibKey = key; tibCache.clear(); }
+  return tibClient;
+}
+function tibCached(key, ttl, fn) {
+  const c = tibCache.get(key);
+  if (c && Date.now() - c.at < ttl) return c.p;
+  const p = Promise.resolve().then(fn);
+  tibCache.set(key, { at: Date.now(), p });
+  p.catch(() => { const x = tibCache.get(key); if (x && x.p === p) tibCache.delete(key); });
+  return p;
+}
+const tyErr = (e) => (e instanceof Tib.TeeinblueError ? Tib.hint(e) : 'İşlem yapılamadı: ' + String((e && e.message) || e).slice(0, 200));
+const tyCampaigns = () => tibCached('urunler', 15 * 60000, () => Tib.campaigns(tib()));
+const tyCampaign = (cid) => tibCached('urun:' + Number(cid), 10 * 60000, () => Tib.campaign(tib(), cid, config.data.colorWords));
+const tyForm = (aid) => tibCached('form:' + Number(aid), 10 * 60000, () => Tib.form(tib(), aid));
+
+// Kaydi gunceller (once diger bilgisayarlarin degisikligi alinir). fn(kaydin kopyasi | null) -> yeni kayit | null (degisiklik yok)
+function tyUpdate(no, fn) {
+  no = Number(no);
+  syncShared();
+  const cur = tyAny(no);
+  const next = fn(cur ? JSON.parse(JSON.stringify(cur)) : null);
+  if (!next) return cur;
+  next.at = Math.max(Date.now(), cur && cur.at ? cur.at + 1 : 0);
+  state.data.trendyol = { ...tyAll(), [no]: next };
+  state.save(); syncShared();
+  packListCache = null;
+  return next;
+}
+// Siparisin yereldeki tasarim dosyalari (not karti haric): siradaki ve dizilmis
+function tyLocal(no, groups) {
+  const out = [], root = downloadDir();
+  if (!groups && (!root || !fs.existsSync(root))) return out;
+  for (const g of groups || F.listOrders(root, 120)) for (const f of g.files) {
+    if (!f.info || f.info.order !== Number(no)) continue;
+    out.push({ stem: f.name.replace(/\.[^.]+$/, '').replace(/-Kopya\d+$/, ''), name: f.name, path: f.path, status: f.status, mtime: f.mtime });
+  }
+  return out;
+}
+
+// ---------- Teeinblue isleri ----------
+const tyStarting = new Set();
+// Tasarimi henuz baslatilmamis urunler icin Teeinblue'da baski isi acar (her is gunluk sinirdan 1 kullanir)
+async function tyStart(no) {
+  no = Number(no);
+  const rec = tyOf(no);
+  if (!rec || !tibOn()) return;
+  for (const it of rec.items) {
+    const key = `${no}:${it.id}:${it.sig}`;
+    if (Ty.designState(it) !== 'yok' || tyStarting.has(key)) continue;
+    tyStarting.add(key);
+    let res = null, err = '';
+    try { res = await Tib.startDesign(tib(), { campaignId: it.cid, variantId: it.vid, artworkId: it.aid, templateId: it.tid, values: it.values }); }
+    catch (e) { err = tyErr(e); }
+    finally { tyStarting.delete(key); }
+    tyUpdate(no, (cur) => {
+      const x = cur && !cur.del && cur.items.find((y) => y.id === it.id);
+      if (!x || x.sig !== it.sig) return null;   // bu arada yeniden duzeltilmis
+      Object.assign(x, { did: res ? res.id : '', dsig: x.sig, dstat: res ? 'bekliyor' : 'hata', derr: err, durl: '', dat: Date.now() });
+      return cur;
+    });
+    if (!res) { log('warn', `Trendyol #${no}: baskı dosyası başlatılamadı. ${err}`); notify(`Trendyol #${no}`, 'Baskı dosyası başlatılamadı: ' + err); }
+  }
+}
+// Bekleyen islerin sonucunu sorar. true: bir sey degisti. Teeinblue'ya ulasilamazsa tyNet artar (izleme araligi acilir).
+let tyNet = 0, tyAuthWarn = 0;
+async function tyPoll() {
+  if (!tibOn()) return false;
+  let changed = false, asked = 0, failed = 0;
+  try {
+    for (const rec of Object.values(tyAll())) {
+      if (!rec || rec.del) continue;
+      for (const it of rec.items || []) {
+        if (Ty.designState(it) !== 'bekliyor' || !it.did) continue;
+        // Kaydi yazan bilgisayar sorar; o kapaliysa 5 dakika sonra token'i olan diger bilgisayar devralir
+        if (rec.by !== stationName() && Date.now() - (it.dat || 0) < 5 * 60000) continue;
+        let d;
+        asked++;
+        try { d = await Tib.design(tib(), it.did); }
+        catch (e) {
+          failed++;
+          if (e.code !== 'yetki' && e.code !== 'adres') continue;   // ag hatasi: sonraki turda
+          if (Date.now() - tyAuthWarn > 30 * 60000) { tyAuthWarn = Date.now(); log('warn', e.code === 'adres' ? 'Trendyol: bekleyen baskı dosyaları alınamıyor. ' + tyErr(e) : 'Trendyol: Teeinblue token’ı kabul edilmedi; bekleyen baskı dosyaları alınamıyor. Tercihler › Trendyol bölümünden token’ı yenileyin.'); }
+          failed = asked = 99; return changed;
+        }
+        if (d.status === 'bekliyor' && Date.now() - (it.dat || 0) < 80 * 60000) continue;
+        const ok = d.status === 'hazir' && /^https:\/\//i.test(d.designs[0].url);
+        const err = ok ? '' : d.status === 'bekliyor' ? 'Teeinblue baskı dosyasını 80 dakikada bitirmedi.' : d.error || 'Teeinblue baskı dosyasını üretemedi.';
+        tyUpdate(rec.no, (cur) => {
+          const x = cur && !cur.del && cur.items.find((y) => y.id === it.id);
+          if (!x || x.did !== it.did || x.dstat !== 'bekliyor') return null;
+          Object.assign(x, ok ? { dstat: 'hazir', derr: '', durl: d.designs[0].url, dw: d.designs[0].w, dh: d.designs[0].h } : { dstat: 'hata', derr: err, durl: '' });
+          return cur;
+        });
+        changed = true;
+        if (ok) { tyDirty.add(rec.no); if (d.designs.length > 1) log('warn', `Trendyol #${rec.no}: Teeinblue ${d.designs.length} baskı dosyası üretti; ilki kullanıldı.`); }
+        else { log('warn', `Trendyol #${rec.no}: baskı dosyası üretilemedi. ${err}`); notify(`Trendyol #${rec.no}`, 'Baskı dosyası üretilemedi: ' + err); }
+      }
+    }
+    return changed;
+  } finally { tyNet = asked && failed === asked ? Math.min(tyNet + 1, 6) : 0; }
+}
+
+// ---------- Dosyalar: kayit ile BASKI klasorunu esitle ----------
+const tyDirty = new Set();    // dosyalarina bakilacak siparisler
+const tyLeft = new Map();     // no -> sayfaya dizilmis oldugu icin kaldirilamayan eski dosya sayisi (sayfa bozulunca yeniden bakilir)
+const tyWarned = new Set();   // ayni dosya icin uyari bir kez yazilir
+const tyDlErr = new Map();    // no -> son indirme hatasi (ekranda gosterilir)
+const tyFail = new Map();     // no -> { n, at }: ust uste basarisiz indirme (araligi acarak yeniden denenir)
+const tyFailed = (no, e) => { const f = tyFail.get(no) || { n: 0, at: 0 }; tyFail.set(no, { n: f.n + 1, at: Date.now() }); tyDlErr.set(no, String((e && e.message) || e).slice(0, 160)); };
+const tyOk = (no) => { tyFail.delete(no); tyDlErr.delete(no); };
+const tyWaits = (no) => { const f = tyFail.get(no); return !!f && f.n >= 2 && Date.now() - f.at < Math.min(10 * 60000, 15000 * 2 ** f.n); };
+async function tySync(no) {
+  no = Number(no);
+  const root = downloadDir(), rec0 = tyAny(no);
+  if (!root || !rec0) return true;
+  if (!fs.existsSync(root)) return false;   // klasore su an ulasilamiyor (ag surucusu): sonraki turda
+  // Dosyayi indirme yapan bilgisayar ya da kaydi yazan bilgisayar indirir (klasor ortak: kilit ayni dosyanin iki kez inmesini onler)
+  if ((config.data.roles || {}).download === false && rec0.by !== stationName()) return true;
+  if (!Ty.filePlan(rec0, tyLocal(no)).length) { tyLeft.delete(no); return true; }
+  if (purging || status.job) return false;   // sayfa hazirlaniyor: sonraki turda
+  if (!Shared.lock(root, 'sayfa-hazirlama', stationName()).ok) return false;
+  const got = new Map();   // urun kimligi -> { stem, sig }: bu turda dosyasi yerine konan urunler
+  let left = 0, fresh = false;
+  purging = true;
+  try {
+    syncShared();
+    const rec = tyAny(no), local = tyLocal(no);
+    const acts = Ty.filePlan(rec, local);   // kilit alindiktan sonraki durum (baska bilgisayar indirmis olabilir)
+    const sheets = F.listSheets(root), printed = state.data.printed || {};
+    const arranged = { ...(state.data.arranged || {}) }, before = JSON.stringify(arranged);
+    const onSheets = (name) => { const on = sheets.filter((s) => ((s.meta && s.meta.items) || []).some((i) => i.fileName === name)); return { todo: on.filter((s) => !printed[s.path]).map((s) => s.name), done: on.filter((s) => printed[s.path]).map((s) => s.name) }; };
+    const warn = (key, title, msg) => { if (tyWarned.has(key)) return; tyWarned.add(key); log('warn', `${title}. ${msg}`); notify(title, msg); };
+    for (const a of acts) {
+      if (a.op === 'download') {
+        try {
+          const it = rec.items[a.i], sub = F.sizeDirName(it.size), day = path.join(root, F.orderDayFolderName(rec.createdAt));
+          await fetchDesign({ url: a.url, dir: sub ? path.join(day, sub) : day, stem: a.stem, trash });
+          got.set(a.id, { stem: a.stem, sig: a.sig }); tyOk(no);
+        } catch (e) { tyFailed(no, e); }
+      } else if (a.op === 'replace') {
+        // Ayni adla eski tasarim duruyor (duzeltme): yenisi tam inmeden eskisine dokunulmaz. Dizilmis ama basilmamis sayfadaysa
+        // dosya yerinde degisir (sayfa "tasarimi guncellendi" diye basilmaz, yeniden dizilir); basilmissa yeniden siraya girer.
+        const fs1 = local.filter((x) => x.stem === a.stem), f = fs1.find((x) => x.status === 'pending') || fs1.sort((x, y) => y.mtime - x.mtime)[0];
+        const { todo, done } = onSheets(f.name);
+        try {
+          const changed = await replaceDesign({ order: no, stem: a.stem, url: a.url, local: { name: f.name, path: f.path, mtime: f.mtime, done: f.status === 'arranged' } }, { trash, requeue: !todo.length });
+          if (changed && f.status === 'arranged' && !todo.length) delete arranged[f.name];
+          got.set(a.id, { stem: a.stem, sig: a.sig }); tyOk(no);
+          if (changed) {
+            fresh = true;
+            if (todo.length) warn(`${f.name}|${a.sig}|t`, `Trendyol #${no} düzeltildi`, `${todo.join(', ')} sayfasında eski hali duruyor: o sayfayı basmayın, “Baskı al” ekranından yeniden dizin.`);
+            else if (done.length) warn(`${f.name}|${a.sig}|d`, `Trendyol #${no} düzeltildi`, `Eski hali ${done.join(', ')} ile basılmıştı: o baskıyı ayırın. Yenisi dizilecek tasarımlara eklendi.`);
+          }
+        } catch (e) { tyFailed(no, e); }
+      } else if (a.op === 'remove') {
+        if (a.status === 'pending') { try { await trash(a.path); delete arranged[a.name]; } catch { left++; } continue; }
+        // Sayfaya dizilmis dosya yerinde kalir (sayfanin kaydi bozulmasin); personel uyarilir
+        const { todo, done } = onSheets(a.name);
+        if (todo.length) left++;
+        const what = !rec || rec.del ? 'silindi' : 'değiştirildi';
+        if (todo.length) warn(`${a.name}|${todo.join()}`, `Trendyol #${no} ${what}`, `Eski baskı dosyası ${todo.join(', ')} sayfasında duruyor: o sayfayı basmayın, “Baskı al” ekranından yeniden dizin.`);
+        else if (done.length) warn(`${a.name}|d`, `Trendyol #${no} ${what}`, `Eski hali ${done.join(', ')} ile basılmıştı: o baskıyı ayırın.`);
+      }
+    }
+    if (fresh) state.data.refreshed = { ...(state.data.refreshed || {}), [no]: Date.now() };
+    if (JSON.stringify(arranged) !== before) { state.data.arranged = arranged; state.data.arrangedAt = Date.now(); }
+    state.save();
+    // Dosyasi yerine konan urunler kayda islenir (kilit birakilmadan: diger bilgisayar ayni dosyayi yeniden indirmesin)
+    if (got.size) {
+      const r = tyUpdate(no, (cur) => {
+        if (!cur || cur.del) return null;
+        let ch = false;
+        for (const it of cur.items) { const g = got.get(it.id); if (g && (it.fstem !== g.stem || it.fsig !== g.sig)) { it.fstem = g.stem; it.fsig = g.sig; ch = true; } }
+        return ch ? cur : null;
+      });
+      if (r && !r.del && !Ty.stale(r)) {
+        log('ok', `Trendyol #${no}: baskı dosyası hazır${r.name ? ' (' + r.name + ')' : ''}. Dizilecek tasarımlara eklendi.`);
+        notify(`Trendyol #${no} hazır`, `Baskı dosyası indi${r.name ? ' (' + r.name + ')' : ''}; dizilecek tasarımlara eklendi.`);
+      }
+    } else syncShared();
+  } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
+  if (left) tyLeft.set(no, left); else tyLeft.delete(no);
+  packListCache = null;
+  send('refresh');
+  const rest = Ty.filePlan(tyAny(no), tyLocal(no));
+  return !rest.some((a) => a.op !== 'remove' || a.status === 'pending');   // geriye yalnizca dizilmis eski dosya kaldiysa is bitmistir (tyLeft izler)
+}
+
+// ---------- Izleme: bekleyen isler ve dosyalar ----------
+let tyTimer = null, tyBusy = false, tySlow = 0;
+function tyWork() {
+  if (tyDirty.size) return 'hizli';
+  let mine = false;
+  for (const r of Object.values(tyAll())) if (r && !r.del) for (const it of r.items || []) { const s = Ty.designState(it); if (s === 'bekliyor' || (s === 'yok' && r.by === stationName())) mine = true; }
+  return mine && tibOn() ? 'hizli' : tyLeft.size ? 'yavas' : '';
+}
+function tyArm(ms) {
+  clearTimeout(tyTimer); tyTimer = null;
+  const w = tyWork();
+  if (!w) return;
+  // Teeinblue'ya ulasilamiyorsa aralik acilir: 15 sn, 30 sn, 1 dk ... en cok 5 dk
+  tyTimer = setTimeout(tyTick, ms != null ? ms : w === 'hizli' ? Math.min(5 * 60000, 15000 * 2 ** (tyDirty.size ? 0 : tyNet)) : 60000);
+}
+const tyKick = () => tyArm(400);
+async function tyTick() {
+  if (tyBusy) return;
+  tyBusy = true;
+  try {
+    // yarida kalmis kayit (program kapanmis): bu bilgisayarin yazdigi, isi hic baslamamis urunler
+    for (const r of Object.values(tyAll())) if (r && !r.del && r.by === stationName() && (r.items || []).some((it) => Ty.designState(it) === 'yok')) await tyStart(r.no);
+    if (await tyPoll()) send('refresh');
+    // sayfaya dizilmis eski dosyasi kalanlara dakikada bir bakilir (sayfa yeniden dizildiyse dosya kaldirilir)
+    if (tyLeft.size && Date.now() - tySlow > 55000) { tySlow = Date.now(); for (const no of tyLeft.keys()) tyDirty.add(no); }
+    for (const no of [...tyDirty]) {
+      if (tyWaits(no)) continue;
+      let ok = false;
+      try { ok = await tySync(no); }
+      catch (e) { if (!tyFail.has(no)) log('warn', `Trendyol #${no}: dosyalar düzenlenemedi (${e.message}); yeniden denenecek.`); tyFailed(no, e); }   // araligi acarak yeniden denenir
+      if (ok) tyDirty.delete(no);
+    }
+  } catch (e) { log('warn', 'Trendyol işleri izlenemedi: ' + e.message); }
+  finally { tyBusy = false; tyArm(); }
+}
+// Baska bilgisayarda degisen kayitlarin dosyalarina da bakilir
+function tyMark(before, after) {
+  let any = false;
+  for (const [k, r] of Object.entries(after || {})) if (!before || !before[k] || before[k].at !== r.at) { tyDirty.add(Number(k)); any = true; }
+  if (any) tyArm(tyBusy ? undefined : 1500);
+}
+
+// ---------- Ekran ----------
+async function tyRows() {
+  const root = downloadDir(), exists = !!root && fs.existsSync(root);
+  const recs = Object.values(tyAll()).filter((r) => r && !r.del).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)).slice(0, 300);
+  const groups = exists && recs.length ? F.listOrders(root, 120) : [];
+  const idx = exists && recs.length ? F.sheetIndex(root, state.data.printed) : new Map();
+  const rows = recs.map((rec) => {
+    const local = tyLocal(rec.no, groups), stems = Ty.stemsOf(rec);
+    const items = rec.items.map((it, i) => {
+      const fs1 = local.filter((x) => x.stem === stems[i]);
+      const f = fs1.find((x) => x.status === 'pending') || fs1.sort((a, b) => b.mtime - a.mtime)[0] || null;
+      const sh = f ? idx.get(f.name) || [] : [];
+      const ds = Ty.designState(it), given = Ty.delivered(it, stems[i]);
+      const printed = !!f && given && f.status === 'arranged' && sh.length > 0 && sh.every((x) => x.printedAt);
+      // bekliyor: Teeinblue hazirliyor · iniyor: dosya indiriliyor · sirada: dizilecek · dizildi: sayfada, basilmadi · basildi
+      // yok: dosyasi yerine konmustu, klasorde artik yok (kendiliginden yeniden inmez)
+      const state1 = ds === 'hata' ? 'hata' : ds !== 'hazir' ? 'bekliyor' : !given ? 'iniyor' : !f ? 'yok' : f.status === 'pending' ? 'sirada' : printed ? 'basildi' : 'dizildi';
+      return { id: it.id, cname: it.cname, size: it.size, sizeLabel: it.sizeLabel || it.size, frame: Paket.frameOf(it.color), qty: it.qty, tname: it.tname, lines: it.lines || [],
+        state: state1, error: ds === 'hata' ? it.derr || 'Baskı dosyası üretilemedi.' : state1 === 'iniyor' ? tyDlErr.get(rec.no) || '' : '', since: it.dat || rec.at, old: !!f && !given,
+        sheets: sh.map((x) => x.sheet), file: f ? f.path : '', fileName: f ? f.name : '' };
+    });
+    return { no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by, packed: packedOf(rec.no), tekrar: !!tekrarAt(rec.no), sorunlu: !!sorunluOf(rec.no), items };
+  });
+  await thumbAll(rows.flatMap((r) => r.items).filter((x) => x.file), (x) => x.file);
+  return rows;
+}
+ipcMain.handle('ty-list', async () => { try { return { on: tibOn(), rows: await tyRows() }; } catch (e) { return { on: tibOn(), rows: [], error: e.message }; } });
+ipcMain.handle('ty-products', async (_e, q) => {
+  try {
+    const all = await tyCampaigns();
+    const sku = Ty.parseSku(q);
+    if (sku) { const c = all.find((x) => x.id === sku.cid); if (c) return { list: [c], sku, total: all.length }; }
+    return { list: Ty.search(all, q, 8), total: all.length };
+  } catch (e) { return { error: tyErr(e), list: [] }; }
+});
+ipcMain.handle('ty-product', async (_e, cid) => {
+  try {
+    const c = await tyCampaign(cid);
+    const variants = c.variants.filter((v) => /^\d+(?:\.\d+)?x\d+(?:\.\d+)?$/.test(v.size)).map((v) => ({ ...v, frame: Paket.frameOf(v.color) }));
+    if (!variants.length) return { error: 'Bu ürünün Teeinblue’da ebat / çerçeve seçeneği yok.' };
+    if (c.artworks.length !== 1) return { error: c.artworks.length ? 'Bu üründe birden fazla tasarım var; bu ekrandan hazırlanamıyor.' : 'Bu ürüne Teeinblue’da tasarım bağlanmamış.' };
+    return { id: c.id, name: c.name, variants, aid: c.artworks[0], form: await tyForm(c.artworks[0]) };
+  } catch (e) { return { error: tyErr(e) }; }
+});
+ipcMain.handle('ty-visible', async (_e, o) => { try { return { visible: await Tib.visibility(tib(), o.aid, o.tid, o.values) }; } catch (e) { return { error: tyErr(e) }; } });
+ipcMain.handle('ty-get', (_e, no) => { const r = tyOf(no); return r ? { rec: { no: r.no, name: r.name, msg: r.msg, items: r.items.map((it) => ({ id: it.id, cid: it.cid, cname: it.cname, vid: it.vid, tid: it.tid, values: it.values, qty: it.qty })) }, packed: !!packedOf(r.no) } : { error: 'Bu kayıt bulunamadı (silinmiş olabilir).' }; });
+let tySaving = false;
+ipcMain.handle('ty-save', async (_e, input) => {
+  if (tySaving) return { error: 'Önceki kayıt işleniyor; birkaç saniye sonra yeniden deneyin.' };
+  tySaving = true;
+  try {
+    const no = Ty.parseNo(input && input.no);
+    if (!no) return { error: `Trendyol sipariş numarası ${Ty.NO_MIN}-${Ty.NO_MAX} rakamdır. Numarayı Trendyol panelindeki siparişten kopyalayın.`, field: 'no' };
+    if (!tibOn()) return { error: 'Teeinblue bağlı değil. Tercihler › Trendyol bölümüne Teeinblue token’ını girin.' };
+    const root = downloadDir();
+    if (!root) return { error: 'İndirme klasörü ayarlanmamış (Tercihler).' };
+    syncShared();
+    const old = tyAny(no);
+    if (old && !old.del && !input.edit) return { error: `Bu numarayla kayıt var${old.name ? ' (' + old.name + ')' : ''}. Listede “Düzelt”e basın.`, field: 'no', exists: true };
+    if (input.edit && (!old || old.del)) return { error: 'Bu kayıt silinmiş; pencereyi kapatıp yeniden ekleyin.' };
+    // Urunler Teeinblue'daki guncel haliyle dogrulanir (ebat, cerceve, alanlar)
+    const items = [];
+    for (const x of (input.items || [])) {
+      const c = await tyCampaign(x.cid);
+      const v = c.variants.find((y) => y.id === Number(x.vid));
+      if (!v) return { error: `“${c.name}” için ebat ve çerçeve seçin.` };
+      if (c.artworks.length !== 1) return { error: `“${c.name}” bu ekrandan hazırlanamıyor (Teeinblue’da tek tasarımı olmalı).` };
+      const form = await tyForm(c.artworks[0]);
+      const t = form.templates.find((y) => y.id === String(x.tid)) || (form.templates.length === 1 ? form.templates[0] : null);
+      if (!t) return { error: `“${c.name}” için “${form.selector.label}” seçin.` };
+      if (t.blocked.length) return { error: `“${c.name}” bu ekrandan hazırlanamıyor: ${t.blocked.join(', ')} gerekiyor.` };
+      const shown = Array.isArray(x.shown) ? new Set(x.shown.map(String)) : null;
+      const values = {}, lines = [];
+      for (const f of t.fields) {
+        if (shown ? !shown.has(f.id) : !f.visible) continue;   // kosullu alan gizliyse gonderilmez
+        const raw = (x.values || {})[f.id];
+        if (f.type === 'toggle') { values[f.id] = !!raw; if (raw) lines.push([f.label, 'Evet']); continue; }
+        const val = String(raw == null ? '' : raw).trim();
+        if (f.type === 'select') {
+          const o = f.options.find((y) => y.value === val);
+          if (!o) { if (f.required || val) return { error: `“${f.label}” için listeden seçim yapın.` }; continue; }
+          values[f.id] = o.value; lines.push([f.label, o.name]); continue;
+        }
+        if (!val && f.required) return { error: `“${f.label}” boş bırakılamaz.` };
+        if (val.length > 300) return { error: `“${f.label}” çok uzun.` };
+        values[f.id] = val; if (val) lines.push([f.label, val]);
+      }
+      items.push({ id: x.id, cid: c.id, cname: c.name, vid: v.id, size: v.size, color: v.color, sizeLabel: v.sizeLabel, colorLabel: v.colorLabel, aid: c.artworks[0],
+        tid: t.id, tname: form.selector.shown ? t.name : '', values, lines, qty: x.qty });
+    }
+    const b = Ty.build({ no, name: input.name, msg: input.msg, items }, old, { station: stationName() });
+    if (b.error) return { error: b.error };
+    const rec = b.rec;
+    // Dosyasi uretilmis bir urunun tasarimi degisti: eldeki baski (varsa) eskidi
+    const fixed = rec.items.some((it) => it.fstem && it.fsig !== it.sig);
+    if (fixed) rec.fixedAt = Date.now(); else if (old && !old.del && old.fixedAt) rec.fixedAt = old.fixedAt;
+    const needs = rec.items.filter((it) => Ty.designState(it) === 'yok').length;
+    // Paketlenmis siparis duzeltiliyorsa yeni baski "tekrar baski" olarak dizilir (yoksa paketlenmis siparis dizilmez)
+    if (needs && packedOf(no)) {
+      const a = await ask({ type: 'question', title: 'Bu sipariş paketlenmiş', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', 'Düzelt ve yeniden bas'],
+        message: `Trendyol #${no} ${Paket.gunSaat(packedOf(no).at)} paketlenmiş. Düzeltilirse yeni baskı dosyası hazırlanır ve tekrar baskı olarak dizilir.`,
+        detail: 'Paketteki eski baskıyı çıkarıp yenisini koymanız gerekir. Paket kargoya verildiyse yeniden gönderilecek demektir.' });
+      if (a.response !== 1) return { canceled: true };
+      syncShared();
+      state.data.tekrar = { ...(state.data.tekrar || {}), [no]: Date.now() }; state.save();
+    }
+    tyUpdate(no, () => rec);
+    log('ok', `Trendyol #${no}${rec.name ? ' (' + rec.name + ')' : ''} ${old && !old.del ? 'düzeltildi' : 'eklendi'}` + (needs ? `; ${needs} baskı dosyası Teeinblue’da hazırlanıyor.` : '.'));
+    tyDirty.add(no);
+    await tyStart(no);
+    tyKick();
+    send('refresh');
+    return { ok: true, no, needs };
+  } catch (e) { return { error: tyErr(e) }; }
+  finally { tySaving = false; }
+});
+// Uretilemeyen (ya da dosyasi indirilemeyen) tasarimi Teeinblue'da yeniden baslatir
+ipcMain.handle('ty-retry', async (_e, no, id) => {
+  try {
+    no = Number(no);
+    if (!tibOn()) return { error: 'Teeinblue bağlı değil (Tercihler › Trendyol).' };
+    const r = tyUpdate(no, (cur) => {
+      const x = cur && !cur.del && cur.items.find((y) => y.id === id);
+      if (!x || Ty.designState(x) === 'bekliyor') return null;
+      for (const k of Ty.DESIGN_KEYS) delete x[k];
+      return cur;
+    });
+    if (!r || r.del) return { error: 'Bu kayıt bulunamadı.' };
+    tyOk(no);
+    await tyStart(no); tyKick(); send('refresh');
+    return { ok: true };
+  } catch (e) { return { error: tyErr(e) }; }
+});
+// Basilmis (ya da klasorden silinmis) tasarimi yeniden dizilecekler arasina koyar: kirik / kayip giden siparis, yanlis kesilen baski
+ipcMain.handle('ty-requeue', async (_e, no, id) => {
+  no = Number(no);
+  const root = downloadDir(), rec = tyOf(no);
+  if (!rec || !root) return { error: 'Bu kayıt bulunamadı.' };
+  const i = rec.items.findIndex((y) => y.id === id), it = rec.items[i];
+  if (!it || Ty.designState(it) !== 'hazir' || !it.durl) return { error: 'Bu ürünün baskı dosyası henüz hazır değil.' };
+  if (status.job || purging) return { error: 'Sayfa hazırlanıyor, bitince tekrar deneyin.' };
+  const pk = packedOf(no);
+  // Dosya klasorde yoksa (dosyalar resetlenmis ya da elle silinmis) bu bir "yeniden indir"dir; varsa "yeniden bas"
+  const stem0 = Ty.stemsOf(rec)[i], gone = !tyLocal(no).some((f) => f.stem === stem0);
+  const a = await ask({ type: 'question', title: gone ? 'Dosya yeniden indirilsin mi?' : 'Yeniden basılsın mı?', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', gone ? 'Yeniden indir' : 'Yeniden bas'],
+    message: `Trendyol #${no}${rec.name ? ' · ' + rec.name : ''} — ${it.sizeLabel || it.size} ${Paket.frameOf(it.color).label || it.color}`,
+    detail: (gone ? 'Baskı dosyası klasörde yok. Yeniden iner ve dizilecek tasarımlara girer; daha önce basıldıysa bir kez daha basılır.' : 'Baskısı bozulan, kırık ya da kayıp giden sipariş için kullanın. Tasarım yeniden iner ve dizilecek tasarımlara girer.')
+      + (pk ? ' Sipariş paketlenmiş: “tekrar baskı” olarak dizilir, Paketleme ekranında yeniden paketlenir.' : '') });
+  if (a.response !== 1) return { canceled: true };
+  if (status.job || purging) return { error: 'Sayfa hazırlanıyor, bitince tekrar deneyin.' };
+  const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
+  if (!lk.ok) return { error: `Şu an “${lk.by}” bilgisayarı sayfa hazırlıyor. Bitince tekrar deneyin.` };
+  purging = true;
+  try {
+    syncShared();
+    const sheets = F.listSheets(root), printed = state.data.printed || {};
+    const openSheets = (name) => sheets.filter((x) => !printed[x.path] && ((x.meta && x.meta.items) || []).some((y) => y.fileName === name)).map((x) => x.name);
+    const arranged = { ...(state.data.arranged || {}) }, before = JSON.stringify(arranged);
+    const all = rec.items.map((y) => ({ size: y.size, color: y.color, qty: y.qty, url: y.durl || '' }));
+    const r = await fetchOrderDesigns({ root, no, createdAt: rec.createdAt, items: all, only: new Set([i]), arranged, trash, openSheets: pk ? null : openSheets });
+    if (JSON.stringify(arranged) !== before) { state.data.arranged = arranged; state.data.arrangedAt = Date.now(); }
+    if (pk && r.files.length) state.data.tekrar = { ...(state.data.tekrar || {}), [no]: Date.now() };
+    state.save(); syncShared();
+    if (!r.files.length) return { ok: true, onSheet: r.onSheet };
+  } catch (e) { return { error: 'Dosya indirilemedi: ' + String(e.message || e).slice(0, 140) + '. Bağlantı sorun değilse “Yeniden oluştur”a basın.' }; }
+  finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
+  const stem = Ty.stemsOf(rec)[i];
+  tyUpdate(no, (cur) => { const x = cur && !cur.del && cur.items.find((y) => y.id === id); if (!x || x.sig !== it.sig) return null; x.fstem = stem; x.fsig = x.sig; return cur; });
+  log('ok', `Trendyol #${no}: ${it.sizeLabel || it.size} tasarımı yeniden dizilecek tasarımlara eklendi${pk ? ' (tekrar baskı)' : ''}.`);
+  packListCache = null; send('refresh');
+  return { ok: true, tekrar: !!pk };
+});
+ipcMain.handle('ty-delete', async (_e, no) => {
+  no = Number(no);
+  const rec = tyOf(no);
+  if (!rec) return { ok: true };
+  const local = tyLocal(no), laid = local.filter((f) => f.status === 'arranged').length;
+  const a = await ask({ type: 'warning', danger: true, title: 'Trendyol siparişi silinsin mi?', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Sil'],
+    message: `#${no}${rec.name ? ' · ' + rec.name : ''}`,
+    detail: (local.length ? `Dizilmeyi bekleyen ${local.length - laid} baskı dosyası silinir.` + (laid ? ` ${laid} dosya bir sayfaya dizilmiş: o sayfa basılmadıysa “Baskı al” ekranından yeniden dizin.` : '') : 'Baskı dosyası henüz inmemiş.')
+      + '\nSipariş Trendyol’da iptal edildiyse ya da yanlış numarayla kaydedildiyse silin. Yazım hatası için silmeyin: “Düzelt”e basın.' });
+  if (a.response !== 1) return { canceled: true };
+  tyUpdate(no, (cur) => (cur ? { no, del: true, name: cur.name, by: stationName(), createdAt: cur.createdAt } : null));
+  log('warn', `Trendyol #${no}${rec.name ? ' (' + rec.name + ')' : ''} silindi.`);
+  tyDirty.add(no); tyKick(); send('refresh');
+  return { ok: true };
+});
+// Baglanti denemesi: kutuya yeni yazilan token henuz kaydedilmemis olabilir, o deger denenir (kaydedilmez, gunluge yazilmaz)
+ipcMain.handle('ty-test', async (_e, token, url) => {
+  const t = String(token || '').trim();
+  const use = t && t !== MASK ? t : tibToken();
+  if (!use) return { error: 'Önce Teeinblue token’ını yazın.' };
+  try {
+    const c = Tib.createClient({ token: use, url: url == null ? tibUrl() : String(url) }, { version: app.getVersion(), timeoutMs: 25000 });
+    const r = await c.call('list-campaigns-tool', { per_page: 1, fields: [] });
+    return { ok: true, total: Number(r.total) || 0 };
+  } catch (e) { return { error: tyErr(e) }; }
+});
+
+// Program acilinca: yarida kalan isler ve son kayitlarin dosyalari
+function tyBoot() {
+  const now = Date.now();
+  for (const r of Object.values(tyAll())) if (r && now - (r.at || 0) < (r.del ? 3 : 30) * 864e5) tyDirty.add(Number(r.no));
+  tyArm(9000);
+}
+
 // ---------------- Paketleme ----------------
 // Paket kapanirken son kontrol. Baskidaki kod okutulur (ya da siparis numarasi yazilir); siparisin O ANKI hali
 // Shopify'dan sorulur. Iptal, sorunlu, odemesi gelmemis, degismis, zaten paketlenmis siparis burada durur.
@@ -2105,10 +2575,14 @@ let lastPackInfo = null;   // az once sorulan siparis: kod okutulup fis hemen ya
 async function packInfo(no, scan) {
   no = Number(no);
   const c = config.data;
+  // Trendyol siparisi: Shopify'da aranmaz; urunleri programa yazilan kayittan, kargo barkodu Trendyol panelinden
+  syncShared();
+  const tyRec = tyAny(no);
   // 1) Siparisin o anki hali + sorunlu listesi (telefondan az once isaretlenmis olabilir: her seferinde sunucudan)
   let order = null, shopError = null;
   const sor = withTimeout(syncSorunlu(true), 6000).catch(() => {});
-  if (c.shop && c.clientId && c.clientSecret) { try { order = await withTimeout(fetchOrderForPack(c, no), 12000, 'Shopify 12 saniyede yanıt vermedi'); } catch (e) { shopError = String(e.message || e).slice(0, 120); } }
+  if (tyRec) { /* Shopify'da yok */ }
+  else if (c.shop && c.clientId && c.clientSecret) { try { order = await withTimeout(fetchOrderForPack(c, no), 12000, 'Shopify 12 saniyede yanıt vermedi'); } catch (e) { shopError = String(e.message || e).slice(0, 120); } }
   else shopError = 'Shopify bağlı değil';
   await sor;
   if (order) {
@@ -2119,7 +2593,8 @@ async function packInfo(no, scan) {
   // 2) Parcalar: Shopify'daki guncel urunler; ulasilamazsa indirilen dosyalar
   const files = packFiles(no);
   let pieces, missing = false, others = [];
-  if (order) ({ pieces, missing, others } = Paket.piecesFromOrder(no, order.lineItems, c.colorWords));
+  if (tyRec && !tyRec.del) { pieces = Paket.piecesFromItems(no, Ty.pieceItems(tyRec)); missing = Ty.unfinished(tyRec); }
+  else if (order) ({ pieces, missing, others } = Paket.piecesFromOrder(no, order.lineItems, c.colorWords));
   else pieces = Paket.piecesFromFiles(files);
   const stem = (n) => n.replace(/\.[^.]+$/, '').replace(/-Kopya\d+$/, '');
   const newest = (l) => l.sort((a, b) => b.mtime - a.mtime)[0] || null;
@@ -2133,19 +2608,26 @@ async function packInfo(no, scan) {
     p.thumb = (f && (await thumb(f.path, 480))) || (await previewThumb(perItem.get(p.urun)));
   }));
   // 3) Kargo ve karar
-  const cargo = await packCargo(no, order);
+  const cargo = tyRec ? { type: null, title: 'Trendyol' } : await packCargo(no, order);
   const packed = packedOf(no), tk = tekrarAt(no);
-  const v = Paket.verdict({ no, order, shopError, pieces, missing, localCount: files.length, scan, sorunlu: sorunluOf(no), packed, cargo, tekrar: tk });
+  // Duzeltilen tasarimin yeni hali basilmadan eldeki (eski) baski paketlenmesin
+  const ty = tyRec ? { deleted: !!tyRec.del, stale: Ty.stale(tyRec), fixedAt: tyRec.fixedAt || 0, oldPrint: !!tyRec.fixedAt && !tyRec.del && pieces.some((p) => !p.printed) } : null;
+  const v = Paket.verdict({ no, order, shopError, pieces, missing, localCount: files.length, scan, sorunlu: sorunluOf(no), packed, cargo, tekrar: tk, ty });
   const cod = cargo.type === 'cod';
   return lastPackInfo = {
     ok: true, no, at: Date.now(), scanned: !!(scan && scan.scanned), scanKey: v.scan ? v.scan.key : null,
     order: order ? { name: order.name, city: cityText(order.ilce, order.il) || order.city, createdAt: order.createdAt,
-      total: order.total, financial: order.financial, fulfillment: order.fulfillment, paid: order.financial === 'PAID', cod, shipping: order.shipping, gateways: order.gateways, edited: order.edited } : null,
-    note: order ? order.note : '', noteCard: noteState(no).state, pieces, others, cargo, packed, tekrar: tk || 0, verdict: v, action: Paket.actionOf(v, cargo),
+      total: order.total, financial: order.financial, fulfillment: order.fulfillment, paid: order.financial === 'PAID', cod, shipping: order.shipping, gateways: order.gateways, edited: order.edited }
+      : tyRec ? { name: tyRec.name || '', city: '', createdAt: tyRec.createdAt, total: null, financial: '', fulfillment: '', paid: true, cod: false, shipping: 'Trendyol', gateways: [], edited: false } : null,
+    ty: tyRec ? { msg: tyRec.msg || '', deleted: !!tyRec.del, items: (tyRec.items || []).map((it) => ({ tname: it.tname || '', lines: it.lines || [] })) } : null,
+    note: order ? order.note : '', noteCard: noteState(no).state, pieces, others, cargo, packed, tekrar: tk || 0, verdict: v, action: Paket.actionOf(v, cargo, ty),
     admin: order ? shopAdminOrder(order.gid) : null, shopError,
   };
 }
 async function packScan(text) {
+  // Elle yazilan Trendyol siparis numarasi (8+ rakam: baski kodu ya da takip barkodu sanilmasin diye kaydi / dosyasi olmali)
+  const tn = /^[\s#]*\d[\d\s]*$/.test(String(text == null ? '' : text)) ? Ty.parseNo(text) : null;
+  if (tn && (tyAny(tn) || packFiles(tn).length)) return packInfo(tn, { no: tn, scanned: false });
   const code = Kod.parseCode(text);
   if (!code) return { error: 'Bu kod tanınmadı. Baskının altındaki kodu yeniden okutun ya da sipariş numarasını yazıp Enter\'a basın. Kargo firmasının takip barkodu burada kullanılmaz.' };
   if (code.color) return { color: code.color, frame: Paket.frameOf(code.color) };
@@ -2198,7 +2680,7 @@ async function packDone(no, opts = {}) {
       log('ok', `#${no} tekrar baskı paketlendi` + (info.verdict.resend ? ' · yeni gönderinin kargo fişi ayrıca hazırlanacak' : label === 'printed' ? ' · kargo fişi yazdırıldı' : '') + '.');
     } else if (!info.packed) {
       setPacked(no, true);
-      log('ok', `#${no} paketlendi` + (label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
+      log('ok', `#${no} paketlendi` + (info.ty ? ' · Trendyol (barkod Trendyol panelinden)' : label === 'printed' ? ' · kargo fişi yazdırıldı' : label === 'already' ? ' · fişi önceden yazdırılmıştı' : ' · fişsiz') + '.');
     } else log('ok', `#${no} kargo fişi yeniden yazdırıldı.`);
     packListCache = null;
     send('refresh'); send('kargo-updated');
@@ -2273,18 +2755,19 @@ async function packList(force) {
   const cand = new Set();
   for (const [no, l] of local) if (l.all && l.at && l.at >= since && (!packed[no] || tekrarAt(no))) cand.add(no);
   for (const k of Object.keys(packed)) if (!gone[k]) cand.add(Number(k));
-  await ensureBriefs([...cand], force);
+  await ensureBriefs([...cand].filter((n) => !tyAny(n)), force);   // Trendyol siparisleri Shopify'a sorulmaz
   const big = new Map(((detailCache && detailCache.data.orders) || (statsCache && statsCache.data.orders) || []).map((o) => [o.no, o]));
   const orderOf = (no) => { const b = briefs.get(no); return (b && b.o) || big.get(no) || null; };
   let goneChanged = false;
   for (const k of Object.keys(packed)) if (!gone[k] && briefFinal(orderOf(Number(k)))) { gone[k] = Date.now(); goneChanged = true; }
   if (goneChanged) { state.data.packedGone = gone; state.save(); }
   const row = (no, extra) => {
-    const o = orderOf(no) || {};
+    const t = tyAny(no);
+    const o = orderOf(no) || (t ? { no, name: t.name || '', city: '', gateways: [], shipping: '', cancelled: !!t.del } : {});
     const items = (big.get(no) || {}).items || [];
     const cod = (o.gateways || []).concat(o.shipping || '').some((x) => isCodText(x));
     const l = local.get(no);
-    return { no, name: o.name || '', city: o.city || '', cod, known: !!o.no, cancelled: !!o.cancelled, note: !!o.note, sorunlu: !!sorunluOf(no),
+    return { no, name: o.name || '', city: o.city || '', cod, known: !!o.no, ty: !!t, cancelled: !!o.cancelled, note: !!o.note, sorunlu: !!sorunluOf(no),
       qty: items.reduce((a, x) => a + (Number(x.qty) || 1), 0) || (l ? l.files.reduce((a, f) => a + f.qty, 0) : 0),
       frames: l ? l.files.map((f) => ({ size: f.size, label: f.frame.label, cls: f.frame.cls, black: f.frame.black, qty: f.qty })) : [], ...extra };
   };
@@ -2297,6 +2780,7 @@ async function packList(force) {
     if (tk) { if (l.at >= tk && !(orderOf(no) || {}).cancelled) waiting.push(row(no, { at: l.at, hold: holdOf(no) || '', tekrar: true })); continue; }
     if (packed[no]) continue;
     if (briefFinal(orderOf(no))) continue;
+    if ((tyAny(no) || {}).del) continue;   // silinen Trendyol siparisi paketlenmez
     waiting.push(row(no, { at: l.at, hold: holdOf(no) || '' }));
   }
   for (const [k, at] of Object.entries(packed)) {
@@ -2305,7 +2789,7 @@ async function packList(force) {
     const tk = !!(tkRaw[k] && at >= tkRaw[k] && Date.now() - tkRaw[k] < Hazir.TEKRAR_MS);
     if (at >= t0) today.push(row(no, { at, by: by[k] || '', shipped: !tk && !!gone[k] && !(orderOf(no) || {}).cancelled, tekrar: tk }));
     // Shopify'da olmayan siparis (baska kanal) icin "kargoya verildi" bilgisi gelmez: 3 gun sonra raftan duser
-    const unknown = briefs.has(no) && !orderOf(no);
+    const unknown = (briefs.has(no) && !orderOf(no)) || !!tyAny(no);
     if (tk ? Date.now() - at < 3 * 864e5 && !(orderOf(no) || {}).cancelled : !gone[k] && !(unknown && Date.now() - at > 3 * 864e5)) shelf.push(row(no, { at, by: by[k] || '', old: at < t0, tekrar: tk }));
   }
   waiting.sort((a, b) => a.at - b.at || a.no - b.no); shelf.sort((a, b) => a.at - b.at || a.no - b.no); today.sort((a, b) => b.at - a.at || b.no - a.no);
@@ -2342,7 +2826,8 @@ small{font-size:3.4mm;letter-spacing:.3mm}h1{font-size:15mm;line-height:1;letter
 ipcMain.handle('settings-export', async () => {
   const r = await dialog.showSaveDialog(win, { title: 'Ayarları dışa aktar', defaultPath: path.join(app.getPath('documents'), 'tuhalf-print-ayarlar.json'), filters: [{ name: 'JSON', extensions: ['json'] }] });
   if (r.canceled) return { canceled: true };
-  const { photoshopPath, downloadDir: _d, card, ...rest } = config.data;
+  // Teeinblue token'i dosyaya yazilmaz (butun Teeinblue hesabini acar): gereken bilgisayarda Tercihler'den ayrica girilir
+  const { photoshopPath, downloadDir: _d, card, trendyol: _t, ...rest } = config.data;
   fs.writeFileSync(r.filePath, JSON.stringify({ tuhalfPrintAyarlari: 1, ...rest }, null, 2));
   log('ok', 'Ayarlar dışa aktarıldı: ' + r.filePath);
   return { ok: true, file: r.filePath };
@@ -2371,11 +2856,14 @@ ipcMain.handle('reset-files', async () => {
   let files = 0;
   const count = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) count(p); else files++; } };
   for (const d of days) try { count(d.path); } catch { /* */ }
+  // Trendyol kayitlari silinmez; paketlenmemis siparislerin dosyasi Trendyol ekranindan yeniden indirilir
+  const tyOpen = Object.values(tyAll()).filter((t) => t && !t.del && !packedDone(t.no)).length;
   const r = await ask({
     type: 'warning', title: 'Dosyaları resetle', noLink: true, defaultId: 0, cancelId: 0, danger: true,
     buttons: ['İptal', 'Kalıcı olarak sil'],
     message: days.length ? `${days.length} sipariş klasörü ve içindeki ${files} dosya kalıcı olarak silinecek.` : 'Silinecek sipariş klasörü yok. İndirme ve baskı geçmişi sıfırlanacak.',
-    detail: `Klasör: ${root}\n${path.basename(root)} klasörünün kendisi silinmez; sadece içindeki sipariş klasörleri (gün-ay-yıl-SIPARISLER) silinir.\nİndirilen dosyalar, dizilmiş kaynaklar ve hazırlanmış PSD sayfaları silinir; indirme ve baskı geçmişi sıfırlanır. Bu işlem geri alınamaz.\n\nSonra Tercihler > Sıfırlama'dan "Yeniden indir" ile istediğin siparişten itibaren temiz başlayabilirsin. O zamana kadar sadece yeni gelen siparişler otomatik iner.`,
+    detail: `Klasör: ${root}\n${path.basename(root)} klasörünün kendisi silinmez; sadece içindeki sipariş klasörleri (gün-ay-yıl-SIPARISLER) silinir.\nİndirilen dosyalar, dizilmiş kaynaklar ve hazırlanmış PSD sayfaları silinir; indirme ve baskı geçmişi sıfırlanır. Bu işlem geri alınamaz.\n\nSonra Tercihler > Sıfırlama'dan "Yeniden indir" ile istediğin siparişten itibaren temiz başlayabilirsin. O zamana kadar sadece yeni gelen siparişler otomatik iner.`
+      + (tyOpen ? `\n\nTrendyol: ${tyOpen} açık siparişin baskı dosyası da silinir (kayıtları kalır). Dosyalar kendiliğinden geri inmez; Trendyol ekranında “Yeniden indir”e basılır.` : ''),
   });
   if (r.response !== 1) return { canceled: true };
   const failed = [];
@@ -2387,6 +2875,7 @@ ipcMain.handle('reset-files', async () => {
   state.save(); detailCache = null;
   if (failed.length) log('warn', `Bazı klasörler silinemedi (açık olabilir): ${failed.join(', ')}`);
   log('ok', `Sıfırlandı: ${days.length - failed.length} klasör, ${files} dosya silindi. İndirme ve baskı geçmişi temizlendi.`);
+  if (tyOpen) log('warn', `${tyOpen} açık Trendyol siparişinin baskı dosyası da silindi: Trendyol ekranında “Yeniden indir”e basın.`);
   send('refresh');
   return { ok: true, folders: days.length - failed.length, files, failed };
 });
@@ -2517,7 +3006,11 @@ ipcMain.handle('show-item', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('save-config', (_e, patch) => {
   if (patch.clientSecret === MASK) delete patch.clientSecret;
   if (patch.kargo) { if (patch.kargo.geliverToken === MASK) delete patch.kargo.geliverToken; if (patch.kargo.codKey === MASK) delete patch.kargo.codKey; kargoCache = null; }
+  if (patch.trendyol && patch.trendyol.tibToken === MASK) delete patch.trendyol.tibToken;
+  // Token yalnizca Teeinblue'nun adresine gonderilir: baska bir adres kaydedilmez
+  if (patch.trendyol && patch.trendyol.tibUrl !== undefined) { try { const u = String(patch.trendyol.tibUrl || '').trim(); patch.trendyol.tibUrl = u && Tib.endpoint(u) !== Tib.DEFAULT_URL ? Tib.endpoint(u) : ''; } catch { delete patch.trendyol.tibUrl; } }
   config.set(patch);
+  tyArm();
   app.setLoginItemSettings({ openAtLogin: !!config.data.openAtLogin, args: ['--hidden'] });
   schedule(); pushStatus(); send('refresh');
   return { config: safeConfig(), photoshop: PS.findPhotoshop(config.data.photoshopPath) };
@@ -2604,6 +3097,7 @@ app.whenReady().then(() => {
   createTray();
   schedule();
   setTimeout(checkNow, 4000);
+  tyBoot();
   // Uykudan donunce hemen kontrol et; zamanlayici bir sekilde durmussa her dakika toparla
   powerMonitor.on('resume', () => { log('info', 'Bilgisayar uykudan döndü, siparişler kontrol ediliyor…'); setTimeout(checkNow, 15000); });
   setInterval(() => {

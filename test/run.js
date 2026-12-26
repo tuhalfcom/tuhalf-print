@@ -1052,6 +1052,391 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     const cp = D.localCopies(rt, new Set(['3155-50x70-Naturel-Urun-1', '3155-30x42-Siyah-Urun-2', 'yok']));
     assert.ok(cp.get('3155-50x70-Naturel-Urun-1').pending && !cp.get('3155-50x70-Naturel-Urun-1').done && !cp.has('yok'));
   });
+  console.log('Trendyol');
+  const Ty = require('../src/main/trendyol');
+  const Tib = require('../src/main/teeinblue');
+  const tyItem = (o = {}) => ({ cid: 1087194, cname: 'Sarı Lacivert Baba ve 1 Çocuk', vid: 7620302, size: '50x70', color: 'Siyah', sizeLabel: '50x70 cm', colorLabel: 'Siyah', aid: 1510093, tid: 'template-125253', tname: 'Baba + 1 Çocuk · Erkek',
+    values: { 'layer-1': 'Ahmet', 'layer-2': '10' }, lines: [['Baba ismi', 'Ahmet'], ['Baba numarası', '10']], qty: 1, ...o });
+  let tySeq = 0;
+  const tyBuild = (input, old, now) => Ty.build(input, old, { now: now || 1000, station: 'PC-1', newId: () => 'u' + (++tySeq) });
+  const ready = (rec, i, url = 'https://cdn.teeinblue.com/designs/x/x.png') => { const it = rec.items[i]; Object.assign(it, { did: 'd' + i, dsig: it.sig, dstat: 'hazir', durl: url }); return rec; };
+  await t('trendyol: siparis numarasi 8-14 rakamdir; Shopify numarasi (7 rakama kadar) kabul edilmez', () => {
+    assert.strictEqual(Ty.parseNo('10731080069'), 10731080069);
+    assert.strictEqual(Ty.parseNo(' #1073 1080 069\n'), 10731080069);
+    assert.strictEqual(Ty.parseNo('12345678'), 12345678);
+    assert.strictEqual(Ty.parseNo('12345678901234'), 12345678901234);
+    for (const bad of ['3229', '1234567', '123456789012345', '0123456789', '1073-1080-069', '10731080069a', '', null, undefined, '１０７３１０８００６９']) assert.strictEqual(Ty.parseNo(bad), null, String(bad));
+    // baski alti kodu bu uzunluktaki numarayi tasir ve geri okur; elle yazilan uzun sayi ise Shopify siparisi sanilmaz
+    const Kod = require('../src/main/kod');
+    const code = Kod.pieceCode(10731080069, 1, 2, '50x70', 'Siyah');
+    assert.ok(code && code.length % 2 === 0, code);
+    assert.deepStrictEqual(Kod.parseCode(code), { no: 10731080069, urun: 1, copy: 2, vh: Kod.variantHash('50x70', 'Siyah'), scanned: true });
+    assert.deepStrictEqual(Kod.parseCode(Kod.pieceCode(12345678901234, 0, 1, '30x42', 'Beyaz')).no, 12345678901234);
+    assert.strictEqual(Kod.parseCode('10731080069'), null);
+  });
+  await t('trendyol: kayit dogrulanir; dosya adlari Shopify siparisleriyle ayni kuralla uretilir', () => {
+    assert.match(tyBuild({ no: '3229', items: [tyItem()] }).error, /8-14 rakam/);
+    assert.match(tyBuild({ no: '10731080069', items: [] }).error, /En az bir ürün/);
+    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ size: 'EbatYok' })] }).error, /ebadı okunamadı/);
+    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ color: '' })] }).error, /çerçeve rengi/);
+    assert.match(tyBuild({ no: '10731080069', items: [tyItem({ qty: 21 })] }).error, /Adet/);
+    assert.match(tyBuild({ no: '10731080069', items: Array.from({ length: 13 }, () => tyItem()) }).error, /en fazla 12/);
+    const { rec } = tyBuild({ no: ' 10731080069 ', name: '  Ahmet   Yılmaz ', msg: ' baba 10\nçocuk 8 ', items: [tyItem()] }, null, 5000);
+    assert.deepStrictEqual({ no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by }, { no: 10731080069, name: 'Ahmet Yılmaz', msg: 'baba 10\nçocuk 8', createdAt: 5000, at: 5000, by: 'PC-1' });
+    assert.deepStrictEqual(Ty.stemsOf(rec), ['10731080069-50x70-Siyah']);
+    assert.deepStrictEqual(Ty.stemsOf({ no: 10731080069, items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }), ['10731080069-50x70-Siyah-Urun-1-2Adet', '10731080069-30x42-Naturel-Urun-2']);
+    // uretilen ad, programin dosya adi kuralina uyar (siparis no, ebat, renk geri okunur)
+    assert.deepStrictEqual(N.parseName(Ty.stemsOf(rec)[0] + '.png'), { order: 10731080069, wCm: 50, hCm: 70, size: '50x70', color: 'Siyah', urun: 0, qty: 1 });
+    assert.strictEqual(Ty.designState(rec.items[0]), 'yok');
+    assert.strictEqual(Ty.unfinished(rec), true); assert.strictEqual(Ty.stale(rec), false);
+  });
+  await t('trendyol: duzeltmede tasarim degismediyse is ve dosya bilgisi tasinir; degistiyse yeniden uretilir', () => {
+    const { rec } = tyBuild({ no: '10731080069', name: 'A', items: [tyItem()] }, null, 1000);
+    ready(rec, 0); rec.items[0].fstem = '10731080069-50x70-Siyah'; rec.items[0].fsig = rec.items[0].sig;
+    const id = rec.items[0].id;
+    // yalnizca ad / mesaj / satirlar degisti: ayni tasarim
+    let r2 = tyBuild({ no: '10731080069', name: 'B', msg: 'not', items: [{ ...tyItem(), id }] }, rec, 2000).rec;
+    assert.strictEqual(r2.items[0].id, id); assert.strictEqual(r2.createdAt, 1000); assert.strictEqual(r2.at, 2000);
+    assert.strictEqual(Ty.designState(r2.items[0]), 'hazir'); assert.strictEqual(r2.items[0].durl, rec.items[0].durl);
+    assert.strictEqual(Ty.stale(r2), false); assert.strictEqual(Ty.unfinished(r2), false);
+    // deger degisti: yeni tasarim gerekir; yereldeki dosya eski kalir (dizilmez)
+    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec, 2000).rec;
+    assert.strictEqual(Ty.designState(r2.items[0]), 'yok'); assert.strictEqual(r2.items[0].durl, undefined);
+    assert.strictEqual(r2.items[0].fstem, '10731080069-50x70-Siyah'); assert.strictEqual(Ty.stale(r2), true); assert.strictEqual(Ty.unfinished(r2), true);
+    // degerlerin sirasi ozeti degistirmez; sablon, varyant ya da urun degisirse degisir
+    assert.strictEqual(Ty.sigOf(tyItem({ values: { b: '2', a: '1' } })), Ty.sigOf(tyItem({ values: { a: '1', b: '2' } })));
+    for (const o of [{ tid: 'template-2' }, { vid: 1 }, { cid: 2 }, { values: { 'layer-1': 'ahmet', 'layer-2': '10' } }]) assert.notStrictEqual(Ty.sigOf(tyItem(o)), Ty.sigOf(tyItem()), JSON.stringify(o));
+    // adet degisirse tasarim ayni kalir (yalnizca dosya adi degisir)
+    assert.strictEqual(Ty.sigOf(tyItem({ qty: 3 })), Ty.sigOf(tyItem()));
+    // bilinmeyen kimlik yeni urun sayilir; ayni kimlik iki kez kullanilamaz
+    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id: 'yok' }, { ...tyItem(), id }, { ...tyItem(), id }] }, rec, 2000).rec;
+    assert.deepStrictEqual(r2.items.map((x) => x.id === id), [false, true, false]);
+    assert.strictEqual(new Set(r2.items.map((x) => x.id)).size, 3);
+    // silinmis kayit eski sayilmaz
+    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id }] }, { no: 10731080069, del: true, at: 1500, createdAt: 1000, items: rec.items }, 2000).rec;
+    assert.strictEqual(r2.createdAt, 2000); assert.strictEqual(Ty.designState(r2.items[0]), 'yok'); assert.strictEqual(r2.items[0].fstem, undefined);
+  });
+  await t('trendyol: dosya plani — yeni dosya iner, duzeltilen degisir, karsiligi kalmayan kalkar; yerine konmus dosya silinirse kendiliginden inmez', () => {
+    const { rec } = tyBuild({ no: '10731080069', items: [tyItem()] });
+    const S = '10731080069-50x70-Siyah', f = (stem, status = 'pending') => ({ stem, name: stem + '.png', path: '/b/' + stem + '.png', status });
+    const ops = (r, local) => Ty.filePlan(r, local).map((a) => [a.op, a.stem]);
+    // tasarim hazir degil: inecek dosya yok
+    assert.deepStrictEqual(ops(rec, []), []);
+    ready(rec, 0);
+    const p = Ty.filePlan(rec, []);
+    assert.deepStrictEqual(p, [{ op: 'download', i: 0, id: rec.items[0].id, sig: rec.items[0].sig, stem: S, url: rec.items[0].durl }]);
+    // ayni adla baska bir dosya duruyor (elle konmus ya da eski tasarim): degistirilir
+    assert.deepStrictEqual(ops(rec, [f(S)]), [['replace', S]]);
+    assert.deepStrictEqual(ops(rec, [f(S, 'arranged')]), [['replace', S]]);
+    // yerine kondu
+    rec.items[0].fstem = S; rec.items[0].fsig = rec.items[0].sig;
+    assert.deepStrictEqual(ops(rec, [f(S)]), []);
+    // sonradan klasorden silindi (eski gun klasoru temizlendi, dosyalar sifirlandi): kendiliginden yeniden inmez
+    assert.deepStrictEqual(ops(rec, []), []);
+    // not karti ve baska siparisin dosyasi bu listeye zaten girmez; adi beklenmeyen dosya kaldirilir
+    assert.deepStrictEqual(ops(rec, [f(S), f('10731080069-30x42-Siyah'), f('10731080069-50x70-Siyah-Urun-1', 'arranged')]), [['remove', '10731080069-30x42-Siyah'], ['remove', '10731080069-50x70-Siyah-Urun-1']]);
+    assert.strictEqual(Ty.filePlan(rec, [f('10731080069-30x42-Siyah', 'arranged')])[0].status, 'arranged');
+    // duzeltme: yeni tasarim hazir olana kadar dosyaya dokunulmaz, hazir olunca degistirilir
+    const id = rec.items[0].id;
+    let r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ values: { 'layer-1': 'Ahmet', 'layer-2': '11' } }), id }] }, rec).rec;
+    assert.deepStrictEqual(ops(r2, [f(S)]), []);
+    ready(r2, 0, 'https://cdn.teeinblue.com/designs/y/y.png');
+    assert.deepStrictEqual(Ty.filePlan(r2, [f(S)]).map((a) => [a.op, a.url]), [['replace', 'https://cdn.teeinblue.com/designs/y/y.png']]);
+    // ebat degisti: eski addaki dosya kalkar, yenisi iner
+    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem({ size: '30x42', vid: 7620299 }), id }] }, rec).rec; ready(r2, 0);
+    assert.deepStrictEqual(ops(r2, [f(S)]), [['download', '10731080069-30x42-Siyah'], ['remove', S]]);
+    assert.strictEqual(Ty.stale(r2), true);   // eski dosya kalkana ve yenisi gelene kadar siparis dizilmez
+    // urun eklendi: adlar "-Urun-N" olur; ilk urunun tasarimi ayni, yeni adla yeniden iner
+    r2 = tyBuild({ no: '10731080069', items: [{ ...tyItem(), id }, tyItem({ size: '30x42', vid: 7620299 })] }, rec).rec;
+    assert.strictEqual(Ty.designState(r2.items[0]), 'hazir'); assert.strictEqual(Ty.designState(r2.items[1]), 'yok');
+    assert.deepStrictEqual(ops(r2, [f(S)]), [['download', S + '-Urun-1'], ['remove', S]]);
+    // urun kaldirildi / kayit silindi: dosyalari kalkar; baska siparisin kaydi yoksa da kalkar
+    assert.deepStrictEqual(ops({ ...rec, del: true }, [f(S), f(S + '-Urun-2', 'arranged')]), [['remove', S], ['remove', S + '-Urun-2']]);
+    assert.deepStrictEqual(ops(null, [f(S)]), [['remove', S]]);
+    // tasarimi hazir olmayan urunun (bekleyen / hatali) elinde eski bir adres kalmis olsa da dosya indirilmez
+    for (const dstat of ['bekliyor', 'hata']) { const r4 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dstat = dstat; assert.deepStrictEqual(ops(r4, []), [], dstat); }
+    { const r4 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r4, 0); r4.items[0].dsig = 'eski-ozet'; assert.deepStrictEqual(ops(r4, []), []); }
+    // adresi olmayan "hazir" tasarim indirilmez
+    const r3 = tyBuild({ no: '10731080069', items: [tyItem()] }).rec; ready(r3, 0, '');
+    assert.deepStrictEqual(ops(r3, []), []);
+  });
+  await t('trendyol: ortak durum — en son degistirenin kaydi gecerli, silinen kayit geri gelmez, eskiyen dusulur', () => {
+    const now = 200 * 864e5;
+    const a = { no: 1, at: now - 5000, name: 'eski' }, b = { no: 1, at: now - 1000, name: 'yeni' };
+    assert.strictEqual(Ty.mergeShared({ 1: a }, { 1: b }, now)[1].name, 'yeni');
+    assert.strictEqual(Ty.mergeShared({ 1: b }, { 1: a }, now)[1].name, 'yeni');
+    // baska bilgisayarda silindi: bu bilgisayardaki eski hali geri gelmez
+    const del = { no: 1, del: true, at: now - 500 };
+    assert.strictEqual(Ty.mergeShared({ 1: del }, { 1: b }, now)[1].del, true);
+    assert.strictEqual(Ty.mergeShared({ 1: b }, { 1: del }, now)[1].del, true);
+    // silindikten sonra yeniden eklendi
+    assert.strictEqual(Ty.mergeShared({ 1: del }, { 1: { no: 1, at: now - 100, name: 'yeniden' } }, now)[1].name, 'yeniden');
+    // sure: silinen 30 gun, digerleri 120 gun
+    const m = Ty.mergeShared({ 1: { no: 1, del: true, at: now - 31 * 864e5 }, 2: { no: 2, del: true, at: now - 29 * 864e5 }, 3: { no: 3, at: now - 121 * 864e5 }, 4: { no: 4, at: now - 119 * 864e5 } }, {}, now);
+    assert.deepStrictEqual(Object.keys(m), ['2', '4']);
+    // bozuk girisler yok sayilir
+    assert.deepStrictEqual(Ty.mergeShared({ 1: null, 2: 'x', 3: { no: 3 }, 4: { no: 4, at: 'dun' } }, undefined, now), {});
+    // ortak durum dosyasindan gecer: iki bilgisayar birbirinin kaydini gorur
+    const Shared = require('../src/main/shared');
+    const opt = (station) => ({ root: '/b', station, roles: {}, version: '1', now });
+    const r1 = Shared.merge({}, { trendyol: { 10731080069: { no: 10731080069, at: now - 10, name: 'A', items: [] } } }, opt('PC-1'));
+    const r2 = Shared.merge(r1.S, { trendyol: { 10731080070: { no: 10731080070, at: now - 5, name: 'B', items: [] } } }, opt('PC-2'));
+    assert.deepStrictEqual(Object.keys(r2.L.trendyol), ['10731080069', '10731080070']);
+    const r3 = Shared.merge(r2.S, r1.L, opt('PC-1'));
+    assert.deepStrictEqual(Object.values(r3.L.trendyol).map((x) => x.name), ['A', 'B']);
+    // yerel kopya ortak dosyadaki nesneyle ayni nesne degildir (biri degisince digeri bozulmaz)
+    r3.L.trendyol[10731080069].name = 'degisti'; assert.strictEqual(r3.S.trendyol[10731080069].name, 'A');
+    // Trendyol kaydi olmayan eski durum dosyasi da calisir
+    assert.deepStrictEqual(Shared.merge({ v: 1 }, {}, opt('PC-1')).L.trendyol, {});
+  });
+  await t('trendyol: urun arama — yapistirilan urun adina en yakin urun once gelir; stok kodundan urun ve varyant okunur', () => {
+    const L = [{ id: 1, name: 'Sarı Lacivert Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo' }, { id: 2, name: 'Sarı Lacivert Anne Baba ve 2 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo' },
+      { id: 3, name: 'Sarı Kırmızı Baba ve 1 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo' }, { id: 4, name: 'Sarı Lacivert Yeni Sezon 26-27 Arkası İsimli Numaralı Forma Poster Tablo' }, { id: 5, name: 'Sokak Haritası - Klasik (İstanbul)' }, { id: 6, name: 'Efsane 10 Numara Poster' }];
+    assert.strictEqual(Ty.search(L, 'sari lacivert baba 1 cocuk')[0].id, 1);
+    assert.strictEqual(Ty.search(L, 'SARI LACİVERT BABA VE 1 ÇOCUK FORMA ARKASI İSİMLİ NUMARALI STADYUM POSTER TABLO')[0].id, 1);
+    assert.strictEqual(Ty.search(L, 'Sarı Lacivert Anne Baba ve 2 Çocuk Forma Arkası İsimli Numaralı Stadyum Poster Tablo')[0].id, 2);
+    assert.strictEqual(Ty.search(L, 'kırmızı baba')[0].id, 3);
+    assert.strictEqual(Ty.search(L, 'yeni sezon lacivert')[0].id, 4);
+    assert.strictEqual(Ty.search(L, 'ISTANBUL harita')[0].id, 5);   // buyuk I / İ, ek almis kelime
+    assert.deepStrictEqual(Ty.search(L, '1').map((x) => x.id).sort(), [1, 3]);   // "1" yalnizca tam kelime olarak eslesir ("10" degil)
+    assert.strictEqual(Ty.search(L, '10 numara')[0].id, 6);
+    assert.deepStrictEqual(Ty.search(L, 'zzz'), []); assert.deepStrictEqual(Ty.search(L, '  '), []);
+    assert.strictEqual(Ty.search(L, 'poster', 2).length, 2); assert.strictEqual(Ty.search(L, 'post').length, 5);   // on ek: en az 2 harf
+    assert.deepStrictEqual(Ty.parseSku('kgs_1087194_7620302'), { cid: 1087194, vid: 7620302 });
+    assert.deepStrictEqual(Ty.parseSku('Stok kodu: KGS-1087194-7620302 '), { cid: 1087194, vid: 7620302 });
+    assert.strictEqual(Ty.parseSku('1087194_7620302'), null); assert.strictEqual(Ty.parseSku('Sarı Lacivert'), null);
+  });
+  await t('trendyol: paketleme — Shopify\'da aranmaz, kargo fişi istenmez; silinen, düzeltilen ve eski baskı durur', () => {
+    const Paket = require('../src/main/paket'), Kod = require('../src/main/kod');
+    const rec = tyBuild({ no: '10731080069', items: [tyItem({ qty: 2 }), tyItem({ size: '30x42', color: 'Naturel' })] }).rec;
+    const pieces = Paket.piecesFromItems(rec.no, Ty.pieceItems(rec));
+    assert.deepStrictEqual(pieces.map((p) => [p.key, p.name, p.size, p.frame.label, p.k, p.n]), [['1-1', '10731080069-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 1, 3], ['1-2', '10731080069-50x70-Siyah-Urun-1-2Adet', '50x70', 'Siyah', 2, 3], ['2-1', '10731080069-30x42-Naturel-Urun-2', '30x42', 'Naturel', 3, 3]]);
+    assert.deepStrictEqual(Paket.piecesFromItems(1, [{ size: '50x70', color: 'Siyah', qty: 1 }]).map((p) => p.key), ['0-1']);
+    const base = { no: rec.no, order: null, shopError: null, pieces, missing: false, localCount: 0, sorunlu: null, packed: null, cargo: { type: null }, ty: { deleted: false, stale: false, oldPrint: false, fixedAt: 0 } };
+    let v = Paket.verdict(base);
+    assert.strictEqual(v.state, 'ok', JSON.stringify(v));   // "Shopify'da yok" ya da "kargo kaydi yok" uyarisi cikmaz
+    assert.deepStrictEqual(Paket.actionOf(v, base.cargo, base.ty).kind, 'nolabel'); assert.match(Paket.actionOf(v, base.cargo, base.ty).sub, /Trendyol panelinden/);
+    // dosyasi hic inmemis kayit da "siparis bulunamadi" demez
+    assert.notStrictEqual(Paket.verdict({ ...base, pieces: [] }).stops.map((s) => s.code).join(), 'yok');
+    v = Paket.verdict({ ...base, ty: { ...base.ty, deleted: true } });
+    assert.deepStrictEqual([v.state, v.stops[0].code, Paket.actionOf(v, base.cargo, base.ty).kind], ['stop', 'iptal', 'none']);
+    v = Paket.verdict({ ...base, ty: { ...base.ty, stale: true } });
+    assert.deepStrictEqual([v.state, v.stops[0].title], ['stop', 'Tasarım düzeltiliyor']);
+    v = Paket.verdict({ ...base, ty: { ...base.ty, oldPrint: true, fixedAt: Date.now() } });
+    assert.deepStrictEqual([v.state, v.stops[0].title], ['stop', 'Düzeltilen tasarım basılmadı']);
+    // baski dosyasi henuz hazir olmayan urun: uyari
+    assert.deepStrictEqual(Paket.verdict({ ...base, missing: true }).warns.map((w) => w.code), ['tasarim-yok']);
+    // sorunlu / zaten paketlenmis kurallari aynen gecerli
+    assert.strictEqual(Paket.verdict({ ...base, sorunlu: { not: 'isim yanlis' } }).stops[0].code, 'sorunlu');
+    assert.strictEqual(Paket.verdict({ ...base, packed: { at: Date.now(), by: 'PC-1' } }).stops[0].code, 'paketlendi');
+    // okutulan baski: dogru parca; ebadi sonradan degisen urunun eski baskisi durur
+    const scan = (urun, copy, size, color) => Kod.parseCode(Kod.pieceCode(rec.no, urun, copy, size, color));
+    assert.deepStrictEqual(Paket.verdict({ ...base, scan: scan(2, 1, '30x42', 'Naturel') }).scan, { key: '2-1', exact: true });
+    v = Paket.verdict({ ...base, scan: scan(2, 1, '50x70', 'Naturel') });
+    assert.deepStrictEqual([v.state, v.stops[0].code], ['stop', 'degisti']);
+    v = Paket.verdict({ ...base, scan: scan(5, 1, '21x30', 'Beyaz') });
+    assert.deepStrictEqual([v.state, v.stops[0].code], ['stop', 'degisti']);
+    // Trendyol olmayan siparislerde davranis degismedi
+    assert.deepStrictEqual(Paket.verdict({ ...base, ty: null, localCount: 1 }).warns.map((w) => w.code), ['shopify-yok']);
+    assert.strictEqual(Paket.actionOf({ state: 'ok', stops: [], warns: [] }, { type: null }).label, 'Fişsiz paketlendi işaretle');
+  });
+  await t('trendyol: baski alti seridinde TRENDYOL yazar; uzun numarayla en kucuk ebada da sigar', () => {
+    const Kod = require('../src/main/kod');
+    const base = { order: 10731080069, urun: 0, copy: 1, size: '50x70', color: 'Naturel', k: 1, n: 1 };
+    const a = Kod.makeStrip(base, { dpi: 300 }), b = Kod.makeStrip({ ...base, kanal: 'TRENDYOL' }, { dpi: 300 });
+    assert.strictEqual(a.text, '#10731080069 NATUREL 50X70'); assert.strictEqual(b.text, '#10731080069 TRENDYOL NATUREL 50X70');
+    assert.strictEqual(a.code, b.code);
+    // 15x21: 150 mm genislik, iki yandan 8 mm bosluk
+    const c = Kod.makeStrip({ ...base, size: '15x21', kanal: 'TRENDYOL', tekrar: true, k: 2, n: 3 }, { dpi: 300, maxWidthPx: Math.floor(((150 - 16) * 300) / 25.4) });
+    assert.ok(c && c.text.startsWith('#10731080069 TRENDYOL'), c && c.text);
+    assert.ok(c.bitmap.width <= Math.floor(((150 - 16) * 300) / 25.4));
+  });
+
+  console.log('Teeinblue baglantisi');
+  // Sahte MCP sunucusu (fetch yerine gecer): kimlik, oturum, JSON ve olay akisi yanitlari
+  const mcp = (opt = {}) => {
+    const s = { reqs: [], inits: 0, session: opt.session === undefined ? 'oturum-1' : opt.session, n: 0, tools: opt.tools || {}, sse: opt.sse || 'sira' };
+    s.fetch = async (url, o) => {
+      const h = new Headers(o.headers), b = JSON.parse(o.body);
+      s.reqs.push({ url, method: b.method, tool: b.params && b.params.name, args: b.params && b.params.arguments, auth: h.get('authorization'), ua: h.get('user-agent'), sid: h.get('mcp-session-id'), proto: h.get('mcp-protocol-version'), accept: h.get('accept') });
+      if (opt.down) throw new TypeError('fetch failed');
+      if (h.get('authorization') !== 'Bearer gizli-token-123') return new Response('{"message":"Unauthenticated."}', { status: 401 });
+      const reply = (result, extra, error) => {
+        const msg = JSON.stringify(error ? { jsonrpc: '2.0', id: b.id, error } : { jsonrpc: '2.0', id: b.id, result });
+        const sse = s.sse === 'hep' || (s.sse === 'sira' && ++s.n % 2 === 0);
+        // akista once baska iletiler (bildirim, baska istegin yaniti) gelebilir; yanit parcali da gelebilir
+        if (sse) return new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); const all = `: ping\n\nevent: message\ndata: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}\n\nevent: message\ndata: {"jsonrpc":"2.0","id":999999,"result":{}}\n\nevent: message\nid: 7\ndata: ${msg}\n\n`; const k = Math.floor(all.length / 2); c.enqueue(e.encode(all.slice(0, k))); c.enqueue(e.encode(all.slice(k))); c.close(); } }), { status: 200, headers: { 'Content-Type': 'text/event-stream', ...extra } });
+        return new Response(msg, { status: 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...extra } });
+      };
+      if (b.method === 'initialize') { s.inits++; return reply({ protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'x', version: '1' } }, s.session ? { 'Mcp-Session-Id': s.session } : {}); }
+      if (b.method === 'notifications/initialized') return new Response(null, { status: 202 });
+      if (s.session && h.get('mcp-session-id') !== s.session) return new Response('{"error":"session"}', { status: opt.expiredStatus || 404 });
+      const tool = s.tools[b.params.name];
+      if (!tool) return reply(null, {}, { code: -32602, message: 'Unknown tool' });
+      const out = tool(b.params.arguments);
+      if (out && out.__error) return reply({ content: [{ type: 'text', text: out.__error }], isError: true });
+      if (out && out.__structured) return reply({ content: [{ type: 'text', text: 'ozet' }], structuredContent: out.__structured });
+      return reply({ content: [{ type: 'text', text: JSON.stringify(out) }] });
+    };
+    s.client = (token = 'gizli-token-123') => Tib.createClient({ token }, { fetchImpl: s.fetch, version: '9.9.9', timeoutMs: 2000 });
+    return s;
+  };
+  await t('teeinblue: el sikisma, oturum, JSON ve olay akisi yanitlari; token yalnizca Authorization basliginda', async () => {
+    for (const sse of ['yok', 'hep', 'sira']) {
+      const s = mcp({ sse, tools: { 'list-campaigns-tool': (a) => ({ data: [{ id: 1, name: 'A' }], total: 1, per_page: a.per_page, current_page: 1, last_page: 1 }), yapili: () => ({ __structured: { tamam: true } }) } });
+      const c = s.client();
+      assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A' }], sse);
+      assert.deepStrictEqual(await c.call('yapili', {}), { tamam: true });
+      assert.deepStrictEqual(s.reqs.map((r) => r.method), ['initialize', 'notifications/initialized', 'tools/call', 'tools/call'], sse);   // el sikisma bir kez
+      assert.strictEqual(s.reqs[0].url, 'https://mcp.teeinblue.com/mcp');
+      assert.ok(s.reqs.every((r) => r.auth === 'Bearer gizli-token-123' && /application\/json/.test(r.accept) && /text\/event-stream/.test(r.accept)));
+      assert.ok(s.reqs.every((r) => r.ua === 'tuhalf-print/9.9.9'), JSON.stringify(s.reqs[0]));
+      assert.deepStrictEqual(s.reqs.map((r) => r.sid), [null, 'oturum-1', 'oturum-1', 'oturum-1']);
+      assert.deepStrictEqual(s.reqs.map((r) => r.proto), [null, '2025-03-26', '2025-03-26', '2025-03-26']);   // sunucunun bildirdigi surum
+      assert.deepStrictEqual(s.reqs[2].args, { per_page: 100, page: 1, fields: [], sort: 'name', sort_type: 'asc' });
+    }
+    // ayni anda gelen iki istek tek el sikisma yapar
+    const s = mcp({ tools: { a: () => ({ ok: 1 }) } }), c = s.client();
+    await Promise.all([c.call('a'), c.call('a'), c.call('a')]);
+    assert.strictEqual(s.inits, 1);
+    // oturum numarasi vermeyen sunucu
+    const s2 = mcp({ session: null, tools: { a: () => ({ ok: 1 }) } });
+    assert.deepStrictEqual(await s2.client().call('a'), { ok: 1 });
+    assert.strictEqual(s2.reqs[2].sid, null);
+  });
+  await t('teeinblue: hatalar anlasilir iletilere cevrilir ve token hicbirinde gecmez; kapanan oturum bir kez yeniden acilir', async () => {
+    const leak = (e) => assert.ok(!/gizli-token|yanlis-token/.test(String(e.message) + String(e.stack) + JSON.stringify(e)), 'token hata iletisinde');
+    // token yok / yanlis
+    await assert.rejects(Tib.createClient({ token: '  ' }, { fetchImpl: async () => { throw new Error('cagrilmamali'); } }).call('a'), (e) => e.code === 'token-yok' && /Tercihler/.test(e.message));
+    const s = mcp({ tools: { a: () => ({ ok: 1 }) } });
+    await assert.rejects(s.client('yanlis-token').call('a'), (e) => { leak(e); return e.code === 'yetki' && /mcp:access/.test(e.message); });
+    // baglanti adresi: token yalnizca Teeinblue'nun kendi adresine gider (yanlis adreste istek hic gonderilmez)
+    assert.strictEqual(Tib.endpoint(''), 'https://mcp.teeinblue.com/mcp'); assert.strictEqual(Tib.endpoint(' https://mcp.teeinblue.com/mcp '), 'https://mcp.teeinblue.com/mcp');
+    assert.strictEqual(Tib.endpoint('https://eu.mcp.teeinblue.com/mcp'), 'https://eu.mcp.teeinblue.com/mcp');
+    for (const u of ['http://mcp.teeinblue.com/mcp', 'https://mcp.teeinblue.com.ornek.io/mcp', 'https://sahteteeinblue.com/mcp', 'https://a:b@mcp.teeinblue.com/mcp', 'mcp.teeinblue.com/mcp', 'file:///etc/passwd']) {
+      let sent = 0;
+      await assert.rejects(Tib.createClient({ token: 'gizli-token-123', url: u }, { fetchImpl: async () => { sent++; return new Response('{}'); } }).call('a'), (e) => { leak(e); return e.code === 'adres'; }, u);
+      assert.strictEqual(sent, 0, u);
+    }
+    { const s9 = mcp({ tools: { a: () => ({ ok: 1 }) } }); await Tib.createClient({ token: 'gizli-token-123', url: 'https://eu.mcp.teeinblue.com/mcp' }, { fetchImpl: s9.fetch }).call('a'); assert.ok(s9.reqs.every((r) => r.url === 'https://eu.mcp.teeinblue.com/mcp')); }
+    // yonlendirme kendiliginden izlenmez: teeinblue.com disina (ya da http'ye) hic istek gitmez; 307 / 308 teeinblue.com
+    // icindeyse izlenir; 301'de istek yinelenmez, yeni adres soylenir
+    { const s8 = mcp({ tools: { a: () => ({ ok: 1 }) } }), urls = [];
+      const redir = (status, loc) => async (u, o) => {
+        urls.push(String(u)); assert.strictEqual(o.redirect, 'manual');
+        return String(u) === 'https://mcp.teeinblue.com/mcp' ? new Response(null, { status, headers: { Location: loc } }) : s8.fetch(u, o);
+      };
+      const cl = (status, loc) => Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: redir(status, loc) });
+      for (const loc of ['https://kotu.ornek.io/mcp', 'http://mcp.teeinblue.com/mcp', 'https://mcp.teeinblue.com.ornek.io/mcp']) {
+        urls.length = 0;
+        await assert.rejects(cl(307, loc).call('a'), (e) => { leak(e); return e.code === 'adres' && /başka bir adrese/.test(e.message); }, loc);
+        assert.deepStrictEqual(urls, ['https://mcp.teeinblue.com/mcp'], loc);   // ikinci istek hic gonderilmedi
+      }
+      urls.length = 0;
+      await assert.rejects(cl(301, 'https://eu.mcp.teeinblue.com/mcp').call('a'), (e) => { leak(e); return e.code === 'adres' && e.message.includes('https://eu.mcp.teeinblue.com/mcp'); });
+      assert.deepStrictEqual(urls, ['https://mcp.teeinblue.com/mcp']);
+      urls.length = 0;
+      assert.deepStrictEqual(await cl(308, '/v2/mcp').call('a'), { ok: 1 });
+      assert.ok(urls.includes('https://mcp.teeinblue.com/v2/mcp') && urls.every((u) => /^https:\/\/mcp\.teeinblue\.com\//.test(u)), urls.join(' '));
+      // kendine donen yonlendirme sonsuza kadar izlenmez
+      urls.length = 0;
+      await assert.rejects(Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async (u) => { urls.push(String(u)); return new Response(null, { status: 307, headers: { Location: 'https://mcp.teeinblue.com/mcp' } }); } }).call('a'), (e) => e.code === 'adres');
+      assert.strictEqual(urls.length, 3); }
+    // ag yok / zaman asimi
+    await assert.rejects(mcp({ down: true }).client().call('a'), (e) => { leak(e); return e.code === 'ag' && /ulaşılamadı/.test(e.message); });
+    await assert.rejects(Tib.createClient({ token: 'gizli-token-123' }, { timeoutMs: 30, fetchImpl: (u, o) => new Promise((ok, no) => o.signal.addEventListener('abort', () => no(o.signal.reason))) }).call('a'), (e) => { leak(e); return e.code === 'ag' && /zamanında/.test(e.message); });
+    // arac hatasi (or. gunluk sinir) ve bilinmeyen arac
+    const s3 = mcp({ tools: { 'generate-test-design-tool': () => ({ __error: 'Daily test design limit reached (50/50).' }) } });
+    await assert.rejects(Tib.startDesign(s3.client(), { campaignId: 1 }), (e) => { leak(e); return e.code === 'arac' && /limit reached/.test(e.message) && /03:00/.test(Tib.hint(e)); });
+    await assert.rejects(s3.client().call('yok'), (e) => e.code === 'rpc' && /Unknown tool/.test(e.message));
+    assert.strictEqual(Tib.hint(new Error('Campaign not found')), 'Campaign not found');
+    // oturum kapandi (404 ya da 400): yeniden el sikisilir, istek bir kez daha gonderilir
+    for (const st of [404, 400]) {
+      const s4 = mcp({ expiredStatus: st, tools: { a: () => ({ ok: 1 }) } }), c = s4.client();
+      await c.call('a'); s4.session = 'oturum-2';
+      assert.deepStrictEqual(await c.call('a'), { ok: 1 });
+      assert.strictEqual(s4.inits, 2); assert.strictEqual(s4.reqs[s4.reqs.length - 1].sid, 'oturum-2');
+    }
+    // oturum her seferinde reddediliyorsa sonsuza kadar denenmez
+    const s5 = mcp({ tools: { a: () => ({ ok: 1 }) } }), c5 = s5.client();
+    await c5.call('a');
+    const f0 = s5.fetch; let n = 0;
+    s5.fetch = null;
+    const c6 = Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async (u, o) => { const b = JSON.parse(o.body); if (b.method === 'tools/call') { n++; return new Response('{}', { status: 404 }); } return f0(u, o); } });
+    await assert.rejects(c6.call('a'), (e) => e.code === 'http' && /HTTP 404/.test(e.message)); assert.strictEqual(n, 2);
+    // bozuk yanit / yarida kesilen akis / HTTP 500
+    const bad = (res) => Tib.createClient({ token: 'gizli-token-123' }, { fetchImpl: async (u, o) => (JSON.parse(o.body).method === 'tools/call' ? res() : f0(u, o)) }).call('a');
+    await assert.rejects(bad(() => new Response('<html>', { status: 200, headers: { 'Content-Type': 'text/html' } })), (e) => e.code === 'yanit');
+    await assert.rejects(bad(() => new Response('event: message\ndata: {"jsonrpc":"2.0","id":1,"resu', { status: 200, headers: { 'Content-Type': 'text/event-stream' } })), (e) => e.code === 'yanit' && /yarıda/.test(e.message));
+    await assert.rejects(bad(() => new Response('x', { status: 500 })), (e) => e.code === 'http' && /500/.test(e.message));
+    // tanilama: sunucunun kisa iletisi hata metnine eklenir; yanitta token gecse bile gizlenir
+    await assert.rejects(bad(() => new Response('<html><body><h1>Bad Gateway</h1> gizli-token-123</body></html>', { status: 502 })), (e) => { leak(e); return e.code === 'http' && /HTTP 502: Bad Gateway •••/.test(e.message); });
+    await assert.rejects(bad(() => new Response('{"message":"Token lacks the mcp:access ability."}', { status: 403 })), (e) => e.code === 'yetki' && /Teeinblue: Token lacks the mcp:access ability/.test(e.message));
+    await assert.rejects(bad(() => new Response('<html><title>Just a moment...</title></html>', { status: 200, headers: { 'Content-Type': 'text/html; charset=UTF-8' } })), (e) => e.code === 'yanit' && /text\/html: Just a moment/.test(e.message));
+    await assert.rejects(bad(() => new Response('x', { status: 429 })), (e) => e.code === 'sinir');
+  });
+  await t('teeinblue: urun, form ve baski isi yanitlari sade nesnelere cevrilir', async () => {
+    const V = (id, color, size, hex) => ({ campaign_product_id: 1, variant_id: id, campaign_mockup_id: 1, color, size, color_hex: hex });
+    const TX = (id, label, extra = {}) => ({ layer_id: id, key: id, type: 'text', label, name: label + ' katmanı', required: true, hidden: false, visible_now: true, ...extra });
+    const calls = [];
+    const s = mcp({ tools: {
+      'list-campaigns-tool': (a) => ({ data: a.page === 1 ? [{ id: 1, name: 'A' }, { id: 2, name: 'B' }] : [{ id: 3, name: 'C' }], total: 3, per_page: 100, current_page: a.page, last_page: 2 }),
+      'get-campaign-tool': (a) => { calls.push(a); return { id: a.campaign_id, name: 'Ürün', status: { value: 0, label: 'Active' }, campaign_products: [{ id: 1, campaign_variants: [V(11, 'Siyah', '50x70 cm', '#000000'), V(12, 'Naturel', '30x42 cm', '#c78a54'), V(13, 'Çerçevesiz', '21x30', '')] }],
+        campaign_artworks: [{ id: 1, artwork_id: 77, printarea_id: 1 }, { id: 2, artwork_id: 77, printarea_id: 2 }] }; },
+      'get-form-preview-tool': (a) => { calls.push(a); return { artwork_id: 77, template_selector: { shown: true, label: 'Aile seçimi', options: [] }, templates: [
+        { template_id: 't1', template_name: 'Baba + 1', template_visible: true, fields: [TX('l1', 'Baba ismi'), TX('l2', 'Atkı', { required: false, default_value: 'MİRAS' }),
+          TX('l3', 'Koordinat', { hidden: true, visible_now: false }),
+          { layer_id: 'l4', key: 'l4', type: 'clipart-category', label: 'Saç', required: true, hidden: false, visible_now: true, default_value: 'u/a.webp', options: { source: 'category', category_id: 9, count: 2, items: [{ id: 1, name: 'Kumral', value: 'u/a.webp' }, { id: 2, name: 'Sarışın', value: 'u/b.webp' }] } },
+          { layer_id: 'l5', key: 'l5', type: 'clipart-category', label: 'Takım', required: false, hidden: false, visible_now: true, options: { source: 'category', category_id: 5, count: 3, items: [{ id: 1, name: 'A', value: 'u/1.webp' }] } },
+          { layer_id: 'l6', key: 'l6', type: 'color', label: 'Renk', required: false, hidden: false, visible_now: true, options: { source: 'category', category_id: 6, count: 1, items: [{ id: 1, name: 'Lacivert', value: '#14213d' }] } },
+          { layer_id: 'l7', key: 'l7', type: 'toggle', label: 'QR', required: false, hidden: false, visible_now: true, default_value: true },
+          TX('l8', 'Takım adı', { required: false, visible_now: a.customization_data ? a.customization_data.l5 === 'u/1.webp' : true, condition: { action: 'hide', dependencies: [{ element: 'l5', value: ['u/2.webp'] }] } })] },
+        { template_id: 't2', template_name: 'Harita', template_visible: true, fields: [{ layer_id: 'm1', key: 'm1', type: 'maps', label: 'Konum', required: false, hidden: false, visible_now: true }, { layer_id: 'm2', key: 'm2', type: 'photo', label: 'Fotoğraf', required: true, hidden: false, visible_now: true }, { layer_id: 'm3', key: 'm3', type: 'qr-code', label: 'QR', hidden: true }] },
+        { template_id: 't3', template_name: 'Gizli', template_visible: false, fields: [] }] }; },
+      'list-cliparts-tool': (a) => { calls.push(a); return a.category_id === 5 ? { data: [{ id: 3, name: 'C', url: 'u/3.webp', color: null, position: 2 }, { id: 1, name: 'A', url: 'u/1.webp', color: null, position: 0 }, { id: 2, name: 'B', url: 'u/2.webp', color: null, position: 1 }], total: 3, per_page: 100, current_page: 1 } : { data: [], total: 0 }; },
+      'generate-test-design-tool': (a) => { calls.push(a); return { test_design_id: 'td-1', status: 'processing', designs: [{ status: 'processing' }] }; },
+      'get-test-design-tool': (a) => ({ processing: { status: 'processing', designs: [{ status: 'processing', width: 10, height: 20 }] },
+        done: { status: 'done', designs: [{ status: 'done', url: 'https://cdn.teeinblue.com/designs/td/td-1.png', thumbnail_url: 'x', width: 5906, height: 8268, error_message: null }] },
+        failed: { status: 'failed', designs: [{ status: 'failed', url: null, error_message: 'Font missing' }] }, empty: { status: 'done', designs: [] }, odd: { status: 'queued' } }[a.test_design_id]),
+    } });
+    const c = s.client();
+    assert.deepStrictEqual(await Tib.campaigns(c), [{ id: 1, name: 'A' }, { id: 2, name: 'B' }, { id: 3, name: 'C' }]);
+    const camp = await Tib.campaign(c, '5', ['Siyah', 'Naturel']);
+    assert.deepStrictEqual(calls.shift(), { campaign_id: 5, include: ['products', 'variants', 'artworks'] });
+    assert.deepStrictEqual(camp, { id: 5, name: 'Ürün', archived: false, artworks: [77], variants: [
+      { id: 11, colorLabel: 'Siyah', sizeLabel: '50x70 cm', size: '50x70', color: 'Siyah', hex: '#000000' }, { id: 12, colorLabel: 'Naturel', sizeLabel: '30x42 cm', size: '30x42', color: 'Naturel', hex: '#c78a54' },
+      { id: 13, colorLabel: 'Çerçevesiz', sizeLabel: '21x30', size: '21x30', color: 'Cercevesiz', hex: '' }] });
+    const form = await Tib.form(c, 77);
+    assert.deepStrictEqual(form.selector, { label: 'Aile seçimi', shown: true });
+    assert.deepStrictEqual(form.templates.map((x) => [x.id, x.name, x.blocked]), [['t1', 'Baba + 1', []], ['t2', 'Harita', ['Konum (harita konumu)', 'Fotoğraf (fotoğraf)']]]);   // gizli sablon gelmez
+    const f = Object.fromEntries(form.templates[0].fields.map((x) => [x.id, x]));
+    assert.deepStrictEqual(Object.keys(f), ['l1', 'l2', 'l4', 'l5', 'l6', 'l7', 'l8']);   // musterinin gormedigi alan (l3) yok
+    assert.deepStrictEqual([f.l1.type, f.l1.required, f.l1.def, f.l2.def, f.l2.required], ['text', true, '', 'MİRAS', false]);
+    assert.deepStrictEqual([f.l4.type, f.l4.def, f.l4.options, f.l4.partial], ['select', 'u/a.webp', [{ name: 'Kumral', value: 'u/a.webp' }, { name: 'Sarışın', value: 'u/b.webp' }], false]);
+    assert.deepStrictEqual([f.l5.options.map((o) => o.name), f.l5.partial], [['A', 'B', 'C'], false]);   // ornek liste kategoriden tamamlandi, sirasina gore
+    assert.deepStrictEqual([f.l6.type, f.l6.options], ['select', [{ name: 'Lacivert', value: '#14213d' }]]);
+    assert.deepStrictEqual([f.l7.type, f.l7.def, f.l8.cond], ['toggle', true, true]);
+    assert.deepStrictEqual(form.templates[0].drivers, ['l5']);
+    assert.deepStrictEqual(calls.splice(0), [{ artwork_id: 77 }, { category_id: 5, per_page: 100, page: 1 }]);
+    assert.deepStrictEqual(await Tib.visibility(c, 77, 't1', { l5: 'u/2.webp' }), { l1: true, l2: true, l4: true, l5: true, l6: true, l7: true, l8: false });
+    assert.deepStrictEqual(calls.shift(), { artwork_id: 77, template_id: 't1', customization_data: { l5: 'u/2.webp' } });
+    assert.deepStrictEqual(await Tib.startDesign(c, { campaignId: 5, variantId: 11, artworkId: 77, templateId: 't1', values: { l1: 'Ahmet' } }), { id: 'td-1' });
+    assert.deepStrictEqual(calls.shift(), { campaign_id: 5, customization_data: { l1: 'Ahmet' }, variant_id: 11, templates: { 77: 't1' } });
+    assert.deepStrictEqual(await Tib.design(c, 'processing'), { status: 'bekliyor', designs: [{ url: '', w: 10, h: 20, error: '' }], error: '' });
+    assert.deepStrictEqual(await Tib.design(c, 'done'), { status: 'hazir', designs: [{ url: 'https://cdn.teeinblue.com/designs/td/td-1.png', w: 5906, h: 8268, error: '' }], error: '' });
+    assert.deepStrictEqual((({ status, error }) => [status, error])(await Tib.design(c, 'failed')), ['hata', 'Font missing']);
+    assert.strictEqual((await Tib.design(c, 'empty')).status, 'hata');     // "bitti" ama dosya yok
+    assert.strictEqual((await Tib.design(c, 'odd')).status, 'bekliyor');   // bilinmeyen durum: beklenir
+  });
+  await t('numarayla indir: yalnizca secilen urun indirilir, adlar yine butun siparise gore uretilir', async () => {
+    const D = require('../src/main/downloader');
+    const rt = path.join(root, 'only'), at = new Date(2026, 11, 26, 2, 0).toISOString();
+    const items = [{ url: conf._baseUrl + '/f/a.png', size: '50x70', color: 'Siyah', qty: 1 }, { url: conf._baseUrl + '/f/b.png', size: '30x42', color: 'Naturel', qty: 2 }];
+    const r = await D.fetchOrderDesigns({ root: rt, no: 10731080069, createdAt: at, items, only: new Set([1]), trash: async (p) => fs.rmSync(p), arranged: {} });
+    assert.deepStrictEqual(r, { files: ['10731080069-30x42-Naturel-Urun-2-2Adet.png'], kept: 0, onSheet: [] });
+    assert.deepStrictEqual(F.pendingItems(rt, [], {}).items.map((i) => [i.order, i.fileName, i.copy]), [[10731080069, '10731080069-30x42-Naturel-Urun-2-2Adet.png', 1], [10731080069, '10731080069-30x42-Naturel-Urun-2-2Adet.png', 2]]);
+    assert.ok(!fs.existsSync(path.join(rt, '26-12-26-SIPARISLER', '50x70')));
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

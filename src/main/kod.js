@@ -229,8 +229,9 @@ function png(bmp, dpi = 300) {
 
 /**
  * Bir baskinin seridini hazirlar.
- * @param it  { order, urun, copy, size, color, k, n, tekrar }   k/n: sipariste kacinci parca / toplam parca
+ * @param it  { order, urun, copy, size, color, k, n, tekrar, kanal }   k/n: sipariste kacinci parca / toplam parca
  *            tekrar: tekrar baski (kirik / kayip icin yeniden basildi): seride TEKRAR yazilir, kesen kisi fazla baski sanmasin
+ *            kanal: siparisin geldigi pazaryeri (TRENDYOL): kargo barkodu oradan cikar, paketleyen kisi seritte gorsun
  * @returns   { code, text, bitmap } ya da null (cercevesiz urun, sigmayan serit)
  */
 function makeStrip(it, opts = {}) {
@@ -240,6 +241,7 @@ function makeStrip(it, opts = {}) {
   if (!code) return null;
   const black = key === 'SIYAH';
   const parts = [{ t: '#' + it.order }];
+  if (it.kanal) parts.push({ t: String(it.kanal), inv: true });
   if (it.tekrar) parts.push({ t: 'TEKRAR', inv: true });
   if (it.n > 1) parts.push({ t: `${it.k}/${it.n}`, inv: true });
   if (key && key !== 'RENKYOK') parts.push({ t: key, inv: !black });

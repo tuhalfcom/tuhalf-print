@@ -4,6 +4,7 @@
 // Tek bilgisayarda da ayni sekilde calisir; ileride bilgisayar eklenince hicbir sey degismeden ortaklasir.
 const fs = require('fs');
 const path = require('path');
+const { mergeShared } = require('./trendyol');
 
 const DIR = '.tuhalf';
 const FILE = 'ortak-durum.json';
@@ -32,7 +33,8 @@ function write(root, data) {
 }
 
 // Saf birlestirme (test edilebilir). L: bu bilgisayarin yerel durumu. S: ortak dosya.
-// L = { downloaded:[id], printed:{abs:at}, printedOff:{abs:at}, labels:{key:at}, packed:{no:at}, packedOff:{no:at}, arranged:{name:n}, arrangedAt, tekrar:{no:at} }
+// L = { downloaded:[id], printed:{abs:at}, printedOff:{abs:at}, labels:{key:at}, packed:{no:at}, packedOff:{no:at}, arranged:{name:n}, arrangedAt, tekrar:{no:at},
+//       trendyol:{no:kayit} }
 function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   const S = { v: 1, downloaded: {}, printed: {}, labels: {}, packed: {}, arranged: null, stations: {}, ...JSON.parse(JSON.stringify(S0 || {})) };
   // indirilen siparisler: birlesim
@@ -61,6 +63,8 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
   S.tekrar = S.tekrar || {};
   for (const [k, at] of Object.entries(L.tekrar || {})) { const t = Number(at) || now; if (!(S.tekrar[k] >= t)) S.tekrar[k] = t; }
   for (const [k, at] of Object.entries(S.tekrar)) if (now - at > 30 * DAY) delete S.tekrar[k];
+  // Trendyol siparisleri (siparis no -> kayit): en son degistiren bilgisayarin hali gecerli; silinen kayit bir sure "silindi" olarak durur
+  S.trendyol = mergeShared(S.trendyol, L.trendyol, now);
   // dizilen dosyalar: en son hazirlayan bilgisayarin listesi gecerli
   if (L.arrangedAt && (!S.arranged || S.arranged.at < L.arrangedAt)) S.arranged = { map: L.arranged || {}, at: L.arrangedAt, by: station };
   S.stations[station] = { seen: now, roles: roles || {}, version: version || '' };
@@ -75,6 +79,7 @@ function merge(S0, L, { root, station, roles, version, now = Date.now() }) {
     arranged: S.arranged ? S.arranged.map : (L.arranged || {}),
     arrangedAt: S.arranged ? S.arranged.at : (L.arrangedAt || 0),
     tekrar: { ...S.tekrar },
+    trendyol: JSON.parse(JSON.stringify(S.trendyol)),
   };
   for (const [rel, e] of Object.entries(S.printed)) {
     const abs = absOf(root, rel);

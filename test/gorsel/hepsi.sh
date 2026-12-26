@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Butun gorsel senaryolari sirayla calistirir; beklenmeyen sonuc ("HATA ..."), yakalanmamis hata ya da konsol hatasi
 # varsa 1 ile cikar. Kullanim (proje kokunden):  bash test/gorsel/hepsi.sh
-# Not: senaryolar sahte Shopify / Geliver / etiket sunucusuyla calisir; gercek siparis, kargo ya da para hareketi olmaz.
+# Not: senaryolar sahte Shopify / Geliver / etiket sunucusu / Teeinblue ile calisir; gercek siparis, kargo, baski isi ya da para hareketi olmaz.
 set -u
 cd "$(dirname "$0")/../.."
 kotu=0
@@ -31,4 +31,6 @@ kos "toplu alim (bakiye yok)" H_SCEN=toplu H_NOBAL=1
 kos "silinen siparis"       H_SCEN=silinen
 kos "silinen (Shopify'a sorulamiyor)" H_SCEN=silinen H_IDFAIL=1
 kos "silinen (okunabilen araligin disinda)" H_SCEN=silinen H_OLDEST=3290
+kos "trendyol"              H_SCEN=trendyol
+kos "trendyol (token yok)"  H_SCEN=trendyol H_NOTOKEN=1
 exit $kotu
