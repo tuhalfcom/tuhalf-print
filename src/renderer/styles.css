@@ -173,6 +173,8 @@ body.mac .titlebar { padding-left: 80px; }
 .waiting-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 .waiting.held { border-color: rgba(240, 86, 106, .4); }
 .waiting.held b { color: #ff9aa8; }
+.waiting-act { margin-top: 10px; }
+.waiting-note { margin-top: 8px; }
 .sheet-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 20px; }
 .sheet-card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 9px; }
 .sheet-info { display: flex; justify-content: space-between; align-items: center; gap: 8px; }

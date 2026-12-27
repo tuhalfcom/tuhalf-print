@@ -13,6 +13,7 @@
 // H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme),
 // H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir),
 // H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor),
+// H_SCEN=adres (adresi hatali siparisin tasarimi dizilmez / basilmaz; adres duzelince siraya girer; emin olunamayan durumlar),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
 // H_SCEN=trendyol (Trendyol siparisi: sahte Teeinblue ile urun arama, baski dosyasi, duzeltme, paketleme, yeniden baski, silme;
@@ -90,6 +91,9 @@ for (const [no, o] of byNo) {
     trackingNumber: offer ? '' : 'HJ' + (88000000 + no), hasError: false,
   });
 }
+// H_SCEN=adres: etiket sunucusunun adres denetimi (siparis no -> sorun metni; kontrol: denetlenemedi; etiket: "adres-kontrol" etiketi var),
+// "Düzelttim" istekleri ve kaynak kesintileri (codDown: etiket sunucusu, gelDown: Geliver listesi yanit vermiyor)
+const ADR = { sorun: new Map(), kontrol: new Map(), etiket: new Set(), gizli: new Set(), onay: [], codDown: false, gelDown: false };
 const SORUNLU = { 3305: { not: 'İsim yanlış yazılmış, müşteri düzeltme istedi', by: 'Ümit', at: Date.now() - 40 * 60000 } };
 // Etiket sunucusunun gercek yaniti gibi: tek belge, her fis 100x100 mm bir <section> (sayfa sonu ile ayrilir); etiketi hazirlanamayan
 // siparis varsa basta bir bilgi sayfasi (section.hata) gelir. COD_HATA: [ad, mesaj] verilirse o bilgi sayfasi da eklenir.
@@ -296,8 +300,14 @@ global.fetch = async (url, opts = {}) => {
   }
   if (/etiket\.deneme\.invalid$/.test(u.host)) {
     if (u.pathname === '/api/sorunlu') return json({ liste: SORUNLU });
-    if (u.pathname === '/api/kapida') return json({ deneme: false, siparisler: ORDERS.filter(isCod).map((o) => ({ id: o.id, no: parseInt(o.name.slice(1), 10), ad: o.shippingAddress.name,
-      il: o.shippingAddress.province, ilce: o.shippingAddress.city, tutar: Number(o.totalPriceSet.shopMoney.amount), tarih: o.createdAt, etiketli: o.tags.includes('dhl-etiket'), gonderim: o.displayFulfillmentStatus, sorun: null })) });
+    if (u.pathname === '/api/kapida') {
+      if (ADR.codDown) return json({ hata: 'bakım' }, 503);
+      return json({ deneme: false, siparisler: ORDERS.filter((o) => isCod(o) && !ADR.gizli.has(parseInt(o.name.slice(1), 10))).map((o) => { const no = parseInt(o.name.slice(1), 10); return { id: o.id, no, ad: o.shippingAddress.name,
+        il: o.shippingAddress.province, ilce: o.shippingAddress.city, tutar: Number(o.totalPriceSet.shopMoney.amount), tarih: o.createdAt, etiketli: o.tags.includes('dhl-etiket'), gonderim: o.displayFulfillmentStatus,
+        sorun: ADR.sorun.get(no) || null, ...(ADR.kontrol.has(no) ? { kontrol: ADR.kontrol.get(no) } : {}), ...(ADR.etiket.has(no) ? { kontrolEtiketi: true } : {}) }; }) });
+    }
+    // "Düzelttim": adres-kontrol etiketi kalkar, adres yeniden denetlenir (bu denemede artik sorunsuz)
+    if (u.pathname === '/api/adres-onay') { const no = [...byNo].find(([, o]) => o.id === JSON.parse(opts.body || '{}').id); if (no) { ADR.sorun.delete(no[0]); ADR.etiket.delete(no[0]); ADR.onay.push(no[0]); } return json({ ok: true }); }
     if (u.pathname === '/api/etiket') {
       const nos = (u.searchParams.get('ids') || '').split(',').map((g) => [...byNo].find(([, o]) => o.id === g)).filter(Boolean).map(([n]) => n);
       const hatalar = COD_HATA ? [COD_HATA] : [];
@@ -314,6 +324,7 @@ global.fetch = async (url, opts = {}) => {
     const one = u.pathname.match(/\/shipments\/([^/]+)$/);
     if (one) { const s = [...SHIP.values()].find((x) => x.id === one[1]); return s ? json({ result: true, data: s }) : json({ result: false }, 404); }
     if (u.pathname.endsWith('/shipments')) {
+      if (ADR.gelDown) return json({ result: false, message: 'bakım' }, 502);
       // Gercek uc gibi: yalnizca sayfa ve limit; siparise gore suzme yok
       return json({ result: true, data: Number(u.searchParams.get('page') || 1) === 1 ? [...SHIP.values()].reverse() : [], totalPages: 1 });
     }
@@ -399,6 +410,48 @@ if (process.env.H_SCEN === 'silinen') {
   { const sp = path.join(ROOT, 'ud', 'state.json'), st = JSON.parse(fs.readFileSync(sp, 'utf8'));
     st.pay = { ...(st.pay || {}), 3282: { cancelled: false, financial: 'PAID', gateways: ['iyzico'], shipping: 'Standart Kargo', shipped: false, at: Date.now() - 3 * 864e5 } };
     fs.writeFileSync(sp, JSON.stringify(st)); }
+}
+
+// H_SCEN=adres: adresi hatali siparislerin tasarimi basilmaz
+const ILCE_YOK = "ilçe bulunamadı — Shopify'da adresin 'Şehir' alanına ilçeyi yazıp tekrar deneyin";
+const GEL_ILCE = 'İlçe bulunamadı. Lütfen ilçeyi girin.';
+const gelHata = (no, on) => Object.assign(SHIP.get(no), on
+  ? { statusCode: 'CREATED', providerCode: '', providerServiceCode: '', totalAmount: null, responsiveLabelURL: null, labelURL: null, trackingNumber: '', hasError: true, lastErrorMessage: GEL_ILCE,
+    recipientAddress: { ...SHIP.get(no).recipientAddress, districtName: 'İLÇE_BULUNAMADI' } }
+  : { hasError: false, lastErrorMessage: '', statusCode: 'OFFER_ACCEPTED', providerCode: 'HEPSIJET', providerServiceCode: 'HEPSIJET_STANDART', totalAmount: '94.5',
+    responsiveLabelURL: `https://geliver.invalid/l/${no}`, labelURL: `https://geliver.invalid/l/${no}.pdf`, trackingNumber: 'HJ' + (88000000 + no),
+    recipientAddress: { ...SHIP.get(no).recipientAddress, districtName: byNo.get(no).shippingAddress.city } });
+if (process.env.H_SCEN === 'adres') {
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+  // Dizilmeyi bekleyenler: #3320 (standart kargo, Geliver adres hatasi), #3321 (kapida odeme, ilce bulunamadi, "adres-kontrol" etiketli),
+  // #3313 (adresi duzgun: dizilir)
+  fs.copyFileSync(path.join(dp, '50x70', '_Dizildi', '3313-50x70-Ceviz.png'), path.join(dp, '50x70', '3313-50x70-Ceviz.png'));
+  gelHata(3320, true);
+  ADR.sorun.set(3321, ILCE_YOK); ADR.etiket.add(3321);
+  // Hazir ama basilmamis sayfa: #3302 (kapida odeme) + #3301 (standart). Adres hatasi sayfa hazirlandiktan SONRA cikacak.
+  const sh = path.join(dp, '_Sayfalar', 'Sayfa-09-2600S');
+  fs.writeFileSync(sh + '.psd', '8BPS');
+  fs.writeFileSync(sh + '.json', JSON.stringify({ title: 'Sayfa-09-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3302-50x70-Naturel', fileName: '3302-50x70-Naturel.png', order: 3302, size: '50x70', color: 'Naturel', xMm: 3, yMm: 3, wMm: 500, hMm: 700 },
+      { name: '3301-30x42-Siyah', fileName: '3301-30x42-Siyah.png', order: 3301, size: '30x42', color: 'Siyah', xMm: 504, yMm: 3, wMm: 300, hMm: 420 }] }));
+  // Adresi duzgun siparisin basilmamis sayfasi (toplu yazdirmada "diger sayfa")
+  const sh2 = path.join(dp, '_Sayfalar', 'Sayfa-10-2600S');
+  fs.writeFileSync(sh2 + '.psd', '8BPS');
+  fs.writeFileSync(sh2 + '.json', JSON.stringify({ title: 'Sayfa-10-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3311-50x70-Beyaz', fileName: '3311-50x70-Beyaz.png', order: 3311, size: '50x70', color: 'Beyaz', xMm: 3, yMm: 3, wMm: 500, hMm: 700 }] }));
+  // Sorunlu siparisin (#3305) basilmamis sayfasi: adres disi bekletme
+  const sh3 = path.join(dp, '_Sayfalar', 'Sayfa-11-2600S');
+  fs.writeFileSync(sh3 + '.psd', '8BPS');
+  fs.writeFileSync(sh3 + '.json', JSON.stringify({ title: 'Sayfa-11-2600S', printer: 'a', printerName: 'Canon 2600S', widthMm: 609.6, lengthMm: 720.01, created: Date.now(),
+    items: [{ name: '3305-50x70-Siyah', fileName: '3305-50x70-Siyah.png', order: 3305, size: '50x70', color: 'Siyah', xMm: 3, yMm: 3, wMm: 500, hMm: 700 }] }));
+  // Bu sayfalardaki dosyalar yalnizca burada dizili sayilsin (basilmis Sayfa-1 / Sayfa-2 kayitlarindan cikar)
+  for (const n of [1, 2]) { const jp = path.join(dp, '_Sayfalar', `Sayfa-${n}.json`), m = JSON.parse(fs.readFileSync(jp, 'utf8'));
+    m.items = m.items.filter((i) => !/^33(01|02|05|11)-/.test(i.fileName)).map((i) => ({ ...i, order: Number(i.fileName.slice(0, 4)) })); fs.writeFileSync(jp, JSON.stringify(m)); }
+  // Paketlenmis siparis (#3306): dosyasi yeniden sirada ve Geliver gonderisi hatali gorunuyor; isi bittigi icin adres yuzunden bekletilmez
+  fs.copyFileSync(path.join(dp, '30x42', '_Dizildi', '3306-30x42-Siyah.png'), path.join(dp, '30x42', '3306-30x42-Siyah.png'));
+  gelHata(3306, true);
+  // Paketlenmis bir siparis daha (#3290): dosyasi sirada; adres hatasi SONRADAN cikacak (bildirim yazilmamali)
+  fs.copyFileSync(path.join(dp, '30x42', '_Dizildi', '3290-30x42-Siyah.png'), path.join(dp, '30x42', '3290-30x42-Siyah.png'));
 }
 
 // H_SCEN=trendyol: Teeinblue token'i ayarlarda kayitli (H_NOTOKEN=1: girilmemis)
@@ -546,6 +599,247 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=adres: adresi hatali siparisin tasarimi dizilmez, sayfasi basilmaz; adres duzelince kendiliginden siraya girer
+  if (process.env.H_SCEN === 'adres') {
+    try {
+      // H_FAILFAST=1: ilk beklenmeyen sonucta senaryo biter
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
+      const ask = async () => JSON.parse(await js(`document.querySelector('#askBg').classList.contains('hidden') ? 'null' : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent) })`));
+      const askBekle = async () => { for (let i = 0; i < 60; i++) { const a = await ask(); if (a) return a; await sleep(150); } return null; };
+      const plan = async () => JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify({ sira: [...new Set(p.sheets.flatMap((s) => s.items).map((i) => Number(i.order)))].sort(), adres: p.held.filter((h) => h.adres).map((h) => [h.order, h.reason, !!h.off]).sort(), diger: p.held.filter((h) => !h.adres).map((h) => h.order), paket: p.packed }))`));
+      const kargo = async () => JSON.parse(await js(`window.api.kargo(true).then((r) => JSON.stringify({ hata: r.error || null, adres: (r.errors || []).map((e) => Number(e.no)).sort(), cod: r.codError || null, gel: r.geliverError || null }))`));
+      const sayfalar = async () => JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify(l.filter((s) => !s.printedAt).map((s) => [s.name, s.adres])))`));
+      let gorulen = 0;
+      const yeniLog = async () => { const all = JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`)); const out = all.slice(gorulen); gorulen = all.length; return out.filter((l) => /adres|basılmadı|Otomatik baskı/i.test(l)); };
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const K_ILCE = 'Adres hatası: ilçe bulunamadı', G_ILCE = 'Adres hatası: İlçe bulunamadı';
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      // "kesinti sirasinda yeni tasarim indi": dizilmeyi bekleyen #3313'un dosya zamani simdi olur (klasor onbellegi de yenilenir)
+      const yeniInmis = (ad = '50x70/3313-50x70-Ceviz.png') => { const f = path.join(dp, ad), t = path.join(path.dirname(f), 'gecici.tmp'), n = new Date(); fs.utimesSync(f, n, n); fs.writeFileSync(t, ''); fs.rmSync(t); };
+      const S9 = path.join(dp, '_Sayfalar', 'Sayfa-09-2600S.psd'), S10 = path.join(dp, '_Sayfalar', 'Sayfa-10-2600S.psd'), S11 = path.join(dp, '_Sayfalar', 'Sayfa-11-2600S.psd');
+
+      // 1) Ilk okuma: adresi hatali iki siparis dizilmez; ilk okumada (guncellemeden sonra) tek tek bildirim yazilmaz
+      let k = await kargo(); await sleep(600);
+      let p = await plan(), lg = await yeniLog();
+      console.log('1 ilk durum         ', JSON.stringify(p), '| kargo:', JSON.stringify(k), '| etkinlik:', JSON.stringify(lg));
+      beklenen('1 adresi hatali siparisler listede yok', ayni(k.adres, [3306, 3320, 3321]), k);
+      beklenen('1 adresi hatali tasarim dizildi', ayni(p.sira, [3313]), p);
+      beklenen('1 bekletme nedeni yanlis', ayni(p.adres, [[3320, G_ILCE, false], [3321, K_ILCE, false]]), p.adres);
+      beklenen('1 paketlenmis siparis adres yuzunden bekletildi', !p.adres.some((x) => x[0] === 3306) && p.paket.includes(3306), p);
+      beklenen('1 ilk okumada bildirim yazildi', !lg.length, lg);
+      await js(`setView('plan')`); await sleep(1500);
+      const kutu = JSON.parse(await js(`JSON.stringify({ gizli: document.querySelector('#adrBox').classList.contains('hidden'), baslik: document.querySelector('#adrTitle').textContent, liste: [...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent), not: !document.querySelector('#adrNote').classList.contains('hidden'), ozet: document.querySelector('#planSummary').textContent, dugme: (document.querySelector('#adrBox [data-view="adres"]') || {}).textContent, odeme: !document.querySelector('#heldBox').classList.contains('hidden') })`));
+      console.log('  dizme ekrani      ', JSON.stringify(kutu)); await shot('ad1-adresi-hatali-dizilmez');
+      beklenen('1 adres kutusu', !kutu.gizli && kutu.baslik === 'Adres hatası (2)' && ayni(kutu.liste, ['3320-30x42-Siyah · İlçe bulunamadı', '3321-50x70-Naturel · ilçe bulunamadı']) && !kutu.not && kutu.dugme === 'Adres hatalarını aç' && !kutu.odeme, kutu);
+      beklenen('1 ozet satiri', /1 baskı → 1 sayfa/.test(kutu.ozet) && /adresi hatalı 2 sipariş dizilmedi/.test(kutu.ozet) && !/ödeme bekliyor/.test(kutu.ozet), kutu.ozet);
+      // dosya listesi ve siparisler sayfasi
+      const dosya = JSON.parse(await js(`window.api.orders().then((r) => JSON.stringify(r.groups.flatMap((g) => g.files).filter((f) => f.status === 'pending').map((f) => [f.info.order, f.hold, f.done]).sort()))`));
+      console.log('  bekleyen dosyalar ', JSON.stringify(dosya));
+      beklenen('1 dosya rozetleri', ayni(dosya, [[3290, null, 'Paketlendi'], [3306, null, 'Paketlendi'], [3313, null, ''], [3320, G_ILCE, ''], [3321, K_ILCE, '']]), dosya);
+      await js(`setView('orders')`); await sleep(2200);
+      const sip = JSON.parse(await js(`JSON.stringify({ satir: [...document.querySelectorAll('#ordRows tr')].filter((r) => /#33(20|21|13)(?!\\d)/.test(r.textContent)).map((r) => [(r.querySelector('.no span') || {}).textContent, (r.querySelector('td:last-child .chip') || {}).textContent, (r.querySelector('td:last-child .sub') || {}).textContent]), bilgi: document.querySelector('#ordInfo').textContent })`));
+      console.log('  siparisler        ', JSON.stringify(sip)); await shot('ad2-siparisler');
+      beklenen('1 siparisler sayfasi rozetleri', ayni(sip.satir, [['#3321', 'Adres hatası', K_ILCE], ['#3320', 'Adres hatası', G_ILCE], ['#3313', 'Basılmadı', 'Sırada']]), sip.satir);
+      beklenen('1 siparisler ozeti', /2 adres hatası/.test(sip.bilgi) && /0 ödeme bekliyor/.test(sip.bilgi), sip.bilgi);
+      await js(`setView('home')`); await sleep(1500);
+      const ana = await js(`[...document.querySelectorAll('#homeAlerts *, #homeNext *')].map((e) => e.children.length ? '' : e.textContent).filter(Boolean).join(' | ')`);
+      console.log('  ana sayfa         ', ana.slice(0, 400)); await shot('ad3-ana-sayfa');
+      beklenen('1 ana sayfa uyarisi', /adres hatası/.test(ana) && /tasarımı da basılmıyor/.test(ana) && !/ödeme bekliyor/.test(ana), ana.slice(0, 300));
+      const od = JSON.parse(await js(`window.api.orderInfo(3321).then((d) => JSON.stringify({ hold: d.hold, adr: d.addrError && d.addrError.error }))`));
+      beklenen('1 siparis paneli', od.hold === K_ILCE && /ilçe bulunamadı/.test(od.adr || ''), od);
+
+      // 2) Sayfa hazirlandiktan / tasarim basildiktan SONRA adres hatasi cikar
+      beklenen('2 baslangicta sayfa uyarisi var', ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []], ['Sayfa-09-2600S', []]]), await sayfalar());
+      ADR.sorun.set(3302, ILCE_YOK); ADR.sorun.set(3312, ILCE_YOK); gelHata(3310, true); gelHata(3290, true);
+      k = await kargo(); await sleep(700); lg = await yeniLog();
+      console.log('2 yeni hatalar      ', JSON.stringify(k.adres), '| etkinlik:', JSON.stringify(lg));
+      beklenen('2 hazir sayfadaki siparis bildirilmedi', lg.some((l) => /^warn #3302 adresi hatalı \(ilçe bulunamadı\): Sayfa-09-2600S basılmaz\./.test(l)), lg);
+      beklenen('2 basilmis tasarim bildirilmedi', lg.some((l) => /^warn #3312 basıldı ama adresi hatalı \(ilçe bulunamadı\)\. Baskıyı ayırın; adres düzelmeden paketlemeyin\./.test(l)), lg);
+      beklenen('2 dosyasi olmayan / paketlenmis siparis icin bildirim yazildi', !lg.some((l) => /#33(10|90)/.test(l)) && lg.length === 2 && k.adres.includes(3290), lg);
+      beklenen('2 sayfa kartinda adres uyarisi yok', ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []], ['Sayfa-09-2600S', [3302]]]), await sayfalar());
+      const basilmis = JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify(l.filter((s) => s.printedAt).map((s) => [s.name, s.adres, s.meta.items.some((i) => Number(i.order) === 3312)])))`));
+      beklenen('2 basilmis sayfada adres uyarisi var', basilmis.length === 2 && basilmis.every((x) => ayni(x[1], [])) && basilmis.some((x) => x[2]), basilmis);
+      await js(`setView('sheets')`); await sleep(1500);
+      const kart = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('.sheet-card')].filter((c) => /Sayfa-(09|10)-/.test(c.textContent)).map((c) => ({ ad: c.querySelector('.sheet-info b').textContent, uyari: [...c.querySelectorAll('.od-warn')].map((w) => w.querySelector('b').textContent + ' | ' + (w.querySelector('button') || {}).textContent), rozet: [...c.querySelectorAll('.so-row')].map((r) => r.querySelector('.so-no').textContent.trim() + ':' + ((r.querySelector('.chip.err') || {}).textContent || '-')) })).sort((x, y) => x.ad.localeCompare(y.ad)))`));
+      console.log('  sayfa kartlari    ', JSON.stringify(kart)); await shot('ad4-sayfa-karti');
+      beklenen('2 sayfa karti', ayni(kart, [{ ad: 'Sayfa-09-2600S', uyari: ['Adresi hatalı sipariş var: #3302 | Adresi hatalıyı çıkar, yeniden diz'], rozet: ['#3301:-', '#3302:Adres hatası'] }, { ad: 'Sayfa-10-2600S', uyari: [], rozet: ['#3311:-'] }]), kart);
+
+      // 3) Adresi hatali siparisin sayfasi basilmaz; nedeni sorulur
+      console.log('3 Sayfa-09 yazdir   ', await js(`(() => { const b = [...document.querySelectorAll('[data-print]')].find((x) => /Sayfa-09/.test(x.dataset.print)); if (!b) return 'dugme yok'; b.click(); return 'ok'; })()`));
+      let a = await askBekle(); console.log('  soru              ', JSON.stringify(a)); await shot('ad5-basilmadi-sorusu');
+      beklenen('3 basilmadi sorusu', a && a.t === 'Adresi hatalı sipariş var' && a.m === `Sayfa-09-2600S: #3302 (${K_ILCE})\nBu sayfa basılmadı.` && /Adresi hatalıyı çıkar, yeniden diz/.test(a.d) && ayni(a.b, ['Tamam']), a);
+      await click('#askBtns [data-ask="0"]'); await sleep(900);
+      lg = await yeniLog();
+      beklenen('3 sayfa basildi sayildi', ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []], ['Sayfa-09-2600S', [3302]]]) && !/gönderildi/.test(await js(`document.querySelector('#toast').textContent`)), await js(`document.querySelector('#toast').textContent`));
+      beklenen('3 etkinlik satiri', lg.some((l) => /^warn Sayfa-09-2600S\.psd basılmadı: #3302 \(Adres hatası: ilçe bulunamadı\)/.test(l)), lg);
+      // toplu yazdirma: adresi duzgun sayfa icin "digerini bas" secenegi; vazgecilince hicbiri basilmaz
+      const toplu = js(`window.api.print(${JSON.stringify([S9, S10])}).then((r) => JSON.stringify(r))`);
+      a = await askBekle(); console.log('  toplu soru        ', JSON.stringify(a && { t: a.t, b: a.b }));
+      beklenen('3 toplu yazdirma sorusu', a && a.t === 'Adresi hatalı sipariş var' && ayni(a.b, ['Vazgeç', 'Diğer 1 sayfayı bas']) && /^Sayfa-09-2600S: #3302/.test(a.m), a);
+      await click('#askBtns [data-ask="0"]');
+      beklenen('3 vazgecince sonuc', ayni(JSON.parse(await toplu), { canceled: true, files: [] }), await toplu);
+      // adres disi bekletme (sorunlu siparis): baslik genel, yonerge farkli
+      const tek = js(`window.api.print(${JSON.stringify([S11])}).then((r) => JSON.stringify(r))`);
+      a = await askBekle(); console.log('  sorunlu sayfa     ', JSON.stringify(a && { t: a.t, m: a.m, b: a.b }));
+      beklenen('3 sorunlu siparisli sayfa sorusu', a && a.t === 'Bekletilen sipariş var' && /#3305 \(Sorunlu/.test(a.m) && !/Adresi hatalıyı çıkar/.test(a.d) && /Photoshop/.test(a.d) && ayni(a.b, ['Tamam']), a);
+      await click('#askBtns [data-ask="0"]'); await tek; await yeniLog();
+      // daha once basilmis sayfa yeniden basilirken: "cikar, yeniden diz" onerilmez (basilmis sayfa bozulamaz)
+      const s12 = JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify(l.filter((s) => s.printedAt && s.meta.items.some((i) => Number(i.order) === 3312)).map((s) => s.path)))`));
+      const yine = js(`window.api.print(${JSON.stringify(s12.slice(0, 1))}).then((r) => JSON.stringify(r))`);
+      a = await askBekle(); console.log('  basilmis sayfa    ', JSON.stringify(a && { t: a.t, m: a.m, d: a.d }));
+      beklenen('3 basilmis sayfayi yeniden basma sorusu', a && a.t === 'Adresi hatalı sipariş var' && /#3312 \(Adres hatası: ilçe bulunamadı\)/.test(a.m) && /daha önce basılmıştı/.test(a.d) && /Numarayla indir/.test(a.d) && !/çıkar, yeniden diz/.test(a.d), a);
+      await click('#askBtns [data-ask="0"]'); await yine; await yeniLog();
+      // Geliver siparisinin hazir sayfasi: adres hatasi cikinca kart ve rozet, duzelince "basilabilir"
+      gelHata(3311, true); await kargo(); await sleep(700); lg = await yeniLog();
+      await js(`loadSheets()`); await sleep(1200);
+      const k10 = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('.sheet-card')].filter((c) => /Sayfa-10-/.test(c.textContent)).map((c) => ({ uyari: [...c.querySelectorAll('.od-warn')].map((w) => w.querySelector('b').textContent), rozet: [...c.querySelectorAll('.so-row')].map((r) => r.querySelector('.so-no').textContent.trim() + ':' + ((r.querySelector('.chip.err') || {}).textContent || '-')) })))`));
+      console.log('  Geliver sayfasi   ', JSON.stringify(k10), JSON.stringify(lg));
+      beklenen('3 Geliver siparisli sayfa', ayni(k10, [{ uyari: ['Adresi hatalı sipariş var: #3311'], rozet: ['#3311:Adres hatası'] }]) && ayni(lg, ['warn #3311 adresi hatalı (İlçe bulunamadı): Sayfa-10-2600S basılmaz. Adresi düzeltin ya da “Baskı al” ekranında “Adresi hatalıyı çıkar, yeniden diz”e basın.']), { k10, lg });
+      gelHata(3311, false); await kargo(); await sleep(700); lg = await yeniLog();
+      beklenen('3 hazir sayfadaki siparisin adresi duzelince', ayni(lg, ['ok #3311 adresi düzeldi: Sayfa-10-2600S basılabilir.']) && ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []], ['Sayfa-09-2600S', [3302]]]), lg);
+      await js(`loadSheets()`); await sleep(900);
+
+      // 4) "Adresi hatalıyı çıkar, yeniden diz": sayfa bozulur, adresi duzgun tasarim yeniden dizilir, hatali olan bekler
+      console.log('4 cikar, yeniden diz', await js(`(() => { const b = [...document.querySelectorAll('.od-warn [data-relay]')].find((x) => /Sayfa-09/.test(x.dataset.relay)); if (!b) return 'dugme yok'; b.click(); return 'ok'; })()`));
+      a = await askBekle(); console.log('  onay              ', a && a.t); await click('#askBtns [data-ask="1"]'); await sleep(2500);
+      p = await plan(); console.log('  sonra             ', JSON.stringify(p), '|', JSON.stringify(await sayfalar()));
+      beklenen('4 yeniden dizim', ayni(p.sira, [3301, 3313]) && ayni(p.adres.map((x) => x[0]), [3302, 3320, 3321]) && ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []]]), p);
+      await js(`setView('plan')`); await sleep(1300); await shot('ad6-yeniden-dizildi');
+
+      // 5) Adres duzelir: tasarim kendiliginden dizilecekler arasina girer
+      await js(`setView('adres')`); await sleep(1800);
+      const satir = JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#adresRows tr')].map((r) => [(r.querySelector('.no span') || {}).textContent, !!r.querySelector('[data-codok]')]))`));
+      const bas = await js(`document.querySelector('#view-adres .page-titles p').textContent`);
+      console.log('5 adres hatalari    ', JSON.stringify(satir)); await shot('ad7-adres-hatalari');
+      beklenen('5 adres hatalari listesi', ayni(satir, [['#3321', true], ['#3320', false], ['#3312', false], ['#3310', false], ['#3306', false], ['#3302', false], ['#3290', false]]), satir);
+      beklenen('5 ekran aciklamasi', /tasarımı da adres düzelene kadar dizilmez, basılmaz/.test(bas), bas);
+      await yeniLog();
+      console.log('  duzelttim         ', await click('#adresRows [data-codok]')); await sleep(2500);
+      lg = await yeniLog(); p = await plan();
+      console.log('  sonra             ', JSON.stringify(p.sira), JSON.stringify(p.adres.map((x) => x[0])), '| onay:', JSON.stringify(ADR.onay), '| etkinlik:', JSON.stringify(lg));
+      beklenen('5 kapida odeme adresi duzelince', ayni(ADR.onay, [3321]) && ayni(p.sira, [3301, 3313, 3321]) && ayni(p.adres.map((x) => x[0]), [3302, 3320]), p);
+      beklenen('5 duzeldi bildirimi (kapida)', lg.some((l) => l === 'ok #3321 adresi düzeldi, dizilecek tasarımlara alındı.'), lg);
+      await js(`setView('plan')`); await sleep(1400);
+      beklenen('5 dizme ekraninda iki siparis', ayni(await js(`[...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent).join(' | ')`), '3302-50x70-Naturel · ilçe bulunamadı | 3320-30x42-Siyah · İlçe bulunamadı'), await js(`[...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent).join(' | ')`));
+      gelHata(3320, false); await kargo(); await sleep(1600); lg = await yeniLog(); p = await plan();
+      beklenen('5 dizme ekrani kendiliginden yenilenmedi', ayni(await js(`[...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent).join(' | ')`), '3302-50x70-Naturel · ilçe bulunamadı'), await js(`[...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent).join(' | ')`));
+      beklenen('5 Geliver adresi duzelince', ayni(p.sira, [3301, 3313, 3320, 3321]) && ayni(p.adres.map((x) => x[0]), [3302]), p);
+      beklenen('5 duzeldi bildirimi (Geliver)', ayni(lg, ['ok #3320 adresi düzeldi, dizilecek tasarımlara alındı.']), lg);
+
+      // 6) Emin olunamayan durumlar: eski karar gecerli kalir (adresi hatali siparis baskiya girmez)
+      const tutuluyor = async (ad) => { const r = await kargo(); await sleep(500); const q = await plan(), l = await yeniLog();
+        console.log(`  ${ad}`.padEnd(22), JSON.stringify(q.adres.map((x) => x[0])), JSON.stringify(q.sira), '| kargo:', JSON.stringify(r), JSON.stringify(l));
+        beklenen(`6 ${ad}: bekletme kalkti`, ayni(q.adres.map((x) => x[0]), [3302]) && !q.sira.includes(3302) && !l.some((x) => /düzeldi/.test(x)), q); return r; };
+      console.log('6 emin olunamayan   ');
+      ADR.sorun.delete(3302); ADR.kontrol.set(3302, 'bekliyor'); await tutuluyor('denetlenemedi');
+      ADR.kontrol.delete(3302); ADR.codDown = true; k = await tutuluyor('sunucu kapali');
+      beklenen('6 sunucu kapaliyken liste hatasi yok', !!k.cod && !k.gel, k);
+      beklenen('6 liste okunamazken "listede yok" isareti', ayni((await plan()).adres, [[3302, K_ILCE, false]]), (await plan()).adres);
+      ADR.gelDown = true; await tutuluyor('ikisi de kapali'); ADR.gelDown = false;
+      await js(`setView('plan')`); await sleep(1300);
+      let ipucu = JSON.parse(await js(`JSON.stringify({ liste: [...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent), not: !document.querySelector('#adrNote').classList.contains('hidden') })`));
+      beklenen('6 liste okunamazken "listede yok" yazildi', ayni(ipucu, { liste: ['3302-50x70-Naturel · ilçe bulunamadı'], not: false }), ipucu);
+      // Dizmeye basilinca: kaynak kesildikten sonra yeni tasarim inmediyse sorulmaz (bekleyenlerin hepsi denetlenmisti).
+      // Paketlenmis siparisin (#3306) yeniden inen dosyasi "yeni tasarim" sayilmaz: adresi denetlenecek bir is degildir.
+      yeniInmis('30x42/3306-30x42-Siyah.png');
+      const eski = js(`window.api.build(false).then((r) => JSON.stringify(r))`); await sleep(1800); a = await ask();
+      beklenen('6 yeni tasarim inmemisken adres sorusu soruldu', !a || a.t !== 'Adres kontrolü yapılamadı', a);
+      if (a) await click('#askBtns [data-ask="0"]');
+      await Promise.race([eski, sleep(8000)]); await sleep(500); await yeniLog();
+      // Kesinti sirasinda yeni tasarim indi: adresi denetlenemedi, sorulur
+      yeniInmis();
+      console.log('  sayfalari hazirla ', await click('#btnBuild')); a = await askBekle(); console.log('  soru              ', JSON.stringify(a)); await shot('ad8-adres-kontrolu-yapilamadi');
+      beklenen('6 denetlenemedi sorusu', a && a.t === 'Adres kontrolü yapılamadı' && a.m === 'Kapıda ödeme listesi okunamadı; yeni gelen siparişlerin adresi kontrol edilemedi.' && ayni(a.b, ['Vazgeç', 'Yine de hazırla']), a);
+      await click('#askBtns [data-ask="0"]'); await sleep(700);
+      beklenen('6 vazgecince sayfa hazirlandi', ayni(await sayfalar(), [['Sayfa-11-2600S', []], ['Sayfa-10-2600S', []]]) && !(await ask()), await sayfalar());
+      ADR.gelDown = true; yeniInmis();
+      const iki = js(`window.api.build(false).then((r) => JSON.stringify(r))`); a = await askBekle();
+      beklenen('6 iki kaynak da okunamadi', a && a.m === 'Kapıda ödeme listesi ve Geliver listesi okunamadı; yeni gelen siparişlerin adresi kontrol edilemedi.', a);
+      await click('#askBtns [data-ask="0"]'); beklenen('6 vazgec sonucu', ayni(JSON.parse(await iki), { canceled: true }), await iki);
+      ADR.gelDown = false; ADR.codDown = false;
+      ADR.gizli.add(3302);   // (asagida) siparis kargo listesinin disinda kalmis; kaynaklar yeniden okunurken bekletmesi kalkmasin
+      const olagan = js(`window.api.build(false).then((r) => JSON.stringify(r))`); await sleep(1800); a = await ask();
+      beklenen('6 kaynaklar okunurken adres sorusu soruldu', !a || a.t !== 'Adres kontrolü yapılamadı', a);
+      if (a) await click('#askBtns [data-ask="0"]');
+      console.log('  olagan hazirlama  ', String(await Promise.race([olagan, sleep(8000).then(() => 'bitmedi')])).slice(0, 160)); await sleep(500); await yeniLog();
+      // Siparis kargo listesinin disinda kalmis (gun sayisi): bekletme surer, nedeni yazilir
+      await tutuluyor('listede yok');
+      beklenen('6 listede yok isareti', ayni((await plan()).adres, [[3302, K_ILCE, true]]), (await plan()).adres);
+      await js(`loadKargo(true).then(() => loadPlan())`); await sleep(1500);
+      ipucu = JSON.parse(await js(`JSON.stringify({ liste: [...document.querySelectorAll('#adrList .tag')].map((t) => t.textContent), not: !document.querySelector('#adrNote').classList.contains('hidden') })`));
+      console.log('  listede yok       ', JSON.stringify(ipucu)); await shot('ad9-listede-yok');
+      beklenen('6 listede yok ipucu', ayni(ipucu, { liste: ['3302-50x70-Naturel · ilçe bulunamadı · kargo listesinde yok'], not: true }), ipucu);
+      // Liste yeniden gorur ve hatasizdir: kalkar
+      ADR.gizli.delete(3302); await kargo(); await sleep(600); lg = await yeniLog(); p = await plan();
+      beklenen('6 duzeldigi kesinlesince kalkar', ayni(p.adres, []) && p.sira.includes(3302) && ayni(lg, ['ok #3302 adresi düzeldi, dizilecek tasarımlara alındı.']), { p, lg });
+
+      // 7) Ayar: "Adresi hatalı siparişin tasarımını beklet" kapatilinca bekletilmez, acilinca yeniden bekletilir
+      ADR.sorun.set(3302, ILCE_YOK); await kargo(); await sleep(600); lg = await yeniLog(); p = await plan();
+      beklenen('7 hata geri gelince bekletilir', ayni(p.adres.map((x) => x[0]), [3302]) && ayni(lg, ['warn #3302 adresi hatalı (ilçe bulunamadı): tasarımı adres düzelene kadar dizilmez.']), { p, lg });
+      const kutucuk = await js(`(() => { const e = document.querySelector('[name="kargo.addrHold"]'); return e ? e.checked + ' | ' + e.closest('label').textContent.trim() : 'yok'; })()`);
+      console.log('7 ayar              ', kutucuk);
+      beklenen('7 ayar kutusu', /^true \| Adresi hatalı siparişin tasarımını beklet/.test(kutucuk), kutucuk);
+      await js(`window.api.saveConfig({ kargo: { addrHold: false } }).then((r) => { CFG = r.config; })`); await sleep(500);
+      ADR.sorun.set(3321, ILCE_YOK); ADR.codDown = true; await kargo(); ADR.codDown = false; await kargo(); await sleep(500); lg = await yeniLog(); p = await plan();
+      console.log('  kapaliyken        ', JSON.stringify(p), JSON.stringify(lg));
+      beklenen('7 kapaliyken bekletildi', ayni(p.adres, []) && p.sira.includes(3302) && p.sira.includes(3321) && !lg.length, { p, lg });
+      ADR.codDown = true; yeniInmis();
+      const kapali = js(`window.api.build(false).then((r) => JSON.stringify(r))`); await sleep(1500);
+      a = await ask(); ADR.codDown = false;
+      beklenen('7 kapaliyken adres sorusu soruldu', !a || a.t !== 'Adres kontrolü yapılamadı', a);
+      if (a) { await click('#askBtns [data-ask="0"]'); } await Promise.race([kapali, sleep(4000)]);
+      await js(`window.api.saveConfig({ kargo: { addrHold: true } }).then((r) => { CFG = r.config; })`); await sleep(500); p = await plan();
+      beklenen('7 acilinca yeniden bekletilir', ayni(p.adres.map((x) => x[0]), [3302, 3321]) && !p.sira.includes(3302) && !p.sira.includes(3321), p);
+      // Adresi hatali siparisin tasarimi (yeniden) inince neden dizilmeyecegi etkinlikte yazar
+      fs.rmSync(path.join(dp, '50x70', '3321-50x70-Naturel.png'), { force: true }); await yeniLog();
+      const inen = JSON.parse(await js(`window.api.redownloadOne(3321).then((r) => JSON.stringify({ indi: (r.files || []).length, hata: r.error || null }))`)); await sleep(1500);
+      lg = await yeniLog(); p = await plan();
+      console.log('  yeniden indi      ', JSON.stringify(inen), JSON.stringify(lg));
+      beklenen('7 inen tasarim icin bilgi satiri', inen.indi === 1 && !inen.hata && ayni(lg, ['warn #3321: Adres hatası: ilçe bulunamadı. Tasarımı adres düzelene kadar dizilmez.']), { inen, lg });
+      beklenen('7 yeniden inen tasarim dizildi', ayni(p.adres.map((x) => x[0]), [3302, 3321]) && !p.sira.includes(3321), p);
+      const son = JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8')).addrErr || {};
+      console.log('8 durum dosyasi     ', JSON.stringify(Object.entries(son).map(([n, v]) => [n, v.s, v.e.slice(0, 18)])));
+      beklenen('8 durum dosyasinda kayitlar', ayni(Object.keys(son), ['3290', '3302', '3306', '3310', '3312', '3321']) && son[3312].s === 'cod' && son[3310].s === 'geliver', Object.keys(son));
+
+      // 9) Otomatik baski secimi ("Deneme baskisi" ayni secimi yapar; basmadan vazgecilir): adresi hatali siparis ve adresi
+      //    henuz hic denetlenmemis (kaynagi siparis geldikten sonra okunmamis) siparis basilmaz
+      gelHata(3301, true); gelHata(3309, true);   // kucuk yaziciya gidecek eski siparislerden ikisinin adresi hatali
+      ORDERS.push(order(3330, { ...COD, name: 'Yeni Gelen', il: 'Bursa', ilce: 'Nilüfer', total: 449, ago: 1, items: [li(3330, P, '30x42 / Siyah')] })); byNo.set(3330, ORDERS[ORDERS.length - 1]);
+      await js(`window.api.saveConfig({ roles: { download: true }, renderWaitMin: 0 }).then((r) => { CFG = r.config; })`); await sleep(400);
+      const oto = async () => {
+        let bitti = null; const pr = js(`window.api.autoPrintTest({ printer: 'a', device: 'Canon 2600S' }).then((r) => JSON.stringify(r))`).then((x) => { bitti = x; return x; });
+        let q = null; for (let i = 0; i < 480 && !q && !bitti; i++) { q = await ask(); if (!q) await sleep(250); }
+        if (q) await click('#askBtns [data-ask="0"]');
+        return { soru: q, sonuc: JSON.parse(await pr) };
+      };
+      const nolar = (q) => [...new Set(((q && q.d) || '').match(/#\d+/g) || [])].sort();
+      await yeniLog();
+      let o1 = await oto(); lg = await yeniLog();
+      console.log('9 otomatik baski    ', JSON.stringify({ t: o1.soru && o1.soru.t, nolar: nolar(o1.soru), sonuc: o1.sonuc }), JSON.stringify(lg.filter((l) => /Otomatik baskı|#33(01|09|30)/.test(l))));
+      beklenen('9 adresi hatali / denetlenmemis siparis otomatik baskiya girdi', o1.soru && o1.soru.t === 'Deneme baskısı' && ayni(nolar(o1.soru), ['#3303', '#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
+      beklenen('9 kaynaklar okunurken uyari yazildi', !lg.some((l) => /Otomatik baskı: .*okunamadı/.test(l)), lg);
+      // inen dosyalar: yalnizca adresi hatali siparis icin "adres duzelene kadar dizilmez" yazilir (sorunlu / odemesi bekleyen icin degil)
+      console.log('  inen dosyalar     ', JSON.stringify(lg.filter((l) => /Tasarımı adres düzelene/.test(l))));
+      beklenen('9 inen dosya bilgisi', lg.some((l) => l === 'warn #3312: Adres hatası: ilçe bulunamadı. Tasarımı adres düzelene kadar dizilmez.') && !lg.some((l) => /#33(05|10|03|20)\b.*adres düzelene/.test(l)), lg);
+      // siparis geldikten sonra kaynak basariyla okununca (2 dakikadan eski) denetlenmis sayilir
+      byNo.get(3330).createdAt = iso(10);
+      o1 = await oto(); console.log('  denetlenince      ', JSON.stringify(nolar(o1.soru)));
+      beklenen('9 denetlenmis siparis otomatik baskiya girmedi', ayni(nolar(o1.soru), ['#3303', '#3320', '#3330']), o1);
+      // kapida odeme listesi okunamiyor: baski yine yapilir, ama son basarili okumadan sonra gelen kapida odeme siparisi basilmaz
+      // (siparis, kapida odeme listesinin son basarili okunmasindan 100 sn once gelmis: o okuma denetim sayilmaz; Geliver listesi
+      // ise simdi okunur ve 2 dakikadan eski siparisi denetlenmis sayardi: kapida odeme siparisi icin Geliver'e bakilmaz)
+      const t1 = Date.now(); ADR.codDown = true; byNo.get(3330).createdAt = new Date(t1 - 100e3).toISOString(); await yeniLog();
+      await sleep(Math.max(0, t1 + 24000 - Date.now()));
+      o1 = await oto(); lg = await yeniLog(); ADR.codDown = false;
+      console.log('  liste okunamazken ', JSON.stringify(nolar(o1.soru)), JSON.stringify(lg.filter((l) => /Otomatik baskı/.test(l))));
+      beklenen('9 liste okunamazken secim', ayni(nolar(o1.soru), ['#3303', '#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
+      beklenen('9 liste okunamazken uyari', lg.some((l) => l === 'warn Otomatik baskı: Kapıda ödeme listesi okunamadı; adresi henüz denetlenmemiş siparişler basılmayacak.'), lg);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

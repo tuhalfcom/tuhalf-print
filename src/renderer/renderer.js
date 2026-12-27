@@ -178,7 +178,9 @@ function renderStatus() {
 
 // ---------- Siparisler ----------
 // Bekletme etiketi: iptal / iade ve silinen Trendyol siparisi basilmaz; Trendyol duzeltmesi odeme beklemesi degildir
-const holdLabel = (h) => (/iptal|iade|silindi/i.test(h) ? 'Basılmayacak' : /^Trendyol/.test(h) ? 'Bekletiliyor' : 'Ödeme bekleniyor');
+// Adres hatasi: adres duzelene kadar basilmaz (ana surec: adres.js). Sorunlu siparis de odeme beklemesi degildir
+const isAddrHold = (h) => /^Adres hatası/.test(h || '');
+const holdLabel = (h) => (isAddrHold(h) ? 'Adres hatası' : /^Sorunlu/.test(h) ? 'Sorunlu' : /iptal|iade|silindi/i.test(h) ? 'Basılmayacak' : /^Trendyol/.test(h) ? 'Bekletiliyor' : 'Ödeme bekleniyor');
 function orderRow(f) {
   const i = f.info || {};
   const img = f.thumb ? `style="background-image:url('${window.api.fileUrl(f.thumb)}')"` : '';
@@ -270,11 +272,17 @@ async function loadPlan() {
   const p = await window.api.plan(true);
   PLAN = p;
   for (const el of document.querySelectorAll('[data-count="plan"]')) { el.textContent = p.sheets.length; el.classList.toggle('hidden', !p.sheets.length); }
-  const sor = (p.held || []).filter((h) => h.sorunlu), tyh = (p.held || []).filter((h) => h.ty), pay = (p.held || []).filter((h) => !h.sorunlu && !h.ty);
+  const sor = (p.held || []).filter((h) => h.sorunlu), tyh = (p.held || []).filter((h) => h.ty), adr = (p.held || []).filter((h) => h.adres), pay = (p.held || []).filter((h) => !h.sorunlu && !h.ty && !h.adres);
+  const adrN = new Set(adr.map((h) => h.order)).size;
   $('#planSummary').textContent = (p.count ? `${p.placed} baskı → ${p.sheets.length} sayfa` : 'Dizilecek dosya yok')
-    + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '') + (tyh.length ? ` · ${tyh.length} Trendyol baskısı bekletiliyor` : '') + (p.shipped.length ? ` · gönderilmiş ${p.shipped.length} sipariş dizilmedi` : '') + ((p.packed || []).length ? ` · paketlenmiş ${p.packed.length} sipariş dizilmedi` : '') + ((p.tekrar || []).length ? ` · ${p.tekrar.length} tekrar baskı` : '');
+    + (sor.length ? ` · ${new Set(sor.map((h) => h.order)).size} sorunlu sipariş çıkarıldı` : '') + (adrN ? ` · adresi hatalı ${adrN} sipariş dizilmedi` : '') + (pay.length ? ` · ${pay.length} ödeme bekliyor` : '') + (tyh.length ? ` · ${tyh.length} Trendyol baskısı bekletiliyor` : '') + (p.shipped.length ? ` · gönderilmiş ${p.shipped.length} sipariş dizilmedi` : '') + ((p.packed || []).length ? ` · paketlenmiş ${p.packed.length} sipariş dizilmedi` : '') + ((p.tekrar || []).length ? ` · ${p.tekrar.length} tekrar baskı` : '');
   $('#planSummary').title = [(p.shipped || []).length ? 'Gönderilmiş: ' + p.shipped.map((n) => '#' + n).join(', ') : '', (p.packed || []).length ? 'Paketlenmiş: ' + p.packed.map((n) => '#' + n).join(', ') : '', (p.tekrar || []).length ? 'Tekrar baskı: ' + p.tekrar.map((n) => '#' + n).join(', ') : ''].filter(Boolean).join('\n');
   renderLab(p); renderHandPick(); renderNoteHint(p);
+  $('#adrBox').classList.toggle('hidden', !adr.length);
+  $('#adrTitle').textContent = `Adres hatası (${adrN})`;
+  // off: kargo listesinde artik gorunmeyen (liste gun sayisinin disinda kalmis) siparis kendiliginden acilmaz, nedeni yazilir
+  $('#adrList').innerHTML = adr.map((h) => `<span class="tag hold" title="${esc(h.reason)}">${esc(h.name)} · ${esc(h.reason.replace(/^Adres hatası:?\s*/, '') || 'adres hatası')}${h.off ? ' · kargo listesinde yok' : ''}</span>`).join('');
+  $('#adrNote').classList.toggle('hidden', !adr.some((h) => h.off));
   $('#sorBox').classList.toggle('hidden', !sor.length);
   $('#sorTitle').textContent = `Sorunlu siparişler (${new Set(sor.map((h) => h.order)).size})`;
   $('#sorList').innerHTML = sor.map((h) => `<span class="tag err" title="${esc(h.reason)}">${esc(h.name)} · ${esc(h.reason.replace(/^Sorunlu:?\s*/, '') || 'sorunlu')}</span>`).join('');
@@ -542,7 +550,8 @@ function sheetOrders(m) {
     let lab = '';
     if (sr) lab = '<span class="chip err">Sorunlu · fiş basmayın</span>';
     else if (cod) lab = cod.sorun ? '<span class="chip err">Adres hatası</span>' : cod.printedAt ? `<span class="chip printed">✓ Fiş</span><button class="btn ghost small" data-kprint="cod:${esc(cod.id)}" title="Tekrar yazdır">↻</button>` : `<button class="btn small kbtn cod" data-kprint="cod:${esc(cod.id)}">Kapıda · Fişi yazdır</button>`;
-    else if (gel) lab = gel.printedAt || gel.status === 'LABEL_PRINTED' ? `<span class="chip printed">✓ Fiş</span><button class="btn ghost small" data-kprint="geliver:${esc(gel.id)}" title="Tekrar yazdır">↻</button>` : (gel.pdfUrl || gel.labelUrl) ? `<button class="btn small kbtn gel" data-kprint="geliver:${esc(gel.id)}">Geliver · Fişi yazdır</button>` : `<span class="chip pending" title="${esc(gel.statusText || '')}">Geliver · kargo alınmadı</span>`;
+    else if (gel) lab = gel.printedAt || gel.status === 'LABEL_PRINTED' ? `<span class="chip printed">✓ Fiş</span><button class="btn ghost small" data-kprint="geliver:${esc(gel.id)}" title="Tekrar yazdır">↻</button>` : (gel.pdfUrl || gel.labelUrl) ? `<button class="btn small kbtn gel" data-kprint="geliver:${esc(gel.id)}">Geliver · Fişi yazdır</button>` : (KG.errors || []).some((e) => e.geliver && Number(e.no) === no) ? '<span class="chip err">Adres hatası</span>'
+      : `<span class="chip pending" title="${esc(gel.statusText || '')}">Geliver · kargo alınmadı</span>`;
     else if (TYQ.has(no)) lab = !TY.api ? '<span class="chip ty" title="Kargo barkodu Trendyol panelinden yazdırılır">Trendyol · barkod panelden</span>'
       : TYL.get(no) ? `<span class="chip printed">✓ Fiş</span><button class="btn ghost small" data-tylabel="${no}" title="Tekrar yazdır">↻</button>`
       : `<button class="btn small kbtn ty" data-tylabel="${no}" title="Trendyol’un hazır kargo etiketini yazdırır">Trendyol · Fişi yazdır</button>`;
@@ -571,6 +580,7 @@ function sheetCard(s) {
       <div class="sheet-info"><b>${esc(s.name)}</b>${chip}</div>
       <div class="muted small">${m && (m.printerName || m.printer) ? `<span class="pr-dot pr-${esc(m.printer || 'a')}"></span>${esc(m.printerName || prName(m.printer))} · ` : ''}${esc(dayLabel(s.folder))}${m ? ` · ${m.items.filter((i) => !i.card && !i.note).length} baskı` : ''}${m && m.items.some((i) => i.tekrar) ? ` · ${m.items.filter((i) => i.tekrar).length} tekrar` : ''}${m && m.items.some((i) => i.note) ? ` · ${m.items.filter((i) => i.note).length} not kartı` : ''}${m && m.items.some((i) => i.card) ? ` · ${m.items.filter((i) => i.card).length} kart` : ''} ${f != null ? fillChip(f) : ''}</div>
       ${bad.length ? `<div class="od-warn sor small"><b>Sorunlu sipariş var: ${bad.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın; Photoshop'ta o tasarımı çıkarın ya da sorun çözülünce basın.</span></div>` : ''}
+      ${!s.printedAt && s.adres && s.adres.length ? `<div class="od-warn sor small"><b>Adresi hatalı sipariş var: ${s.adres.map((n) => '#' + n).join(', ')}</b><span>Bu sayfa basılmaz. Adres düzelince basılabilir; beklemeden basmak için adresi hatalıyı çıkarın.</span><button class="btn small" data-relay="${esc(s.path)}">Adresi hatalıyı çıkar, yeniden diz</button></div>` : ''}
       ${!s.printedAt && s.cancelled && s.cancelled.length ? `<div class="od-warn sor small"><b>İptal edilen sipariş var: ${s.cancelled.map((n) => '#' + n).join(', ')}</b><span>Bu sayfayı basmayın.</span><button class="btn small" data-relay="${esc(s.path)}">İptali çıkar, yeniden diz</button></div>` : ''}
       ${!s.printedAt && s.maybe && s.maybe.all ? `<div class="od-warn lab small"><b>Daha önce basılmış olabilir</b><span>${maybeWhy(s.maybe, true)} Basıldıysa “Basıldı işaretle”ye basın.</span></div>` : ''}
       ${!s.printedAt && s.maybe && !s.maybe.all ? `<div class="od-warn lab small"><b>Daha önce basılmış olabilir: ${s.maybe.nos.map((n) => '#' + n).join(', ')}</b><span>${maybeWhy(s.maybe, false)}</span><button class="btn small" data-relay="${esc(s.path)}">Basılmışı çıkar, yeniden diz</button></div>` : ''}
@@ -917,7 +927,7 @@ function printState(o) {
   const n = l.files.filter((f) => f.printed).length;
   if (n === l.files.length) return { key: 'printed', html: tk + '<span class="chip printed">Basıldı</span>' };
   // Trendyol bekletmesi odeme beklemesi degildir (silinmis ya da tasarimi duzeltiliyor): ayri sayilir
-  if (o.hold) return { key: /^Trendyol/.test(o.hold) ? 'tyhold' : 'hold', html: `<span class="chip hold">${holdLabel(o.hold)}</span><div class="sub">${esc(o.hold)}</div>` };
+  if (o.hold) return { key: /^Trendyol/.test(o.hold) ? 'tyhold' : isAddrHold(o.hold) ? 'adres' : 'hold', html: `<span class="chip hold">${holdLabel(o.hold)}</span><div class="sub">${esc(o.hold)}</div>` };
   const sheets = [...new Set(l.files.flatMap((f) => f.sheets))];
   return { key: 'unprinted', html: `${tk}<span class="chip ${n ? 'partial' : 'unprinted'}">${n ? `Kısmen (${n}/${l.files.length})` : 'Basılmadı'}</span><div class="sub">${sheets.length ? esc(sheets.join(', ')) : 'Sırada'}</div>` };
 }
@@ -955,7 +965,7 @@ function renderOrdersPage() {
   const cnt = (k) => inR.filter((o) => printState(o).key === k).length;
   const nN = inR.filter((o) => o.note && !o.cancelled).length;
   $('#ordNoteCnt').textContent = nN ? String(nN) : '';
-  $('#ordInfo').textContent = `${inR.length} sipariş · ${cnt('unprinted')} basılmadı · ${cnt('hold')} ödeme bekliyor` + (ORD.fetchedAt ? ` · Shopify ${fmtTime(ORD.fetchedAt)}` : '');
+  $('#ordInfo').textContent = `${inR.length} sipariş · ${cnt('unprinted')} basılmadı · ${cnt('hold')} ödeme bekliyor` + (cnt('adres') ? ` · ${cnt('adres')} adres hatası` : '') + (ORD.fetchedAt ? ` · Shopify ${fmtTime(ORD.fetchedAt)}` : '');
 }
 async function loadOrdersPage(force, markSeen) {
   if (!ORD.rows.length) $('#ordRows').innerHTML = '<tr><td colspan="8" class="muted">Siparişler yükleniyor…</td></tr>';
@@ -1443,15 +1453,15 @@ function renderHome() {
     </div>`).join('');
   const alerts = [];
   const errs = KG ? (KG.errors || []).length : 0;
-  if (errs) alerts.push({ c: 'red', ic: IC.pin, t: `${errs} siparişte adres hatası`, s: 'Kargo fişi alınamıyor; Shopify’da düzeltin.', btn: ['İncele', 'adres'] });
-  if (p.held && p.held.filter((h) => !h.sorunlu && !h.ty).length) alerts.push({ c: 'red', ic: IC.card, t: `${p.held.filter((h) => !h.sorunlu && !h.ty).length} baskı ödeme bekliyor`, s: 'Havale ödemesi gelmeden basılmaz.', btn: ['Gör', 'plan'] });
+  if (errs) alerts.push({ c: 'red', ic: IC.pin, t: `${errs} siparişte adres hatası`, s: 'Kargo fişi alınamıyor, tasarımı da basılmıyor; Shopify’da düzeltin.', btn: ['İncele', 'adres'] });
+  if (p.held && p.held.filter((h) => !h.sorunlu && !h.ty && !h.adres).length) alerts.push({ c: 'red', ic: IC.card, t: `${p.held.filter((h) => !h.sorunlu && !h.ty && !h.adres).length} baskı ödeme bekliyor`, s: 'Havale ödemesi gelmeden basılmaz.', btn: ['Gör', 'plan'] });
   { const te = TY.rows.reduce((a, r) => a + r.items.filter((it) => it.state === 'hata' || (it.state === 'iniyor' && it.error)).length, 0); if (te) alerts.push({ c: 'red', ic: IC.alert || IC.clock, t: `${te} Trendyol baskı dosyası hazırlanamadı`, s: 'Teeinblue dosyayı üretemedi; Trendyol ekranından yeniden deneyin.', btn: ['Gör', 'trendyol'] }); }
   { const so = Object.keys(SOR || {}).length; if (so) alerts.push({ c: 'red', ic: IC.alert || IC.clock, t: `${so} sorunlu sipariş`, s: 'Baskı ve kargo durduruldu; sorun çözülünce geri alın.', btn: ['Gör', 'sorunlu'] }); }
   if (pkc.shelfOld) alerts.push({ c: 'orange', ic: IC.box, t: `${pkc.shelfOld} paket önceki günden rafta`, s: 'Paketlendi ama kargo firması teslim almadı. Bugün ilk bunları verin; yeniden hazırlamayın.', btn: ['Gör', 'pack'] });
   // Siradaki is: personel ne yapacagini dusunmesin
   let nx;
   if (missing.length) nx = { t: 'Kurulumu tamamlayın', s: 'Eksik bağlantılar var; ayar dosyasını içe aktarmak en kolayı.', b: 'Ayar dosyasını içe aktar…', a: 'data-import="1"', c: 'blue' };
-  else if (errs) nx = { t: `${errs} siparişte adres hatası var`, s: 'Kargo fişi alınamıyor. Shopify’da düzeltip “Geliver’e aktar” ya da Yenile.', b: 'Adres hatalarını aç', a: 'data-view="adres"', c: 'red' };
+  else if (errs) nx = { t: `${errs} siparişte adres hatası var`, s: 'Kargo fişi alınamıyor, tasarımı da basılmıyor. Shopify’da düzeltip “Geliver’e aktar” ya da Yenile.', b: 'Adres hatalarını aç', a: 'data-view="adres"', c: 'red' };
   else if (unprintedSheets) nx = { t: `${unprintedSheets} hazır sayfa basılmayı bekliyor`, s: 'Photoshop’ta kontrol edip yazdırın.', b: 'Baskı almaya git', a: 'data-view="sheets"', c: 'green' };
   else if (p.sheets.length) nx = { t: `${p.sheets.length} sayfa hazırlanmayı bekliyor`, s: `${p.placed} baskı rulo sayfalarına dizilecek.`, b: 'Tasarımları dizmeye git', a: 'data-view="plan"', c: 'violet' };
   else if (kodOn && pkc.waiting) nx = { t: `${pkc.waiting} sipariş paketlenmeyi bekliyor`, s: 'Baskısı alındı. Paketleme ekranında kodu okutun; fiş orada çıkar.', b: 'Paketlemeyi aç', a: 'data-view="pack"', c: 'green' };

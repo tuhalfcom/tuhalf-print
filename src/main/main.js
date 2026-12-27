@@ -23,6 +23,7 @@ const Kod = require('./kod');
 const Paket = require('./paket');
 const Yazdir = require('./yazdir');
 const Hazir = require('./hazir');
+const Adres = require('./adres');
 const Ty = require('./trendyol');
 const TyApi = require('./tyapi');
 const Zpl = require('./zpl');
@@ -65,7 +66,9 @@ function defaults() {
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
     // paper: 100 = termal 100x100 etiket, own = fisin kendi olcusu, a4x6 = A4 etiket kagidi (6'li, 99,1 x 93,1 mm): fisler
     // bekleyen sayfada toplanir, 6 olunca yazdirilir. a4dx / a4dy: yazicinin kagidi kacik almasina karsi kaydirma (mm)
-    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik', paper: '100', a4dx: 0, a4dy: 0 },
+    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik', paper: '100', a4dx: 0, a4dy: 0,
+      // addrHold: adresi hatali siparisin tasarimi adres duzelene kadar dizilmez / basilmaz (adres.js)
+      addrHold: true },
     // Trendyol siparislerinin baski dosyasini Teeinblue uretir: Teeinblue paneli > AI Connection (MCP) > "mcp:access" yetkili token.
     // tibUrl: paneldeki "Endpoint URL" farkliysa (bos = https://mcp.teeinblue.com/mcp)
     trendyol: { tibToken: '', tibUrl: '', sellerId: '', apiKey: '', apiSecret: '' },
@@ -129,7 +132,20 @@ function publicStatus() { return { ...status, platform: process.platform, versio
 function notify(title, body) { try { if (Notification.isSupported()) new Notification({ title, body, icon: ICON }).show(); } catch { /* */ } }
 
 // ---------------- Odeme durumu (havale bekleyen / iptal siparisler basilmaz) ----------------
-function holdOf(no) { if (!no) return null; const sr = sorunluOf(no); if (sr) return 'Sorunlu' + (sr.not ? ': ' + sr.not : ''); return tyHold(no) || holdReason((state.data.pay || {})[no]); }
+function holdOf(no) { if (!no) return null; const sr = sorunluOf(no); if (sr) return 'Sorunlu' + (sr.not ? ': ' + sr.not : ''); return tyHold(no) || holdReason((state.data.pay || {})[no]) || addrHold(no); }
+// ---------- Adresi hatali siparis basilmaz (adres.js) ----------
+// "Adres hatalari" ekranindaki siparisin tasarimi adres duzelene kadar dizilmez, sayfasi basilmaz, otomatik baskiya girmez.
+// Kayitlar kargo listesi her okundugunda guncellenir (syncAddrErr); program kapaninca da durur.
+const addrOn = () => (config.data.kargo || {}).addrHold !== false;
+const addrErrOf = (no) => (state.data.addrErr || {})[Number(no)] || null;
+function addrHold(no) {
+  no = Number(no);
+  if (!no || !addrOn()) return null;
+  const a = addrErrOf(no);
+  // Isi bitmis siparis (gonderilmis / paketlenmis) ve Trendyol siparisi adres yuzunden bekletilmez
+  if (!a || tyAny(no) || isShipped(no) || packedDone(no)) return null;
+  return Adres.reason(a);
+}
 // Trendyol kayitlari (asagida "Trendyol"): siparis no -> kayit. Silinen kayit 30 gun "silindi" olarak durur.
 const tyAll = () => state.data.trendyol || {};
 const tyAny = (no) => tyAll()[Number(no)] || null;
@@ -349,6 +365,13 @@ async function checkNow(opts = {}) {
     retryIn = r.retryInMs || 0;   // yeni siparisin dosyasi hazir olunca beklemeden tekrar bak
     if (r.edited && r.edited.length) keepLaid(r.edited);   // Shopify'da degisen siparisin yeni dosyasi: fisi yazdirilmis olsa da basilacak
     updatePay(r.payments);
+    // Yeni inen tasarimin siparisi adres hatalarinda: neden dizilmeyecegi etkinlikte yazsin (hata sonradan gorulurse syncAddrErr yazar)
+    try {
+      for (const no of new Set(r.files.map((f) => (parseName(path.basename(f)) || {}).order).filter(Boolean))) {
+        const h = holdOf(no);
+        if (Adres.isReason(h)) log('warn', `#${no}: ${h}. Tasarımı adres düzelene kadar dizilmez.`);
+      }
+    } catch { /* yalnizca bilgi satiri */ }
     try { await refreshHeld(new Set((r.payments || []).map((p) => p.no))); } catch (e) { log('warn', 'Ödeme durumu kontrol edilemedi: ' + e.message); }
     state.set({ downloaded: Array.from(done).slice(-8000) });
     if (r.links) {
@@ -369,7 +392,7 @@ async function checkNow(opts = {}) {
     detailCache = null;
     send('refresh');   // odeme durumu degismis olabilir: yeni dosya olmasa da ekranlari yenile
     const kk = config.data.kargo || {};
-    if (kk.geliverToken || kk.codKey) loadKargo(true).then(() => send('kargo-updated')).catch(() => {});
+    if (kk.geliverToken || kk.codKey) kargoReload().then(() => send('kargo-updated'));
     return r;
   } catch (e) {
     status.lastError = e.message; log('error', e.message);
@@ -495,19 +518,122 @@ function keepLaid(nos) {
   for (const k of Object.keys(f)) if (now - f[k] > 60 * 864e5) delete f[k];
   state.data.forceLay = f; state.save();
 }
+// ---------- Adres hatalari: kargo listesinden durum dosyasina (adres.js) ----------
+// Siparislerin tasarimi nerede: dizilmeyi bekliyor (pending) / hazir ama basilmamis sayfada (todo) / basilmis sayfada (done)
+function designWhere(nos) {
+  const want = new Set((nos || []).map(Number)), out = new Map();
+  const get = (no) => { if (!out.has(no)) out.set(no, { pending: false, todo: [], done: [] }); return out.get(no); };
+  const root = downloadDir();
+  if (!want.size || !root || !fs.existsSync(root)) return out;
+  try {
+    for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) if (!it.note && want.has(it.order)) get(it.order).pending = true;
+    const printed = state.data.printed || {};
+    for (const s of F.listSheets(root)) for (const i of (s.meta && s.meta.items) || []) {
+      // eski sayfa kayitlarinda siparis numarasi yoktur: dosya adindan okunur
+      const no = Number(i.order) || (parseName(String(i.fileName || '')) || {}).order || 0;
+      if (i.card || i.note || !want.has(no)) continue;
+      const w = get(no), list = printed[s.path] ? w.done : w.todo;
+      if (!list.includes(s.name)) list.push(s.name);
+    }
+  } catch { /* klasor okunamadi: yer bilgisi olmadan devam */ }
+  return out;
+}
+// Son basarili okuma (kaynak basina): adres hatalari bu listelerden gelir
+const addrAt = { cod: 0, gel: 0 };
+// Adres denetimi yapilamayan kaynaklar: ayarli ama "since" anindan beri okunamamis (liste bos donse de okunmus sayilir)
+function addrStale(since) {
+  const k = config.data.kargo || {}, out = [];
+  if (!addrOn()) return out;
+  if (k.codUrl && k.codKey && addrAt.cod < since) out.push('Kapıda ödeme listesi');
+  if (k.geliverToken && addrAt.gel < since) out.push('Geliver listesi');
+  return out;
+}
+// Otomatik baski icin: siparisin adresi henuz hic denetlenmediyse (kaynagi siparis geldikten sonra okunamadi) basilmaz.
+// Kaynak ayarli degilse adres denetimi yoktur, siparis bu yuzden bekletilmez.
+function addrUnchecked(o) {
+  if (!addrOn() || !o) return null;
+  const k = config.data.kargo || {};
+  const cod = (o.gateways || []).concat(o.shipping || '').some((x) => isCodText(x));
+  if (cod ? !(k.codUrl && k.codKey) : !k.geliverToken) return null;
+  return Adres.checkedSince(o.createdAt, addrAt[cod ? 'cod' : 'gel']) ? null : 'Adresi henüz denetlenmedi';
+}
+let addrAtSaved = 0;
+function syncAddrErr(out, codOk, gelOk) {
+  if (codOk) addrAt.cod = Date.now();
+  if (gelOk) addrAt.gel = Date.now();
+  const before = JSON.stringify(state.data.addrErr || {});
+  const { next, added, cleared } = Adres.collect(state.data.addrErr, out, codOk, gelOk);
+  const first = !state.data.addrInit;
+  // Son basarili okuma zamanlari program yeniden acilinca da bilinsin (en fazla 10 dakikada bir yazilir)
+  state.data.addrAt = { ...addrAt };
+  if (!first && JSON.stringify(next) === before) { if (Date.now() - addrAtSaved > 10 * 60000) { addrAtSaved = Date.now(); state.save(); } return false; }
+  state.data.addrErr = next; if (first) state.data.addrInit = Date.now(); addrAtSaved = Date.now(); state.save();
+  // Ilk okumada (surum guncellemesinden hemen sonra) eski hatalar tek tek bildirilmez; ayar kapaliyken de sessiz kalinir
+  if (first || !addrOn() || (!added.length && !cleared.length)) return added.length + cleared.length > 0;
+  const where = designWhere([...added, ...cleared].map((x) => x.no));
+  for (const a of added) {
+    const w = where.get(a.no), b = Adres.brief(a.e), why = b ? ` (${b})` : '';
+    if (!w || tyAny(a.no) || isShipped(a.no) || packedDone(a.no)) continue;
+    if (w.todo.length) {
+      const msg = `${w.todo.join(', ')} basılmaz. Adresi düzeltin ya da “Baskı al” ekranında “Adresi hatalıyı çıkar, yeniden diz”e basın.`;
+      log('warn', `#${a.no} adresi hatalı${why}: ${msg}`); notify(`#${a.no} adresi hatalı`, msg);
+    } else if (w.pending) log('warn', `#${a.no} adresi hatalı${why}: tasarımı adres düzelene kadar dizilmez.`);
+    else if (w.done.length && !labelInfo(a.no)) {
+      const msg = 'Baskıyı ayırın; adres düzelmeden paketlemeyin.';
+      log('warn', `#${a.no} basıldı ama adresi hatalı${why}. ${msg}`); notify(`#${a.no} basıldı ama adresi hatalı`, msg);
+    }
+  }
+  for (const c of cleared) {
+    const w = where.get(c.no);
+    if (!w || holdOf(c.no)) continue;
+    if (w.todo.length) log('ok', `#${c.no} adresi düzeldi: ${w.todo.join(', ')} basılabilir.`);
+    else if (w.pending) log('ok', `#${c.no} adresi düzeldi, dizilecek tasarımlara alındı.`);
+  }
+  return true;
+}
+// Adresi denetlenmesi gereken, dizilmeyi bekleyen en yeni tasarimin inis ani (yoksa 0). Kargo listesi bundan SONRA okunmus
+// olmalidir ki yeni gelen siparisin adresi denetlenmis olsun. (Dosya zamani indirmenin basladigi andir.)
+const ADDR_MAX_AGE = 10 * 60000;   // adres hatalari en fazla bu kadar eski bir okumaya dayanabilir
+function addrNewest() {
+  const root = downloadDir();
+  if (!addrOn() || !root || !fs.existsSync(root)) return 0;
+  let t = 0;
+  try {
+    for (const it of F.pendingItems(root, [], state.data.arranged || {}).items) {
+      if (it.note || !it.order || tyAny(it.order) || isShipped(it.order) || packedDone(it.order)) continue;
+      if (it.mtime > t) t = it.mtime;
+    }
+  } catch { /* klasor okunamadi */ }
+  return Math.min(t, Date.now());
+}
 // Fis bilgisi eskiyse tazeler; baski isini uzun sure bekletmez (program yeni acildiysa ve liste hic okunmadiysa biraz daha bekler)
-const kargoSoon = () => (kargoCache && Date.now() - kargoCache.at < 5 * 60000 ? Promise.resolve()
-  : Promise.race([loadKargo(false), new Promise((r) => setTimeout(r, lastKargo ? 5000 : 12000))]).catch(() => {}));
+// maxAge: bundan eski liste yeniden okunur · wait: okuma en fazla bu kadar beklenir (ms) · since: liste bu andan sonra okunmus olmali
+let kargoBusy = null;   // suren okuma: ust uste istenirse ayni okuma beklenir
+function kargoSoon(maxAge = 5 * 60000, wait = 0, since = 0) {
+  const at = kargoCache ? kargoCache.at : 0;
+  if (at && Date.now() - at < maxAge && at >= since) return Promise.resolve();
+  return Promise.race([kargoReload(), new Promise((r) => setTimeout(r, wait || (lastKargo ? 5000 : 12000)))]);
+}
+// Kargo listesini simdi yeniden okur; suren bir okuma varsa o beklenir (hata vermez: okunamayan kaynak listede belirtilir)
+function kargoReload() {
+  if (!kargoBusy) kargoBusy = loadKargo(true).catch(() => {}).finally(() => { kargoBusy = null; });
+  return kargoBusy;
+}
 function plan() {
   const all = F.pendingItems(downloadDir(), config.data.print.portraitLocked, state.data.arranged || {});
   const { bad, newestFolder } = all;
   const held = [], items = [];
   const shipped = new Set();
   const packedSet = new Set();
+  // Adres yuzunden bekleyen siparis kargo listesinde artik gorunmuyorsa (liste okundugu halde: gun sayisinin disinda
+  // kalmis) kendiliginden acilmaz; ekranda nedeni yazilir ("kargo listesinde yok")
+  const kc = kargoCache || lastKargo;
+  const errNos = kc ? new Set((kc.data.errors || []).map((e) => Number(e.no))) : null;
+  const addrOff = (no) => { const a = addrErrOf(no); return !!(a && errNos && !errNos.has(Number(no)) && !(a.s === 'cod' ? kc.data.codError : kc.data.geliverError)); };
   for (const it of all.items) { if (isShipped(it.order) && !tekrarAt(it.order) && !sorunluOf(it.order)) { shipped.add(it.order); continue; }
     // Paketlenmis siparis basilmis demektir, dizilmez (not karti sonradan eklenebilir, o dizilir)
     if (!it.note && packedDone(it.order) && !sorunluOf(it.order)) { packedSet.add(it.order); continue; }
-    const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order), ty: !sorunluOf(it.order) && !!tyHold(it.order) }); else items.push(it); }
+    const h = holdOf(it.order); if (h) held.push({ name: it.name, fileName: it.fileName, order: it.order, reason: h, sorunlu: !!sorunluOf(it.order), ty: !sorunluOf(it.order) && !!tyHold(it.order), adres: Adres.isReason(h), off: Adres.isReason(h) && addrOff(it.order) }); else items.push(it); }
   // Kargo fisi yazdirilmis siparisler: sure = dosya fisten SONRA inmis (yeniden indirilmis), neredeyse kesin basilmis
   const lab = new Map();
   for (const it of items) {
@@ -607,7 +733,22 @@ async function buildSheets(force) {
   if (!status.job && !purging) {
     // Kargo fisi yazdirilmis siparis hala sirada: daha once basilmis olabilir, dizmeden once sor.
     // Once kesin olanlar (dosyasi fisten sonra inmis), sonra yalnizca fisi yazdirilmis olanlar sorulur.
-    await kargoSoon();
+    // Adres hatalari icin de: liste 5 dakikadan eskiyse ya da dizilmeyi bekleyen en yeni tasarim indikten once okunduysa
+    // yeniden okunur (en fazla 15 sn beklenir)
+    const newest = addrNewest(), since = () => Math.max(newest, Date.now() - ADDR_MAX_AGE), at0 = kargoCache ? kargoCache.at : 0;
+    await kargoSoon(5 * 60000, 15000, newest);
+    // Liste taze gorunse de bir kaynagi okunamamis olabilir (kesinti gecmis olabilir): simdi bir kez daha denenir
+    if (addrStale(since()).length && (kargoCache ? kargoCache.at : 0) === at0) await kargoSoon(0, 15000);
+    // Adres denetimi yapilamadiysa (kaynak, en yeni tasarim indikten sonra ya da son 10 dakikada hic okunamadi) adresi hatali
+    // bir siparis de dizilebilir: personel karar verir
+    const stale = addrStale(since());
+    if (stale.length && plan(force).sheets.length) {
+      const c = await ask({ type: 'warning', title: 'Adres kontrolü yapılamadı', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yine de hazırla'],
+        message: `${stale.join(' ve ')} okunamadı; yeni gelen siparişlerin adresi kontrol edilemedi.`,
+        detail: 'Adresi hatalı bir sipariş de dizilebilir. İnternet bağlantısını kontrol edip tekrar deneyin; beklemek istemiyorsanız yine de hazırlayın.' });
+      if (c.response !== 1) return { canceled: true };
+      log('warn', `Adres kontrolü yapılamadan sayfa hazırlanıyor (${stale.join(', ')} okunamadı).`);
+    }
     const lab = plan(force).labeled;
     let marked = 0;
     for (const sure of [true, false]) {
@@ -719,7 +860,7 @@ const doneWhy = (p, n, sure) => (p === n ? 'paketlenmiş' : p ? 'paketlenmiş ya
 function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
 async function printSheets(paths) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
-  await freshenSoon(paths.flatMap((p) => ((sheetMeta(p) || {}).items || []).map((i) => i.order)));
+  await Promise.all([freshenSoon(paths.flatMap((p) => ((sheetMeta(p) || {}).items || []).map((i) => i.order))), kargoSoon()]);
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
   // Tasarimi sonradan duzeltilen siparis varsa sayfadaki resim eskidir: basilmaz
   const times = F.fileTimes(downloadDir());
@@ -730,14 +871,32 @@ async function printSheets(paths) {
       message: eski.map((x) => `${path.basename(x.p, '.psd')}: ${x.nos.map((n) => '#' + n).join(', ')}`).join('\n') + '\nBu sayfada tasarımın eski hali var, basılmayacak.', detail: 'Sayfa kartındaki “Yeni tasarımla yeniden diz”e basın, sonra sayfaları tekrar hazırlayın.' });
     if (!paths.length || c.response !== 1) return { canceled: true, files: [] };
   }
-  // Sayfa hazirlandiktan sonra iptal edilen / odemesi geri cekilen siparis varsa o sayfa basilmaz
+  // Sayfa hazirlandiktan sonra iptal edilen / odemesi geri cekilen / adresi hatali cikan siparis varsa o sayfa basilmaz
+  const tutulan = [];
   paths = paths.filter((p) => {
     let meta = null;
     try { meta = JSON.parse(fs.readFileSync(p.replace(/\.psd$/i, '.json'), 'utf8')); } catch { return true; }
-    const bad = [...new Set((meta.items || []).filter((i) => !i.card && holdOf(Number(i.order))).map((i) => `#${i.order} (${holdOf(Number(i.order))})`))];
-    if (bad.length) log('warn', `${path.basename(p)} basılmadı: ${bad.join(', ')}. Sayfayı Photoshop'ta düzeltip elle basabilirsiniz.`);
+    const held = (meta.items || []).filter((i) => !i.card && holdOf(Number(i.order)));
+    const bad = [...new Set(held.map((i) => `#${i.order} (${holdOf(Number(i.order))})`))];
+    if (bad.length) {
+      log('warn', `${path.basename(p)} basılmadı: ${bad.join(', ')}. Sayfayı Photoshop'ta düzeltip elle basabilirsiniz.`);
+      tutulan.push({ p, bad, printed: !!(state.data.printed || {})[p], adres: held.some((i) => Adres.isReason(holdOf(Number(i.order)))), diger: held.some((i) => !Adres.isReason(holdOf(Number(i.order)))) });
+    }
     return !bad.length;
   });
+  if (tutulan.length) {
+    // Neden basilmadigi sessizce gecilmez: personel sayfayi bastigini sanmasin
+    const adres = tutulan.some((x) => x.adres), diger = tutulan.some((x) => x.diger);
+    const c = await ask({ type: 'warning', title: adres && !diger ? 'Adresi hatalı sipariş var' : 'Bekletilen sipariş var', noLink: true, defaultId: 0, cancelId: 0,
+      buttons: paths.length ? ['Vazgeç', `Diğer ${paths.length} sayfayı bas`] : ['Tamam'],
+      message: tutulan.map((x) => `${path.basename(x.p, '.psd')}: ${x.bad.join(', ')}`).join('\n') + (tutulan.length === 1 ? '\nBu sayfa basılmadı.' : '\nBu sayfalar basılmadı.'),
+      // Basilmamis sayfada "cikar, yeniden diz" dugmesi vardir; daha once basilmis sayfa bozulamaz (tek siparis numarayla yeniden indirilir)
+      detail: [adres ? 'Adres düzelince sayfa basılabilir. ' + (tutulan.some((x) => x.adres && !x.printed)
+        ? 'Beklemeden basmak için sayfa kartındaki “Adresi hatalıyı çıkar, yeniden diz”e basın; kalan tasarımlar yeniden dizilir.'
+        : 'Bu sayfa daha önce basılmıştı; tek bir siparişi yeniden basmak için “Tasarımları diz” ekranındaki “Numarayla indir”i kullanın.') : '',
+        diger ? 'Bekletilen sipariş çözülünce sayfa basılabilir; sayfayı Photoshop’ta düzeltip elle de basabilirsiniz.' : ''].filter(Boolean).join('\n') });
+    if (!paths.length || c.response !== 1) return { canceled: true, files: [] };
+  }
   paths = paths.filter((p) => fs.existsSync(p));   // dogrudan basilan sayfanin PSD'si yoktur
   if (!paths.length) return { files: [] };
   // Butun siparislerinin kargo fisi yazdirilmis ama "basildi" isaretlenmemis sayfa: daha once basilmis olabilir
@@ -828,12 +987,20 @@ async function autoPlan(printerId, range) {
   if (!(await waitIdle(10 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
   const c = await checkNow();
   if (!c || c.error || c.busy) throw new Error('Siparişler kontrol edilemedi: ' + ((c && c.error) || 'başka kontrol sürüyor'));
+  // Adres hatalari: kargo listesi bu kontrolden sonra bir kez daha okunur. Okunamayan kaynak varsa baski yine yapilir, ama
+  // o kaynagin son basarili okumasindan sonra gelen (adresi hic denetlenmemis) siparisler basilmaz (addrUnchecked).
+  if (addrOn()) {
+    const t0 = Date.now();
+    await kargoReload();
+    const stale = addrStale(t0);
+    if (stale.length) log('warn', `Otomatik baskı: ${stale.join(' ve ')} okunamadı; adresi henüz denetlenmemiş siparişler basılmayacak.`);
+  }
   const det = await fetchOrderDetails(config.data, 7);
   if (!det.pii) throw new Error('Müşteri notları okunamadığı için baskı başlatılmadı.');
   updatePay(det.orders);
   if (!(await waitIdle(5 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
   const links = state.data.links || [], known = new Set(links.map((l) => l.order));
-  const el = Yazdir.eligible(det.orders, { ...(range || { from: Date.now() - 5 * 864e5 }), hold: (o) => holdReason(o) || holdOf(o.no) || packedOf(o.no) || labelInfo(o.no) });
+  const el = Yazdir.eligible(det.orders, { ...(range || { from: Date.now() - 5 * 864e5 }), hold: (o) => holdReason(o) || holdOf(o.no) || packedOf(o.no) || labelInfo(o.no) || addrUnchecked(o) });
   const p = printerList().find((x) => x.id === printerId);
   if (!p || !activePrinters().some((x) => x.id === printerId)) throw new Error('Seçili yazıcı “Tasarımları diz” ekranında kapalı.');
   // Teeinblue'da duzeltilen tasarimlar yenilenir; yenilenemeyen siparis basilmaz
@@ -1056,7 +1223,9 @@ ipcMain.handle('sheets', async () => {
     const meta = s.meta ? { ...s.meta, items: (s.meta.items || []).map((i) => ({ ...i })) } : null;
     if (meta) for (const i of meta.items) { if (i.card) i.thumb = cardThumb; else items.push(i); }
     const cancelled = [...new Set(((meta && meta.items) || []).filter((i) => !i.card && isCancelled(i.order)).map((i) => Number(i.order)))];
-    return { ...s, meta, cancelled, maybe: (state.data.printed || {})[s.path] ? null : sheetLabeled(meta, times), stale: (state.data.printed || {})[s.path] ? [] : F.staleOrders(meta, times), printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
+    // Sayfa hazirlandiktan sonra adresi hatali cikan siparis: sayfa basilmaz (printSheets), kartta nedeni gorunur
+    const adres = (state.data.printed || {})[s.path] ? [] : [...new Set(((meta && meta.items) || []).filter((i) => !i.card && Adres.isReason(holdOf(Number(i.order)))).map((i) => Number(i.order)))];
+    return { ...s, meta, cancelled, adres, maybe: (state.data.printed || {})[s.path] ? null : sheetLabeled(meta, times), stale: (state.data.printed || {})[s.path] ? [] : F.staleOrders(meta, times), printedAt: (state.data.printed || {})[s.path] || null, printedBy: (state.data.printedBy || {})[s.path] || '' };
   });
   await thumbAll(items, (i) => thumbs.get(i.fileName));
   return out;
@@ -1352,7 +1521,7 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   } else error = 'Shopify bilgileri girilmemiş; sadece indirilen dosyalar gösteriliyor.';
   const rows = new Map();
   if (remote) { updatePay(remote); noteAlerts(remote); }
-  for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
+  for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o) || addrHold(o.no), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
   for (const [no, l] of local) if (!rows.has(no)) rows.set(no, { no, hold: holdOf(no), sorunlu: sorunluOf(no), name: '', createdAt: null, financial: '', fulfillment: '', gateways: [], shipping: '', total: null, currency: '', items: [], local: l, onlyLocal: true });
   // Trendyol siparisi Shopify'da yoktur: adi ve tarihi Trendyol kaydindan gelir (dosyasi inmis olanlar listede gorunur)
   for (const r of rows.values()) { const t = r.onlyLocal ? tyAny(r.no) : null; if (t) { const d = new Date(t.createdAt || NaN); r.ty = true; r.name = t.name || ''; r.createdAt = isNaN(d) ? null : d.toISOString(); } }
@@ -1414,7 +1583,7 @@ async function phoneSnapshot() {
         local.set(no, cur);
       }
     }
-    out.baski = { bekleyen: p.count, sayfa: p.sheets.length, tutulan: p.held.length, hazirBasilmadi: hazir, bugunBasilan: Object.values(state.data.printed || {}).filter((t) => t >= t0).length };
+    out.baski = { bekleyen: p.count, sayfa: p.sheets.length, tutulan: p.held.filter((h) => !h.adres).length, hazirBasilmadi: hazir, bugunBasilan: Object.values(state.data.printed || {}).filter((t) => t >= t0).length };
   } catch { /* */ }
   // Kargo
   try {
@@ -1670,7 +1839,11 @@ async function loadKargo(force) {
   for (const e of out.errors) delete e.row;
   out.errors.sort((a, b) => (b.no || 0) - (a.no || 0));
   kargoCache = lastKargo = { at: Date.now(), data: out };
-  if (syncLabeled(out, c.status === 'fulfilled', g.status === 'fulfilled')) send('refresh');
+  // Adres hatalari: adresi hatali siparisin tasarimi basilmaz (bu adimdaki beklenmeyen bir hata kargo listesini dusurmez)
+  let addrChanged = false;
+  try { addrChanged = syncAddrErr(out, c.status === 'fulfilled', g.status === 'fulfilled'); } catch (e) { log('warn', 'Adres hataları işlenemedi: ' + e.message); }
+  if (syncLabeled(out, c.status === 'fulfilled', g.status === 'fulfilled') || addrChanged) send('refresh');
+  if (addrChanged) send('kargo-updated');   // ekrandaki kargo listesi de (sayfa kartlarindaki rozetler) yenilensin
   return out;
 }
 
@@ -3320,6 +3493,8 @@ app.whenReady().then(() => {
   config = new JsonStore(path.join(app.getPath('userData'), 'config.json'), defaults());
   state = new JsonStore(path.join(app.getPath('userData'), 'state.json'), { downloaded: [], printed: {} });
   a4 = new A4Sheet(path.join(app.getPath('userData'), 'a4-sayfa.json'));
+  // Adres hatalarinin son basarili okunma zamanlari (otomatik baski: adresi denetlenmemis siparis basilmaz)
+  { const t = state.data.addrAt || {}; addrAt.cod = Number(t.cod) || 0; addrAt.gel = Number(t.gel) || 0; }
   importLegacy();
   // Ayar gecisi: dosyada kayitli surume bakilir (varsayilanlarla birlesmis veriye degil)
   const savedSchema = Number(config._read().schema) || 1;

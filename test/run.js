@@ -2039,6 +2039,132 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual([part.count(), part.last(), part.add([{ src: P('N'), keys: [] }]).index, part.info(false).items[1].id], [1, [], [1], 6]);
     assert.strictEqual(new Sheet(path.join(root, 'a4-yok', 'yok.json')).count(), 0);
   });
+  console.log('Adresi hatali siparis basilmaz');
+  {
+    const A = require('../src/main/adres');
+    const T = 1_800_000_000_000, MIN = 60000, DAY = 864e5;
+    const codErr = (no, error = "ilçe bulunamadı — Shopify'da adresin 'Şehir' alanına ilçeyi yazıp tekrar deneyin") => ({ source: 'cod', gid: 'gid://shopify/Order/7' + no, no: String(no), error });
+    const gelErr = (no, error = 'İlçe bulunamadı. Lütfen ilçeyi girin.') => ({ source: 'geliver', geliver: true, id: 'S' + no, no, error });
+    const cod = (no, ek = {}) => ({ id: 'gid://shopify/Order/7' + no, no: String(no), sorun: null, etiketli: false, gonderim: 'UNFULFILLED', ...ek });
+    const gel = (no, ek = {}) => ({ id: 'S' + no, no, kind: 'offer', status: 'CREATED', ...ek });
+    await t('bekletme nedeni kisa yazilir', () => {
+      assert.strictEqual(A.brief("ilçe bulunamadı — Shopify'da adresin 'Şehir' alanına ilçeyi yazıp tekrar deneyin"), 'ilçe bulunamadı');
+      assert.strictEqual(A.brief('Adres çelişkili ya da eksik (adres-kontrol) — Shopify\'da \'Şehir\' alanını "İlçe / İl" biçiminde düzeltin'), 'Adres çelişkili ya da eksik');
+      assert.strictEqual(A.brief('İlçe bulunamadı. Lütfen ilçeyi girin.'), 'İlçe bulunamadı');
+      assert.strictEqual(A.brief("Telefon numarası yok/geçersiz — Shopify'da düzeltin"), 'Telefon numarası yok/geçersiz');
+      assert.strictEqual(A.brief('  İlçe   bilgisi\n eksik  '), 'İlçe bilgisi eksik');
+      assert.deepStrictEqual([A.brief(''), A.brief(null), A.brief(undefined)], ['', '', '']);
+      const uzun = A.brief('a'.repeat(40) + ' ' + 'b'.repeat(40));
+      assert.strictEqual(uzun, 'a'.repeat(40) + ' ' + 'b'.repeat(16) + '…');
+      assert.strictEqual(A.brief('a'.repeat(56) + ' ' + 'b'.repeat(30)), 'a'.repeat(56) + '…');   // kesim yerindeki bosluk atilir
+      assert.strictEqual(A.brief('x'.repeat(60)).length, 60);
+      assert.strictEqual(A.reason({ e: 'İlçe bilgisi eksik' }), 'Adres hatası: İlçe bilgisi eksik');
+      assert.deepStrictEqual([A.reason({ e: '' }), A.reason(null)], ['Adres hatası', 'Adres hatası']);
+      assert.deepStrictEqual(['Adres hatası', 'Adres hatası: ilçe bulunamadı', 'Ödeme bekleniyor (havale)', 'Sorunlu: Adres hatası var', 'Sipariş iptal edildi', '', null].map(A.isReason), [true, true, false, false, false, false, false]);
+    });
+    await t('yeni hata eklenir, suren hata yerinde kalir', () => {
+      const out = { cod: [cod(3321, { sorun: 'x' }), cod(3322)], geliver: [gel(3331), gel(3335)], errors: [codErr(3321), gelErr(3331)] };
+      const a = A.collect({}, out, true, true, T);
+      assert.deepStrictEqual(a.next, { 3321: { e: codErr(3321).error, s: 'cod', at: T, seen: T }, 3331: { e: 'İlçe bulunamadı. Lütfen ilçeyi girin.', s: 'geliver', at: T, seen: T } });
+      assert.deepStrictEqual([a.added.map((x) => [x.no, x.s]), a.cleared], [[[3321, 'cod'], [3331, 'geliver']], []]);
+      // ayni liste biraz sonra: hicbir sey degismez (durum dosyasi yeniden yazilmasin)
+      const b = A.collect(a.next, out, true, true, T + 5 * MIN);
+      assert.deepStrictEqual([b.next, b.added, b.cleared], [a.next, [], []]);
+      // uzun sure sonra: yalnizca "son gorulme" ilerler, ilk gorulme durur
+      const c = A.collect(a.next, out, true, true, T + A.SEEN_STEP);
+      assert.deepStrictEqual([c.next[3321].at, c.next[3321].seen, c.added, c.cleared], [T, T + A.SEEN_STEP, [], []]);
+      // hata metni degisir: kayit guncellenir, "yeni" sayilmaz
+      const d = A.collect(a.next, { ...out, errors: [codErr(3321, 'Telefon numarası yok/geçersiz — Shopify\'da düzeltin'), gelErr(3331)] }, true, true, T + MIN);
+      assert.deepStrictEqual([d.next[3321].e, d.next[3321].at, d.added], ["Telefon numarası yok/geçersiz — Shopify'da düzeltin", T, []]);
+      // onceki kayit hic yokken (null / bozuk) de calisir
+      assert.deepStrictEqual(Object.keys(A.collect(null, out, true, true, T).next), ['3321', '3331']);
+      assert.deepStrictEqual(Object.keys(A.collect('bozuk', out, true, true, T).next), ['3321', '3331']);
+      assert.deepStrictEqual(A.collect({}, null, true, true, T), { next: {}, added: [], cleared: [] });
+    });
+    await t('duzelen adres: siparis listede ve hatasizsa kalkar', () => {
+      const prev = { 3321: { e: 'ilçe bulunamadı', s: 'cod', at: T, seen: T }, 3331: { e: 'İlçe bulunamadı', s: 'geliver', at: T, seen: T } };
+      const a = A.collect(prev, { cod: [cod(3321)], geliver: [gel(3331)], errors: [] }, true, true, T + MIN);
+      assert.deepStrictEqual([a.next, a.added, a.cleared], [{}, [], [{ no: 3321, s: 'cod' }, { no: 3331, s: 'geliver' }]]);
+      // yalnizca biri duzeldi
+      const b = A.collect(prev, { cod: [cod(3321)], geliver: [gel(3331)], errors: [gelErr(3331)] }, true, true, T + MIN);
+      assert.deepStrictEqual([Object.keys(b.next), b.cleared], [['3331'], [{ no: 3321, s: 'cod' }]]);
+      // fisi yazdirilmis (DHL'e kayitli) kapida odeme siparisi adres yuzunden bekletilmez
+      const c = A.collect(prev, { cod: [cod(3321, { etiketli: true, sorun: 'eski' })], geliver: [], errors: [] }, true, true, T + MIN);
+      assert.deepStrictEqual([Object.keys(c.next), c.cleared], [['3331'], [{ no: 3321, s: 'cod' }]]);
+      // odeme yontemi degismis: kapida odeme kaydi, siparis Geliver'de hatasiz gorununce kalkar
+      const d = A.collect({ 3321: prev[3321] }, { cod: [], geliver: [gel(3321)], errors: [] }, true, true, T + MIN);
+      assert.deepStrictEqual([d.next, d.cleared], [{}, [{ no: 3321, s: 'cod' }]]);
+    });
+    await t('emin olunamayan durumda eski karar kalir', () => {
+      const prev = { 3321: { e: 'ilçe bulunamadı', s: 'cod', at: T, seen: T }, 3331: { e: 'İlçe bulunamadı', s: 'geliver', at: T, seen: T } };
+      const ayni = (r) => assert.deepStrictEqual([r.next, r.added, r.cleared], [prev, [], []]);
+      // kaynak okunamadi (liste bos gelir)
+      ayni(A.collect(prev, { cod: [], geliver: [], errors: [] }, false, false, T + MIN));
+      // kapida odeme okunamadi, Geliver okundu ve hata suruyor
+      const a = A.collect(prev, { cod: [], geliver: [gel(3331)], errors: [gelErr(3331, 'İlçe bulunamadı')] }, false, true, T + MIN);
+      assert.deepStrictEqual([a.next, a.cleared], [prev, []]);
+      // Geliver okunamadi, kapida odeme duzeldi: yalnizca o kalkar
+      const b = A.collect(prev, { cod: [cod(3321)], geliver: [], errors: [] }, true, false, T + MIN);
+      assert.deepStrictEqual([b.next, b.cleared], [{ 3331: prev[3331] }, [{ no: 3321, s: 'cod' }]]);
+      // okunamayan kaynagin (elde kalmis) satirlari kanit sayilmaz
+      ayni(A.collect(prev, { cod: [cod(3321)], geliver: [gel(3331)], errors: [] }, false, false, T + MIN));
+      assert.deepStrictEqual(A.collect(prev, { cod: [cod(3321)], geliver: [gel(3331)], errors: [] }, false, true, T + MIN).cleared, [{ no: 3331, s: 'geliver' }]);
+      assert.deepStrictEqual(A.collect(prev, { cod: [cod(3321)], geliver: [gel(3331)], errors: [] }, true, false, T + MIN).cleared, [{ no: 3321, s: 'cod' }]);
+      // sunucu adresi bu sefer denetleyemedi (islem siniri / DHL'e ulasilamadi): hatasiz sayilmaz
+      ayni(A.collect(prev, { cod: [cod(3321, { kontrol: 'bekliyor' })], geliver: [], errors: [] }, true, false, T + MIN));
+      ayni(A.collect(prev, { cod: [cod(3321, { kontrol: 'hata', kontrolNot: 'DHL girişi başarısız' })], geliver: [], errors: [] }, true, false, T + MIN));
+      // kaynak okundu ama siparis listede yok (liste kirpilmis, siparis listeden dusmus olabilir)
+      ayni(A.collect(prev, { cod: [cod(3322)], geliver: [gel(3335)], errors: [] }, true, true, T + MIN));
+      // denetlenemeyen siparis icin yeni kayit da acilmaz
+      assert.deepStrictEqual(A.collect({}, { cod: [cod(3321, { kontrol: 'bekliyor' })], geliver: [], errors: [] }, true, true, T).next, {});
+      // cok eski kayit sessizce duser ("duzeldi" sayilmaz)
+      const c = A.collect(prev, { cod: [], geliver: [], errors: [] }, false, false, T + A.KEEP_MS + 1);
+      assert.deepStrictEqual([c.next, c.cleared], [{}, []]);
+      const d = A.collect(prev, { cod: [], geliver: [], errors: [] }, false, false, T + A.KEEP_MS);
+      assert.deepStrictEqual(Object.keys(d.next), ['3321', '3331']);
+      // yakin zamanda gorulmus kayit, ilk gorulmesi cok eski olsa da durur
+      const uzunSuren = { 3321: { e: 'x', s: 'cod', at: T, seen: T + 80 * DAY } };
+      assert.deepStrictEqual(A.collect(uzunSuren, {}, false, false, T + 81 * DAY).next, uzunSuren);
+      assert.deepStrictEqual(A.collect(uzunSuren, {}, false, false, T + 80 * DAY + A.KEEP_MS + 1).next, {});
+      // "son gorulme" yoksa ilk gorulmeye bakilir
+      assert.deepStrictEqual(A.collect({ 3321: { e: 'x', s: 'cod', at: T } }, {}, false, false, T + A.KEEP_MS + 1).next, {});
+      assert.deepStrictEqual(Object.keys(A.collect({ 3321: { e: 'x', s: 'cod', at: T } }, {}, false, false, T + DAY).next), ['3321']);
+    });
+    await t('kargo fisi alinabilen gonderisi olan siparis bekletilmez', () => {
+      // ayni siparisin iki gonderisi: biri hatali kalmis, digerinin etiketi hazir
+      const out = { cod: [], geliver: [gel(3331), { ...gel(3331), id: 'S3331b', kind: 'ready', status: 'OFFER_ACCEPTED' }], errors: [gelErr(3331)] };
+      assert.deepStrictEqual(A.collect({}, out, true, true, T), { next: {}, added: [], cleared: [] });
+      const prev = { 3331: { e: 'İlçe bulunamadı', s: 'geliver', at: T, seen: T } };
+      assert.deepStrictEqual(A.collect(prev, out, true, true, T + MIN).cleared, [{ no: 3331, s: 'geliver' }]);
+      // yola cikmis gonderi de oyle; iptal edilmis gonderi "iyi" sayilmaz
+      for (const st of ['SHIPPED', 'DELIVERED', 'RETURNED', 'RETURN_SHIPPED']) {
+        assert.deepStrictEqual(A.collect({}, { geliver: [gel(3331), { ...gel(3331), id: 'x', kind: 'done', status: st }], errors: [gelErr(3331)] }, true, true, T).next, {}, st);
+      }
+      const iptal = A.collect({}, { geliver: [gel(3331), { ...gel(3331), id: 'x', kind: 'done', status: 'CANCELLED' }], errors: [gelErr(3331)] }, true, true, T);
+      assert.deepStrictEqual(Object.keys(iptal.next), ['3331']);
+      // kapida odeme hatasi Geliver gonderisine bakilmadan sayilir
+      const k = A.collect({}, { cod: [cod(3321, { sorun: 'x' })], geliver: [{ ...gel(3321), kind: 'ready' }], errors: [codErr(3321)] }, true, true, T);
+      assert.deepStrictEqual(Object.keys(k.next), ['3321']);
+    });
+    await t('otomatik baski: adresi henuz denetlenmemis siparis ayirt edilir', () => {
+      const geldi = '2027-01-15T03:00:00Z', G = Date.parse(geldi);
+      // kaynak, siparis geldikten en az 2 dakika sonra basariyla okunmus olmali
+      assert.deepStrictEqual([A.checkedSince(geldi, G + A.CHECK_SLACK), A.checkedSince(geldi, G + A.CHECK_SLACK - 1), A.checkedSince(geldi, G), A.checkedSince(geldi, G - 3600e3)], [true, false, false, false]);
+      assert.strictEqual(A.CHECK_SLACK, 120000);
+      // kaynak hic okunmamis / zaman bilinmiyor / tarih bozuk: denetlenmemis
+      assert.deepStrictEqual([A.checkedSince(geldi, 0), A.checkedSince(geldi, undefined), A.checkedSince('bozuk', G + 1e9), A.checkedSince(null, G), A.checkedSince(0, G)], [false, false, false, false, false]);
+      // sayi olarak verilen zaman da olur
+      assert.deepStrictEqual([A.checkedSince(G, G + 5 * MIN), A.checkedSince(G, String(G + 5 * MIN))], [true, true]);
+    });
+    await t('bozuk girdiler yok sayilir', () => {
+      const out = { cod: [null, { no: 'abc' }, cod(3321, { sorun: 'x' })], geliver: [null, { no: null }, gel(0)],
+        errors: [null, { source: 'cod', no: '', error: 'x' }, { source: 'geliver', no: 'yok', error: 'x' }, { source: 'cod', no: -5, error: 'x' }, { source: 'cod', no: 12.5, error: 'x' }, codErr(3321, 'y'.repeat(500)), codErr(3321, 'ikinci kez')] };
+      const a = A.collect({ x: 1, 12: null, 13: 'metin', 0: { e: 'a', s: 'cod', at: T, seen: T } }, out, true, true, T);
+      assert.deepStrictEqual([Object.keys(a.next), a.next[3321].e.length, a.added.length, a.cleared], [['3321'], 300, 1, []]);
+      // kaynagi belirsiz hata Geliver sayilir
+      assert.strictEqual(A.collect({}, { errors: [{ no: 7, error: 'z' }] }, true, true, T).next[7].s, 'geliver');
+    });
+  }
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);
