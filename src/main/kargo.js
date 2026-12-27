@@ -448,9 +448,9 @@ async function updateGeliverAddress(token, shipmentId, address, fetchFn = fetch)
   throw new Error('Geliver adresi güncellemedi (' + errs.join(' · ') + '). Adresi Geliver panelinde gönderinin içinden düzeltebilirsiniz.');
 }
 
-// Ayar dosyasi baska bir bilgisayardan gelir: etiket yazicisi ve etiket kagidi (olcu, A4 sayfada siradaki goz, kaydirma)
+// Ayar dosyasi baska bir bilgisayardan gelir: etiket yazicisi ve etiket kagidi (olcu, A4 kaydirmasi)
 // bilgisayara ozeldir; bu bilgisayardaki degerler kalir. Yazici bu bilgisayarda hic secilmediyse dosyadaki alinir.
-const LOCAL_LABEL_KEYS = ['paper', 'a4pos', 'a4dx', 'a4dy'];
+const LOCAL_LABEL_KEYS = ['paper', 'a4dx', 'a4dy'];
 function mergeImportedKargo(cur, incoming) {
   cur = cur || {}; incoming = incoming || {};
   const out = { ...cur, ...incoming, printer: cur.printer || incoming.printer || '' };

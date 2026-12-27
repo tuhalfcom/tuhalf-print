@@ -631,8 +631,9 @@ function syncPaper() {
   if (!$('#paperSelect').value) $('#paperSelect').value = v;
   $('#a4Box').classList.toggle('hidden', v !== 'a4x6');
   $('#paperHelp').textContent = v === 'a4x6'
-    ? 'Termal yazıcı yokken: fişler A4 etiket sayfasının 6 gözüne sırayla yazdırılır; yarım kalan sayfa geri konunca kaldığı gözden devam eder. Yazıcı ayarında kâğıt A4, ölçek %100 olmalı.'
+    ? 'Termal yazıcı yokken: fiş hemen yazdırılmaz, bekleyen A4 sayfasının sıradaki gözüne eklenir; 6 fiş olunca sayfa kendiliğinden yazdırılır. Yarım sayfa üst şeritteki “A4 sayfası” düğmesinden yazdırılır. Yazıcı ayarında kâğıt A4, ölçek %100 olmalı.'
     : v === 'own' ? 'Fiş, kargo firmasının verdiği ölçüde yazdırılır (rulodaki etiket o ölçüdeyse).' : 'Fişler 100×100 mm etikete sığdırılarak yazdırılır.';
+  renderA4Chip();
 }
 $('#paperSelect').onchange = syncPaper;
 $('#btnA4Align').onclick = async () => {
@@ -649,8 +650,20 @@ window.api.on('label-prefs', (k) => {
   CFG.kargo = { ...(CFG.kargo || {}), printer: k.printer, paper: k.paper };
   const sel = $('#printerSelect');
   if (![...sel.options].some((o) => o.value === k.printer)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(k.printer)}">${esc(k.printer)}</option>`);
-  sel.value = k.printer; $('#paperSelect').value = k.paper || '100'; syncPaper();
+  sel.value = k.printer; $('#paperSelect').value = k.paper || '100'; syncPaper(); renderA4Chip();
 });
+// Bekleyen A4 etiket sayfasi: ust seritte kac fis bekledigi gorunur (etiket kagidi A4 seciliyken ya da sayfada fis varken).
+// Tiklaninca sayfa penceresi acilir: fisler gorulur, yarim sayfa yazdirilir.
+let A4S = { cap: 6, count: 0 };
+function renderA4Chip() {
+  const b = $('#btnA4'), on = A4S.count > 0 || !!(CFG && CFG.kargo && CFG.kargo.paper === 'a4x6');
+  b.classList.toggle('hidden', !on);
+  b.classList.toggle('full', A4S.count >= A4S.cap);
+  b.classList.toggle('has', A4S.count > 0 && A4S.count < A4S.cap);
+  $('#a4Text').textContent = `A4 sayfası ${Math.min(A4S.count, 99)}/${A4S.cap}`;
+}
+window.api.on('a4-sheet', (x) => { if (x && typeof x.count === 'number') { A4S = { cap: x.cap || 6, count: x.count }; renderA4Chip(); } });
+$('#btnA4').onclick = async () => { const r = await window.api.labelsOpen('sheet'); if (r && r.error) toast(r.error, true); };
 function readSettings() {
   const out = { print: {}, kargo: {}, roles: {}, printers: {} };
   for (const el of $('#settingsForm').elements) {
@@ -1268,10 +1281,15 @@ window.api.on('kargo-updated', () => {
   if (VIEW === 'kargo' || VIEW === 'adres') loadKargo(false);
   else window.api.kargo(false).then(async (r) => { await ty; if (!r.error) { KG = r; setCounts(); } if (VIEW === 'sheets') loadSheets(); });
 });
-// Fis A4 etiket kagidina yazdirildiysa hangi gozde oldugu ve yarim sayfanin geri konacagi soylenir
+// Fis penceresindeki dugmenin adi: A4 etiket kagidinda fis yazdirilmaz, sayfaya eklenir
+const pkPrintWord = () => (CFG && CFG.kargo && CFG.kargo.paper === 'a4x6' ? '“Sayfaya ekle”ye' : '“Yazdır”a');
+// Fis A4 etiket kagidinda bekleyen sayfaya eklenir: kacinci goz oldugu, sayfa dolduysa yazdirildigi soylenir
 function pkA4Text(a) {
-  const where = a.pages > 1 ? `${a.start + 1}. gözden başlayarak ${a.pages} sayfaya` : a.count > 1 ? `${a.start + 1}–${a.start + a.count}. gözlerine` : `${a.start + 1}. gözüne`;
-  return `Kargo fişi A4 etiket sayfasının ${where} yazdırıldı. Fişi pakete yapıştırın; ` + (a.next ? `yarım sayfayı aynı yönde yazıcıya geri koyun (sıradaki fiş ${a.next + 1}. göze çıkar).` : 'sayfa doldu, sıradaki fiş yeni sayfaya çıkar.') + ' Sıradaki baskıyı okutun.';
+  const cell = a.first >= 0 ? (a.first % 6) + 1 : 0;
+  const ekle = a.replaced && !a.added ? `Kargo fişi A4 sayfasında zaten vardı (${cell}. göz).` : `Kargo fişi A4 sayfasına eklendi (${cell}. göz).`;
+  if (a.printed) return `${ekle} Sayfa doldu ve yazdırıldı: ${a.printed} fişi bekleyen paketlere yapıştırın.` + (a.count ? ` Kalan ${a.count} fiş yeni sayfada bekliyor.` : '') + ' Sıradaki baskıyı okutun.';
+  if (a.printError) return `${ekle} Sayfa doldu ama yazdırılamadı (${a.printError}); yazıcıyı kontrol edip üstteki “A4 sayfası” düğmesinden yazdırın. Sıradaki baskıyı okutun.`;
+  return `${ekle} Sayfada ${a.count}/6 fiş var; 6 olunca kendiliğinden yazdırılır. Paketi fişini bekleyenlerin yanına koyun; sıradaki baskıyı okutun.`;
 }
 async function loadPrinters() {
   const list = await window.api.printers();
@@ -1573,6 +1591,8 @@ window.api.on('refresh', () => { refreshAll(); loadToday(); loadTy(); });
   document.body.classList.toggle('win', d.status.platform === 'win32');
   $('#ver').textContent = `v${d.status.version}`;
   fillSettings(CFG); setPsFound(d.photoshop); loadPrinters(); renderAuto();
+  if (d.a4) A4S = { cap: d.a4.cap || 6, count: d.a4.count || 0 };
+  renderA4Chip();
   if (CFG.kargo && (CFG.kargo.geliverToken || CFG.kargo.codKey)) window.api.kargo(false).then((r) => { if (!r.error) { KG = r; setCounts(); renderHome(); } });
   setView('home');
   UPD = d.update || {}; renderUpdate();
@@ -1871,7 +1891,7 @@ function renderPk() {
     : o.cod ? `<span class="chip cod">Kapıda ödeme</span>${c.amount != null ? ` <b>${money(c.amount)}</b> tahsil edilecek` : ''}`
     : o.paid ? '<span class="chip paid">Ödendi</span>' : `<span class="chip err">${esc(FIN[o.financial] || o.financial || 'Ödenmedi')}</span>`;
   const labelLine = i.ty && c.type !== 'trendyol' ? 'Barkodu Trendyol panelinden yazdırın' : !c.type ? 'Kargo kaydı yok'
-    : PK.done && PK.done.label === 'printed' ? 'Fiş şimdi yazdırıldı'
+    : PK.done && PK.done.label === 'printed' ? (PK.done.a4 ? (PK.done.a4.printed ? 'Fiş A4 sayfasıyla yazdırıldı' : `Fiş A4 sayfasında bekliyor (${PK.done.a4.count}/6)`) : 'Fiş şimdi yazdırıldı')
     : c.labelAt ? `Fiş ${fmtD(c.labelAt)} yazdırıldı${c.labelBy ? ' · ' + esc(c.labelBy) : ''}`
     : c.type === 'trendyol' ? 'Hazır etiket buradan yazdırılır'
     : c.type === 'cod' ? (c.registered ? 'DHL’e kayıtlı, fiş bu bilgisayarda yazdırılmadı' : 'Fiş yazdırılmadı')
@@ -2004,7 +2024,7 @@ async function pkGo(opts = {}) {
     }
     if (seq !== PK_SEQ || !PK) return;
     PK.busy = null;
-    if (r.preview) { PK.hint = 'Fiş önizleme penceresinde açıldı. Yazıcıyı seçip “Yazdır”a basın; sonra burada Enter’a basın.'; renderPk(); return; }
+    if (r.preview) { PK.hint = `Fiş önizleme penceresinde açıldı. Yazıcıyı seçip ${pkPrintWord()} basın; sonra burada Enter’a basın.`; renderPk(); return; }
     if (r.error) {
       // siparis bu arada iptal edildi / paketlendi: kartin kendisi durur. Fis yazdirilamadiysa paket "paketlendi" olmaz.
       if (r.info) PK.info = r.info;
@@ -2012,11 +2032,11 @@ async function pkGo(opts = {}) {
         ? (r.noWindow
           // iptal: gonderilmez. odeme onayi bekleyen / bulunamayan: beklenir. digerleri (etiket verilmedi, baglanti): fis panelden yazdirilabilir
           ? { title: 'Kargo fişi hazırlanamadı', text: `${String(r.error).replace(/[.\s]+$/, '')}. Paket işaretlenmedi.` + (r.code === 'iptal' ? ' Bu siparişi göndermeyin.' : r.code === 'bekliyor' || r.code === 'yok' ? '' : ' Fişi Trendyol panelinden yazdırdıysanız “Fiş yazdırmadan paketle”ye basın.') }
-          : { title: 'Fiş yazdırılamadı', text: `${r.error}. Paket işaretlenmedi. Açılan pencereden yazıcıyı seçip “Yazdır”a basın; sonra burada Enter’a basın.` })
+          : { title: 'Fiş yazdırılamadı', text: `${r.error}. Paket işaretlenmedi. Açılan pencereden yazıcıyı seçip ${pkPrintWord()} basın; sonra burada Enter’a basın.` })
         : { title: 'İşlem tamamlanamadı', text: r.error };
       renderPk(); pkShake(); beep('stop'); return;
     }
-    if (opts.reprint && (PK.done || i.packed)) { toast(`#${i.no} fişi yeniden yazdırıldı` + (r.a4 ? ` · A4 sayfada ${r.a4.start + 1}. göz` : '')); renderPk(); }
+    if (opts.reprint && (PK.done || i.packed)) { toast(r.a4 ? `#${i.no} fişi A4 sayfasında: ${(r.a4.first % 6) + 1}. göz` + (r.a4.printed ? ' · sayfa yazdırıldı' : ` (${r.a4.count}/6)`) : `#${i.no} fişi yeniden yazdırıldı`); renderPk(); }
     else { PK.alert = null; PK.done = { at: (r.packed && r.packed.at) || Date.now(), label: r.label, a4: r.a4 || null }; if (r.label === 'printed') i.cargo.labelAt = Date.now(); renderPk(); beep('done'); }
     loadPackList();
   } catch (e) {

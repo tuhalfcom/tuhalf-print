@@ -56,6 +56,10 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 .btn.print.done, .btn.ghost.done { color: var(--ok); border-color: rgba(52, 195, 143, .45); }
 .btn.update { background: var(--accent); border-color: var(--accent); color: #fff; height: 28px; font-size: 12px; -webkit-app-region: no-drag; }
 .btn.update.soft { background: var(--card-2); border-color: var(--line-2); }
+/* Bekleyen A4 etiket sayfasi gostergesi (ust serit): fis varken belirgin, sayfa doluyken (yazdirilamadi) uyari rengi */
+#btnA4 { height: 28px; white-space: nowrap; }
+#btnA4.has { border-color: var(--accent); color: var(--text); }
+#btnA4.full { border-color: var(--warn, #f0a33a); color: var(--warn, #f0a33a); }
 .btn.danger { background: rgba(240, 86, 106, .12); border-color: rgba(240, 86, 106, .5); color: #ff9aa8; }
 .btn.danger:hover:not(:disabled) { background: rgba(240, 86, 106, .22); }
 .icon-btn { width: 30px; height: 30px; display: grid; place-items: center; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; }

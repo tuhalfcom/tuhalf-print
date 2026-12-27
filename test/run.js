@@ -1940,15 +1940,104 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
   });
   await t('ayar ice aktarma: etiket yazicisi ve etiket kagidi ayarlari bu bilgisayarinkiyle kalir', () => {
     const K2 = require('../src/main/kargo');
-    // ofis bilgisayari: Epson + A4 etiket kagidi, 4. gozde; dosya termal yazicili bilgisayardan geliyor
-    const cur = { geliverToken: 'eski', printer: 'EPSON L3250 Series', paper: 'a4x6', a4pos: 3, a4dx: 1.5, a4dy: -1, days: 14 };
-    const file = { geliverToken: 'yeni', codKey: 'k', printer: 'ZJ-9210', paper: '100', a4pos: 0, a4dx: 0, a4dy: 0, days: 30, geliverLabel: 'standart' };
-    assert.deepStrictEqual(K2.mergeImportedKargo(cur, file), { geliverToken: 'yeni', codKey: 'k', printer: 'EPSON L3250 Series', paper: 'a4x6', a4pos: 3, a4dx: 1.5, a4dy: -1, days: 30, geliverLabel: 'standart' });
+    // ofis bilgisayari: Epson + A4 etiket kagidi; dosya termal yazicili bilgisayardan geliyor
+    const cur = { geliverToken: 'eski', printer: 'EPSON L3250 Series', paper: 'a4x6', a4dx: 1.5, a4dy: -1, days: 14 };
+    const file = { geliverToken: 'yeni', codKey: 'k', printer: 'ZJ-9210', paper: '100', a4dx: 0, a4dy: 0, days: 30, geliverLabel: 'standart' };
+    assert.deepStrictEqual(K2.mergeImportedKargo(cur, file), { geliverToken: 'yeni', codKey: 'k', printer: 'EPSON L3250 Series', paper: 'a4x6', a4dx: 1.5, a4dy: -1, days: 30, geliverLabel: 'standart' });
     // yazici hic secilmemisse dosyadaki alinir; bu bilgisayarda kayitli olmayan kagit ayari dosyadan da alinmaz (varsayilan kalir)
-    assert.deepStrictEqual(K2.mergeImportedKargo({ days: 14 }, { printer: 'ZJ-9210', paper: 'a4x6', a4pos: 4, days: 21 }), { days: 21, printer: 'ZJ-9210' });
+    assert.deepStrictEqual(K2.mergeImportedKargo({ days: 14 }, { printer: 'ZJ-9210', paper: 'a4x6', a4dx: 2, days: 21 }), { days: 21, printer: 'ZJ-9210' });
     assert.deepStrictEqual(K2.mergeImportedKargo(null, null), { printer: '' });
     // girdiler degismez
     assert.deepStrictEqual([cur.paper, file.paper, file.printer], ['a4x6', '100', 'ZJ-9210']);
+  });
+  // ---- Bekleyen A4 etiket sayfasi: fisler sirayla gozlere eklenir, 6 olunca yazdirilir ----
+  await t('A4 bekleyen sayfa: fisler sirayla eklenir, dolan sayfa yazdirilmak uzere ayrilir', () => {
+    const { Sheet, CAP } = require('../src/main/a4sayfa');
+    const P = (x) => 'data:image/png;base64,' + x;
+    const f = path.join(root, 'a4', 'a4-sayfa.json');
+    const sh = new Sheet(f);
+    // zamanlar gercek saate yakin: "son yazdirilan" sayfa 12 saat sonra silindigi icin eski tarihle denenmez
+    const [T1, T2, T3, T4, T5, T6] = [1, 2, 3, 4, 5, 6].map((n) => Date.now() - 60000 + n * 1000);
+    assert.deepStrictEqual([CAP, sh.count(), sh.batch(false), sh.batch(true)], [6, 0, [], []]);
+    // ilk fis 1. goze (sira 0), sonrakiler ardina; dosyaya yazilir
+    assert.deepStrictEqual(sh.add([{ src: P('A'), title: '#3301 Emre', keys: ['geliver:S3301'] }], T1), { added: 1, replaced: 0, index: [0], skipped: 0 });
+    assert.deepStrictEqual(sh.add([{ src: P('B'), title: '#3302', keys: ['cod:3302'] }, { src: P('C'), title: '#3312', keys: ['cod:3312'] }], T2), { added: 2, replaced: 0, index: [1, 2], skipped: 0 });
+    assert.deepStrictEqual(sh.info(false), { cap: 6, count: 3, items: [{ id: 1, title: '#3301 Emre', keys: ['geliver:S3301'], at: T1 }, { id: 2, title: '#3302', keys: ['cod:3302'], at: T2 }, { id: 3, title: '#3312', keys: ['cod:3312'], at: T2 }], last: { count: 0, at: 0 } });
+    assert.strictEqual(sh.info(true).items[1].src, P('B'));
+    assert.ok(!('src' in sh.info(false).items[0]));
+    // sayfa dolmadan yazdirilacak bir sey yok; "simdi yazdir" yarim sayfayi verir
+    assert.deepStrictEqual([sh.batch(false).length, sh.batch(true).map((i) => i.id)], [0, [1, 2, 3]]);
+    // 4 fis daha: 7 fis -> bir dolu sayfa (ilk 6), 1 fis yeni sayfada
+    assert.deepStrictEqual(sh.add([4, 5, 6, 7].map((n) => ({ src: P('X' + n), title: 'f' + n, keys: ['k' + n] })), T3).index, [3, 4, 5, 6]);
+    assert.deepStrictEqual([sh.count(), sh.batch(false).map((i) => i.id), sh.batch(true).length], [7, [1, 2, 3, 4, 5, 6], 7]);
+    // yazdirilanlar sayfadan cikar, "son yazdirilan" olarak saklanir; kalan fis 1. goze kayar
+    assert.strictEqual(sh.done([1, 2, 3, 4, 5, 6], T4), 6);
+    assert.deepStrictEqual([sh.count(), sh.info(false).items.map((i) => i.id), sh.info(false).last, sh.last().map((i) => i.id)], [1, [7], { count: 6, at: T4 }, [1, 2, 3, 4, 5, 6]]);
+    assert.strictEqual(sh.done([99], T5), 0);                         // bilinmeyen fis: hicbir sey degismez
+    assert.deepStrictEqual(sh.info(false).last, { count: 6, at: T4 });
+    // program kapanip acilinca bekleyen fis ve son sayfa yerinde; numaralar kaldigi yerden devam eder
+    const again = new Sheet(f);
+    assert.deepStrictEqual([again.count(), again.info(true).items[0].src, again.last().length], [1, P('X7'), 6]);
+    assert.deepStrictEqual(again.add([{ src: P('Y'), title: 'yeni', keys: [] }], T6).index, [1]);
+    assert.strictEqual(again.info(false).items[1].id, 8);
+  });
+  await t('A4 bekleyen sayfa: ayni siparisin fisi iki goz tutmaz; fis cikarilir; gecersiz girdi ve bozuk dosya', () => {
+    const { Sheet, KEEP_LAST } = require('../src/main/a4sayfa');
+    const P = (x) => 'data:image/png;base64,' + x;
+    const f = path.join(root, 'a4b', 'a4-sayfa.json');
+    const sh = new Sheet(f);
+    sh.add([{ src: P('A'), title: '#1', keys: ['geliver:S1'] }, { src: P('B'), title: '#2', keys: ['cod:2'] }, { src: P('C'), title: 'Deneme fişi', keys: [] }], 1000);
+    // ayni anahtar: yeni resim ayni gozde eskisinin yerine gecer (adres duzeltildi, fis yeniden istendi)
+    assert.deepStrictEqual(sh.add([{ src: P('B2'), title: '', keys: ['cod:2', 'cod:22'] }], 2000), { added: 0, replaced: 1, index: [1], skipped: 0 });
+    assert.deepStrictEqual(sh.info(true).items[1], { id: 2, title: '#2', keys: ['cod:2', 'cod:22'], at: 2000, src: P('B2') });
+    assert.strictEqual(sh.count(), 3);
+    // anahtarsiz fis (deneme fisi, renk karti) her seferinde yeni goze eklenir
+    assert.deepStrictEqual(sh.add([{ src: P('C'), title: 'Deneme fişi', keys: [] }], 3000), { added: 1, replaced: 0, index: [3], skipped: 0 });
+    // resim olmayan adres, bos girdi sayfaya girmez; dosya da degismez
+    const before = fs.readFileSync(f, 'utf8');
+    assert.deepStrictEqual(sh.add([{ src: 'https://ornek.invalid/x.png', keys: ['k'] }, { src: 'javascript:alert(1)' }, null, { src: 'data:image/png;base64,' }], 4000), { added: 0, replaced: 0, index: [], skipped: 4 });
+    assert.deepStrictEqual(sh.add('x'), { added: 0, replaced: 0, index: [], skipped: 0 });
+    assert.strictEqual(fs.readFileSync(f, 'utf8'), before);
+    // fis sayfadan cikarilir: cikarilan fis doner (isareti geri almak icin), sonrakiler one kayar
+    assert.deepStrictEqual((({ id, keys }) => [id, keys])(sh.remove(2)), [2, ['cod:2', 'cod:22']]);
+    assert.deepStrictEqual([sh.remove(2), sh.remove('yok'), sh.info(false).items.map((i) => i.id)], [null, null, [1, 3, 4]]);
+    assert.deepStrictEqual(new Sheet(f).info(false).items.map((i) => i.id), [1, 3, 4]);   // cikarma dosyaya da yazilir
+    // uzun ad kisaltilir, anahtarlar tekillesir ve yalnizca yazi olanlar kalir
+    sh.add([{ src: P('D'), title: 'x'.repeat(300), keys: ['a', 'a', 5, '', null, 'b'] }], 5000);
+    assert.deepStrictEqual((({ title, keys }) => [title.length, keys])(sh.info(false).items[3]), [120, ['a', 'b']]);
+    // "son yazdirilan" en fazla KEEP_LAST fis tutar (son sayfalar)
+    const big = new Sheet(path.join(root, 'a4c', 'a4-sayfa.json'));
+    big.add(Array.from({ length: 25 }, (_, n) => ({ src: P('Z' + n), title: 'f' + n, keys: ['z' + n] })), 6000);
+    assert.strictEqual(big.done(big.batch(true).map((i) => i.id), Date.now()), 25);
+    assert.deepStrictEqual([big.count(), big.last().length, big.last()[0].title, big.last()[KEEP_LAST - 1].title], [0, KEEP_LAST, 'f7', 'f24']);
+    // "son yazdirilan" sayfa 12 saat sonra silinir (fis resimlerinde alici adresi var); bekleyen fisler sure dolsa da kalir
+    const { LAST_TTL } = require('../src/main/a4sayfa');
+    const fe = path.join(root, 'a4e', 'a4-sayfa.json'), old = new Sheet(fe), T0 = 1e12;
+    const dosya = () => (({ items, last, lastAt }) => [items.length, last.length, lastAt])(JSON.parse(fs.readFileSync(fe, 'utf8')));
+    old.add([1, 2, 3, 4].map((n) => ({ src: P('E' + n), title: 'e' + n, keys: ['e' + n] })), T0);
+    old.done([1, 2], T0 + 1000);
+    assert.strictEqual(LAST_TTL, 12 * 3600 * 1000);
+    // tam 12. saatte hala durur; bir ms sonra son sayfa okunurken silinir (dosyadan da), bekleyen fisler kalir
+    assert.deepStrictEqual([old.last(T0 + 1000 + LAST_TTL).length, old.info(false, T0 + 1000 + LAST_TTL).last], [2, { count: 2, at: T0 + 1000 }]);
+    assert.deepStrictEqual([old.last(T0 + 1001 + LAST_TTL), old.count(), dosya()], [[], 2, [2, 0, 0]]);
+    // ozet istenirken de silinir
+    old.done([3], T0 + 5000);
+    assert.deepStrictEqual(dosya(), [1, 1, T0 + 5000]);
+    assert.deepStrictEqual([old.info(false, T0 + 5001 + LAST_TTL).last, old.count(), dosya()], [{ count: 0, at: 0 }, 1, [1, 0, 0]]);
+    // program uzun sure kapali kaldiysa acilista silinir (pencere acilmadan, dosyadan da); bekleyen fis yerinde
+    old.done([4], T0);
+    assert.deepStrictEqual(dosya(), [0, 1, T0]);
+    old.add([{ src: P('E5'), title: 'e5', keys: ['e5'] }], T0);
+    const late = new Sheet(fe);   // simdiki zaman T0'dan cok sonra
+    assert.deepStrictEqual(dosya(), [1, 0, 0]);
+    assert.deepStrictEqual([late.count(), late.info(false).items[0].title], [1, 'e5']);
+    // bozuk dosya / bozuk kayit: bos sayfayla ya da gecerli kayitlarla baslanir
+    fs.writeFileSync(f, '{bozuk');
+    assert.strictEqual(new Sheet(f).count(), 0);
+    fs.writeFileSync(f, JSON.stringify({ items: [{ id: 5, src: P('A'), title: 't', keys: [], at: 1 }, { id: 'x', src: P('B') }, { id: 6, src: 'http://x' }, null], last: 'x', seq: 2 }));
+    const part = new Sheet(f);
+    assert.deepStrictEqual([part.count(), part.last(), part.add([{ src: P('N'), keys: [] }]).index, part.info(false).items[1].id], [1, [], [1], 6]);
+    assert.strictEqual(new Sheet(path.join(root, 'a4-yok', 'yok.json')).count(), 0);
   });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
