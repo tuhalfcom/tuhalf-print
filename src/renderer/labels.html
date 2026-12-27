@@ -32,6 +32,23 @@
     body.own .lbl .sheet100 { aspect-ratio: auto; }
     .lbl iframe { width: 420px; height: 560px; border: 0; background: #ddd; border-radius: 4px; }
     .loading { color: var(--muted); padding: 40px; }
+    /* A4 etiket kagidi onizlemesi: sayfa ve 6 goz (olculer sayfaya gore yuzde) */
+    .a4wrap { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; align-items: center; }
+    .a4wrap .t { font-weight: 600; font-size: 12px; color: var(--muted); }
+    .a4sheet { position: relative; width: 360px; aspect-ratio: 210 / 297; background: #fff; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+    .a4names { display: flex; flex-wrap: wrap; gap: 6px; max-width: 360px; justify-content: center; }
+    .a4names:empty { display: none; }
+    .a4name { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 2px 9px 2px 3px; border: 1px solid var(--line); border-radius: 11px; font-size: 11.5px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .a4name b { flex: none; min-width: 16px; height: 16px; line-height: 16px; border-radius: 8px; text-align: center; font-size: 10.5px; color: #fff; background: var(--accent); }
+    .a4c { position: absolute; margin: 0; padding: 3.2%; border: 1px dashed #b4b8c2; border-radius: 7px; background: #fff; color: #7b8090; font: inherit; cursor: pointer; display: grid; place-items: center; overflow: hidden; }
+    .a4c:disabled { cursor: default; }
+    .a4c img { width: 100%; height: 100%; object-fit: contain; display: block; }
+    .a4c .n { position: absolute; left: 5px; top: 4px; min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px; padding: 0 5px; font-size: 11px; font-weight: 700; color: #7b8090; background: #eef0f4; }
+    .a4c .st { font-size: 11px; }
+    .a4c.full { border: 1.5px solid var(--accent); }
+    .a4c.full .n { color: #fff; background: var(--accent); }
+    .a4c.used { background: repeating-linear-gradient(135deg, #eceef2 0 7px, #f8f9fb 7px 14px); }
+    .a4c:not(:disabled):hover, .a4c:not(:disabled):focus-visible { border-color: var(--accent); border-style: solid; outline: none; }
     .hint { color: var(--muted); font-size: 12px; padding: 0 18px 12px; }
   </style>
 </head>
@@ -41,7 +58,7 @@
     <label for="printer">Yazıcı</label>
     <select id="printer"></select>
     <label for="paper" id="paperLbl" class="hidden">Kağıt</label>
-    <select id="paper" class="hidden" style="min-width:200px"></select>
+    <select id="paper" class="hidden" style="min-width:170px;max-width:210px"></select>
     <span class="grow"></span>
     <button class="btn ghost" id="btnDialog" title="Windows yazdırma penceresini açar (yazıcı ve kağıt ayarını orada seçersiniz)">Yazdırma penceresiyle…</button>
     <button class="btn primary" id="btnPrint" disabled>Yazdır</button>
@@ -49,8 +66,9 @@
   </header>
   <div id="msgs"></div>
   <main id="list"><div class="loading">Fişler hazırlanıyor…</div></main>
-  <div class="hint">Fişler 100×100 mm kağıda, kenar boşluğu olmadan yazdırılır. Yazıcı listede yoksa Windows'ta yüklü olduğundan emin olun.</div>
+  <div class="hint" id="hint">Fişler 100×100 mm kağıda, kenar boşluğu olmadan yazdırılır. Yazıcı listede yoksa Windows'ta yüklü olduğundan emin olun.</div>
   <script src="vendor/pdf.min.js"></script>
+  <script src="etiketsayfa.js"></script>
   <script src="labels.js"></script>
 </body>
 </html>

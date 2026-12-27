@@ -1,5 +1,5 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor, powerSaveBlocker, session, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, dialog, Tray, Menu, Notification, nativeImage, powerMonitor, powerSaveBlocker, session, clipboard, screen } = require('electron');
 // Ag istekleri asla sonsuza kadar beklemesin (bilgisayar uykudan donunce ya da internet kopunca
 // asili kalan bir istek otomatik kontrolu durduruyordu). Kendi suresi verilmeyen istekler 60 sn'de kesilir.
 {
@@ -27,7 +27,8 @@ const Ty = require('./trendyol');
 const TyApi = require('./tyapi');
 const Zpl = require('./zpl');
 const Tib = require('./teeinblue');
-const { labelPdf } = require('./etiket');
+const { labelPdf, htmlPdf } = require('./etiket');
+const EtiketSayfa = require('../renderer/etiketsayfa');
 
 const ROOT = path.join(__dirname, '..', '..');
 const ICON = path.join(ROOT, 'build', process.platform === 'win32' ? 'icon.ico' : 'icon.png');
@@ -61,7 +62,9 @@ function defaults() {
     // Pazartesi sabahi hafta sonu siparislerinin dolu sayfalarini kendiliginden bas (varsayilan kapali)
     autoPrint: { enabled: false, time: '06:30', printer: 'b', max: 5, deviceA: '', deviceB: '' },
     card: { enabled: true, file: '', wMm: 0, hMm: 0, maxPerSheet: 0 },
-    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik' },
+    // paper: 100 = termal 100x100 etiket, own = fisin kendi olcusu, a4x6 = A4 etiket kagidi (6'li, 99,1 x 93,1 mm).
+    // a4pos: A4 sayfada siradaki bos goz (0-5); a4dx / a4dy: yazicinin kagidi kacik almasina karsi kaydirma (mm)
+    kargo: { geliverToken: '', codUrl: 'https://tuhalf-etiket.tuhalfcom.workers.dev', codKey: '', printer: '', days: 14, geliverLabel: 'dinamik', paper: '100', a4pos: 0, a4dx: 0, a4dy: 0 },
     // Trendyol siparislerinin baski dosyasini Teeinblue uretir: Teeinblue paneli > AI Connection (MCP) > "mcp:access" yetkili token.
     // tibUrl: paneldeki "Endpoint URL" farkliysa (bos = https://mcp.teeinblue.com/mcp)
     trendyol: { tibToken: '', tibUrl: '', sellerId: '', apiKey: '', apiSecret: '' },
@@ -1683,7 +1686,7 @@ async function printHtml(html, { printer, wMm = 100, hMm = 100, silent = true })
     await new Promise((resolve, reject) => {
       w.webContents.print({
         silent, printBackground: true, deviceName: printer || undefined,
-        pageSize: { width: Math.round(wMm * 1000), height: Math.round(hMm * 1000) }, margins: { marginType: 'none' },
+        pageSize: Math.abs(wMm - 210) < 0.01 && Math.abs(hMm - 297) < 0.01 ? 'A4' : { width: Math.round(wMm * 1000), height: Math.round(hMm * 1000) }, margins: { marginType: 'none' },
       }, (ok, reason) => (ok ? resolve() : reject(new Error(reason === 'cancelled' ? 'İptal edildi' : reason || 'Yazdırılamadı'))));
     });
   } finally { if (!w.isDestroyed()) w.destroy(); setTimeout(() => fs.rm(tmp, () => {}), 60000); }
@@ -1779,11 +1782,17 @@ async function labelData(kind, ids) {
   return loadKargo(true);
 }
 let labelWin = null, labelJob = null;
+// Fis penceresinin olcusu: ust satir (yazici + kagit secimi + dugmeler) tek satira sigsin; kucuk ekranda ekrandan tasmasin
+function labelWinSize() {
+  let sw = 1120, sh = 820;
+  try { const a = screen.getPrimaryDisplay().workAreaSize; sw = a.width; sh = a.height; } catch { /* */ }
+  return { width: Math.max(760, Math.min(1120, sw)), height: Math.max(560, Math.min(820, sh)) };
+}
 function openLabelWindow(job) {
   labelJob = job;
   if (labelWin && !labelWin.isDestroyed()) { labelWin.webContents.reload(); labelWin.show(); labelWin.focus(); return; }
   labelWin = new BrowserWindow({
-    width: 1000, height: 820, minWidth: 760, minHeight: 560, backgroundColor: '#16171b', title: 'Kargo fişleri — önizleme', icon: ICON, autoHideMenuBar: true,
+    ...labelWinSize(), minWidth: 760, minHeight: 560, backgroundColor: '#16171b', title: 'Kargo fişleri — önizleme', icon: ICON, autoHideMenuBar: true,
     webPreferences: { preload: path.join(__dirname, '..', 'renderer', 'labels-preload.js'), contextIsolation: true, nodeIntegration: false },
   });
   labelWin.loadFile(path.join(__dirname, '..', 'renderer', 'labels.html'));
@@ -1965,7 +1974,7 @@ function autoPrintJob(job, printer) {
   if (labelWinAuto && !labelWinAuto.isDestroyed()) labelWinAuto.destroy();
   return new Promise((resolve) => {
     const w = new BrowserWindow({
-      show: false, width: 1000, height: 820, minWidth: 760, minHeight: 560, backgroundColor: '#16171b', title: 'Kargo fişi — yazdırılamadı', icon: ICON, autoHideMenuBar: true,
+      show: false, ...labelWinSize(), minWidth: 760, minHeight: 560, backgroundColor: '#16171b', title: 'Kargo fişi — yazdırılamadı', icon: ICON, autoHideMenuBar: true,
       webPreferences: { preload: path.join(__dirname, '..', 'renderer', 'labels-preload.js'), contextIsolation: true, nodeIntegration: false, backgroundThrottling: false },
     });
     const id = w.webContents.id;
@@ -1993,18 +2002,61 @@ ipcMain.handle('labels-printers', async (e) => {
   const pick = (k.printer && names.includes(k.printer) && k.printer)
     || (list.find((p) => /zj|9210|zjiang|termal|thermal|etiket|label|xprinter|barkod/i.test(p.name + ' ' + (p.displayName || ''))) || {}).name
     || (list.find((p) => p.isDefault) || {}).name || '';
-  return { list: list.map((p) => ({ name: p.name, label: p.displayName || p.name, isDefault: p.isDefault })), selected: pick, paper: k.paper || '100' };
+  return { list: list.map((p) => ({ name: p.name, label: p.displayName || p.name, isDefault: p.isDefault })), selected: pick, paper: k.paper || '100', a4: { pos: EtiketSayfa.pos(k.a4pos) } };
+});
+// A4 etiket kagidi (6'li): fisler gozlere sirayla yerlesir. Baslangic gozu pencerede secilmediyse kayitli siradaki gozdur;
+// yazdirma bitince siradaki goz kaydedilir (yarim sayfa geri konunca kaldigi yerden devam eder).
+// Isler sirayla yurur: ayni anda iki fis ayni goze yazdirilmasin.
+let a4Chain = Promise.resolve();
+function a4Print(o, printer) {
+  const run = async () => {
+    const k = config.data.kargo || {};
+    const srcs = (Array.isArray(o.srcs) ? o.srcs : []).filter((x) => typeof x === 'string' && x.startsWith('data:image/png;base64,'));
+    if (!srcs.length) throw new Error('Yazdırılacak fiş yok');
+    const start = EtiketSayfa.pos(o.pos == null ? k.a4pos : o.pos);
+    const lay = EtiketSayfa.layout(srcs.length, start);
+    await printHtml(EtiketSayfa.sheetHtml(srcs, { pos: start, dx: k.a4dx, dy: k.a4dy }), { printer, wMm: 210, hMm: 297, silent: o.silent !== false });
+    config.set({ kargo: { a4pos: lay.next } });
+    return { start, next: lay.next, pages: lay.pages, count: srcs.length };
+  };
+  const p = a4Chain.then(run, run);
+  a4Chain = p.catch(() => {});
+  return p;
+}
+// Hazir HTML fis (kapida odeme, deneme fisi, renk kartlari) A4 sayfaya yerlesebilsin diye PDF'e cevrilir; pencere sayfalari resme cevirir
+ipcMain.handle('labels-html-pdf', async (_e, o) => {
+  try {
+    const printer = String((o && o.printer) || '');
+    let html = String((o && o.html) || '').replace(/\$\{YAZICI\}/g, printer.replace(/[<>&]/g, '') || 'Varsayılan yazıcı');
+    // Etiket sunucusunun "N siparişin etiketi hazırlanamadı" bilgi sayfasi (section.hata) etiket gozu harcamasin: uyari pencerede zaten yazar
+    const gizle = '<style>section.hata{display:none!important}</style>';
+    html = /<\/head>/i.test(html) ? html.replace(/<\/head>/i, gizle + '</head>') : gizle + html;
+    return { pdf: await htmlPdf(html, { dir: app.getPath('temp') }) };
+  } catch (e) { log('warn', 'Fiş A4 etiket sayfasına yerleştirilemedi: ' + e.message); return { error: e.message }; }
+});
+// Hizalama sayfasi: alti gozun cercevesi duz A4 kagida yazdirilir (kaydirma ayari bununla bulunur); siradaki gozu degistirmez
+ipcMain.handle('labels-align', async (_e, o) => {
+  const k = config.data.kargo || {};
+  o = o || {};
+  const printer = o.printer !== undefined ? String(o.printer || '') : (k.printer || '');
+  try {
+    await printHtml(EtiketSayfa.alignHtml({ dx: o.dx !== undefined ? o.dx : k.a4dx, dy: o.dy !== undefined ? o.dy : k.a4dy }), { printer, wMm: 210, hMm: 297, silent: true });
+    log('ok', `A4 etiket kâğıdı hizalama sayfası yazıcıya gönderildi (${printer || 'varsayılan yazıcı'})`);
+    return { ok: true, printer };
+  } catch (e) { log('error', `Hizalama sayfası yazdırılamadı (${printer || 'varsayılan'}): ${e.message}`); return { error: e.message }; }
 });
 ipcMain.handle('labels-print', async (_e, o) => {
   const printer = o.printer || '';
   const html = String(o.html || '').replace(/\$\{YAZICI\}/g, printer.replace(/[<>&]/g, '') || 'Varsayılan yazıcı');
   try {
-    await printHtml(html, { printer, wMm: o.wMm || 100, hMm: o.hMm || 100, silent: o.silent !== false });
-    config.set({ kargo: { ...(config.data.kargo || {}), printer, ...(o.paper ? { paper: o.paper } : {}) } });
+    const a4 = o.paper === 'a4x6' ? await a4Print(o, printer) : null;
+    if (!a4) await printHtml(html, { printer, wMm: o.wMm || 100, hMm: o.hMm || 100, silent: o.silent !== false });
+    config.set({ kargo: { ...(config.data.kargo || {}), printer, ...(['100', 'own', 'a4x6'].includes(o.paper) ? { paper: o.paper } : {}) } });
+    send('label-prefs', { printer: config.data.kargo.printer || '', paper: config.data.kargo.paper || '100' });   // Tercihler'deki kutular guncel kalsin
     if (o.keys && o.keys.length) markLabels(o.keys);
-    log('ok', `${o.count || 1} kargo fişi yazıcıya gönderildi (${printer || 'varsayılan yazıcı'})`);
+    log('ok', `${a4 ? a4.count : o.count || 1} kargo fişi yazıcıya gönderildi (${printer || 'varsayılan yazıcı'}${a4 ? ` · A4 etiket kâğıdı, ${a4.start + 1}. gözden` + (a4.pages > 1 ? `, ${a4.pages} sayfa` : '') : ''})`);
     send('kargo-updated');
-    return { ok: true };
+    return a4 ? { ok: true, a4 } : { ok: true };
   } catch (e) { log('error', `Kargo fişi yazdırılamadı (${printer || 'varsayılan'}): ${e.message}`); return { error: e.message }; }
 });
 ipcMain.handle('label-mark', (_e, keys, on) => {
@@ -2794,13 +2846,13 @@ async function packDone(no, opts = {}) {
     const stops = info.verdict.stops.filter((x) => !(opts.reprint && x.code === 'paketlendi'));
     if (stops.length) return { error: `${stops[0].title}. ${stops[0].text}`, info };
     const c = info.cargo || {};
-    let label = c.labelAt ? 'already' : 'none';
+    let label = c.labelAt ? 'already' : 'none', a4 = null;   // a4: fis A4 etiket kagidina yazdirildiysa hangi goze
     // Yeniden gonderilecek tekrar baski: eldeki kargo kaydi ilk gonderinin; fisi buradan yazdirilmaz
     if (!opts.noLabel && !info.verdict.resend && c.type && (opts.reprint || !c.labelAt)) {
       const r = await packLabel(no, info);
       if (r.preview) return { preview: true, info };
       if (!r.ok) return { error: r.error || 'Fiş yazdırılamadı', stage: 'label', retry: !!r.retry, noWindow: !!r.noWindow, code: r.code || '', info };
-      label = 'printed';
+      label = 'printed'; a4 = r.a4 || null;
     }
     if (info.tekrar) {
       setPacked(no, true);   // paketlenme ani yenilenir: tekrar baski istegi boylece kapanir
@@ -2811,7 +2863,7 @@ async function packDone(no, opts = {}) {
     } else log('ok', `#${no} kargo fişi yeniden yazdırıldı.`);
     packListCache = null;
     send('refresh'); send('kargo-updated');
-    return { ok: true, label, packed: packedOf(no) };
+    return { ok: true, label, packed: packedOf(no), ...(a4 ? { a4 } : {}) };
   } catch (e) { log('error', `#${no} paketlenemedi: ${e.message}`); return { error: e.message }; }
   finally { packBusy = false; lastPackInfo = null; }
 }
@@ -2968,7 +3020,7 @@ ipcMain.handle('settings-import', async () => {
   const allowed = ['shop', 'clientId', 'clientSecret', 'apiVersion', 'firstOrderNo', 'intervalMin', 'lookbackDays', 'dayEnd', 'print', 'kargo'];
   const patch = {};
   for (const key of allowed) if (j[key] !== undefined) patch[key] = j[key];
-  if (patch.kargo) { const cur = config.data.kargo || {}; patch.kargo = { ...cur, ...patch.kargo, printer: cur.printer || patch.kargo.printer || '' }; }
+  if (patch.kargo) patch.kargo = K.mergeImportedKargo(config.data.kargo, patch.kargo);   // yazici ve etiket kagidi bu bilgisayarinkiyle kalir
   config.set(patch); kargoCache = null;
   log('ok', 'Ayarlar içe aktarıldı: ' + Object.keys(patch).join(', '));
   schedule(); pushStatus(); send('refresh');
@@ -3154,6 +3206,11 @@ ipcMain.handle('show-item', (_e, p) => shell.showItemInFolder(p));
 ipcMain.handle('save-config', (_e, patch) => {
   if (patch.clientSecret === MASK) delete patch.clientSecret;
   if (patch.kargo) { if (patch.kargo.geliverToken === MASK) delete patch.kargo.geliverToken; if (patch.kargo.codKey === MASK) delete patch.kargo.codKey; kargoCache = null; }
+  if (patch.kargo) {
+    if (patch.kargo.paper !== undefined && !['100', 'own', 'a4x6'].includes(patch.kargo.paper)) delete patch.kargo.paper;
+    for (const key of ['a4dx', 'a4dy']) if (patch.kargo[key] !== undefined) patch.kargo[key] = EtiketSayfa.shift(patch.kargo[key]);
+    if (patch.kargo.a4pos !== undefined) patch.kargo.a4pos = EtiketSayfa.pos(patch.kargo.a4pos);
+  }
   if (patch.trendyol && patch.trendyol.tibToken === MASK) delete patch.trendyol.tibToken;
   // Trendyol API bilgileri: degismeyen gizli kutu oldugu gibi kalir; Satici ID yalnizca rakam
   if (patch.trendyol) {

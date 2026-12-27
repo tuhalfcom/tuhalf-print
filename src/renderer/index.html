@@ -172,7 +172,7 @@
           <div class="page-icon blue"><svg viewBox="0 0 24 24"><path d="M3 7l9-4 9 4v10l-9 4-9-4z"/><path d="M3 7l9 4 9-4M12 11v10"/></svg></div>
           <div class="page-titles"><h1>Kargo fişleri</h1><p>Gönderilmeyi bekleyen siparişler, en eskisi en üstte: önce o çıkmalı. Kapıda ödeme fişleri DHL, standart kargo fişleri Geliver üzerinden yazdırılır.</p></div>
           <div class="today-pill" data-today title="Bugün gelen siparişler (iptaller hariç)"><span class="tp-num">–</span><span class="tp-txt"><b>Bugünkü sipariş</b><small>yükleniyor…</small></span></div>
-          <div class="page-actions"><button class="btn ghost" id="btnKargoTest" title="Kargo firmasına hiçbir şey göndermeden yazıcıya 100×100 deneme fişi yazdırır"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5"/></svg>Deneme fişi</button><button class="btn" id="btnKargoRefresh"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Yenile</button><button class="btn primary" id="btnKargoPrint" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Seçilenleri yazdır</span></button></div>
+          <div class="page-actions"><button class="btn ghost" id="btnKargoTest" title="Kargo firmasına hiçbir şey göndermeden etiket yazıcısına deneme fişi yazdırır"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h5"/></svg>Deneme fişi</button><button class="btn" id="btnKargoRefresh"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg>Yenile</button><button class="btn primary" id="btnKargoPrint" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Seçilenleri yazdır</span></button></div>
         </header>
       <div class="setup hidden" id="kargoSetup"></div>
         <div class="k-summary" id="kargoSum"></div>
@@ -429,7 +429,15 @@
       <label class="check"><input type="checkbox" name="pack.preview" /> Fişi yazdırmadan önce önizleme penceresini aç</label>
       <p class="muted small">Fiş, “Kargo fişleri” bölümünde seçili etiket yazıcısına gider. Yazıcı seçilmemişse önizleme penceresi açılır. Barkod okuyucu klavye gibi çalışır: herhangi bir USB okuyucu takılınca kullanılır, ayar gerekmez. Okuyucu yokken sipariş numarası elle yazılır.</p>
           <h4 id="set-kargo">Kargo fişleri</h4>
-      <label>Etiket yazıcısı (100×100 mm)<select name="kargo.printer" id="printerSelect"><option value="">Varsayılan yazıcı</option></select><small>Kargo fişleri bu yazıcıya, 100×100 mm sayfa boyutunda, kenar boşluğu olmadan sessizce yazdırılır.</small></label>
+      <label>Etiket yazıcısı<select name="kargo.printer" id="printerSelect"><option value="">Varsayılan yazıcı</option></select><small>Kargo fişleri bu yazıcıya, kenar boşluğu olmadan sessizce yazdırılır.</small></label>
+      <label>Etiket kâğıdı<select name="kargo.paper" id="paperSelect"><option value="100">Termal etiket · 100×100 mm</option><option value="a4x6">A4 etiket kâğıdı · 6’lı (99,1×93,1 mm)</option><option value="own">Fişin kendi ölçüsü (standart Geliver etiketi)</option></select><small id="paperHelp"></small></label>
+      <div id="a4Box" class="hidden">
+        <div class="row2">
+          <label>Sağa kaydır (mm)<input name="kargo.a4dx" type="number" min="-5" max="5" step="0.5" /></label>
+          <label>Aşağı kaydır (mm)<input name="kargo.a4dy" type="number" min="-5" max="5" step="0.5" /></label>
+        </div>
+        <p class="muted small">Fiş etiketin tam ortasına gelmiyorsa kaydırın (sola / yukarı için eksi). Etiket harcamadan denemek için düz A4 kâğıda hizalama sayfası yazdırıp etiket sayfasının üstünde ışığa tutun. <button type="button" class="btn small" id="btnA4Align">Hizalama sayfası yazdır</button></p>
+      </div>
       <label>Geliver etiketi<select name="kargo.geliverLabel"><option value="dinamik">Dinamik etiket (100×100)</option><option value="standart">Standart etiket (kargo firmasının PDF'i)</option></select></label>
       <label>Geliver API anahtarı<input name="kargo.geliverToken" type="password" autocomplete="off" /><small>app.geliver.io › API Tokenlar</small></label>
       <div class="row2">

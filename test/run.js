@@ -1883,6 +1883,73 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual(F.pendingItems(rt, [], {}).items.map((i) => [i.order, i.fileName, i.copy]), [[10777000169, '10777000169-30x42-Naturel-Urun-2-2Adet.png', 1], [10777000169, '10777000169-30x42-Naturel-Urun-2-2Adet.png', 2]]);
     assert.ok(!fs.existsSync(path.join(rt, '26-12-26-SIPARISLER', '50x70')));
   });
+  // ---- A4 etiket kagidi (6'li, 99,1 x 93,1 mm): termal yazici yokken kargo fisleri bu kagida yazdirilir ----
+  await t('A4 etiket sayfasi: goz yerleri (Tanex TW-2006 / Avery L7166 yerlesimi)', () => {
+    const E = require('../src/renderer/etiketsayfa.js');
+    assert.deepStrictEqual([E.N, E.S.w, E.S.h, E.S.inset], [6, 99.1, 93.1, 3]);
+    // soldan saga, yukaridan asagi: 1 2 / 3 4 / 5 6
+    assert.deepStrictEqual([0, 1, 2, 3, 4, 5].map((i) => E.cell(i)), [{ x: 4.65, y: 8.85 }, { x: 106.25, y: 8.85 }, { x: 4.65, y: 101.95 }, { x: 106.25, y: 101.95 }, { x: 4.65, y: 195.05 }, { x: 106.25, y: 195.05 }]);
+    // kenar bosluklari simetrik: sagda 4,65 mm, altta 8,85 mm kalir; sutunlar arasi 2,5 mm, satirlar bitisik
+    const near = (a, b) => Math.abs(a - b) < 1e-6;
+    assert.ok(near(E.cell(1).x + E.S.w, 210 - 4.65) && near(E.cell(5).y + E.S.h, 297 - 8.85));
+    assert.ok(near(E.cell(1).x - (E.cell(0).x + E.S.w), 2.5) && near(E.cell(2).y - (E.cell(0).y + E.S.h), 0));
+    // kaydirma: mm, en fazla ±5; gecersiz deger 0
+    assert.deepStrictEqual(E.cell(0, 1.5, -1), { x: 6.15, y: 7.85 });
+    assert.deepStrictEqual([E.shift(9), E.shift(-9), E.shift('abc'), E.shift(undefined), E.shift('1.26'), E.shift(-0.04)].map((v) => v + 0), [5, -5, 0, 0, 1.3, 0]);
+    assert.deepStrictEqual(E.cell(3, 99, -99), { x: 111.25, y: 96.95 });
+    // baslangic gozu hep 0-5
+    assert.deepStrictEqual([E.pos(0), E.pos(5), E.pos(6), E.pos('3'), E.pos(2.9), E.pos(undefined), E.pos('x'), E.pos(-1)], [0, 5, 0, 3, 2, 0, 0, 5]);
+  });
+  await t('A4 etiket sayfasi: fisler gozlere sirayla yerlesir, yarim sayfa kaldigi gozden devam eder', () => {
+    const E = require('../src/renderer/etiketsayfa.js');
+    assert.deepStrictEqual(E.layout(0, 3), { places: [], pages: 0, next: 3 });
+    assert.deepStrictEqual(E.layout(1, 0), { places: [{ page: 0, cell: 0 }], pages: 1, next: 1 });
+    assert.deepStrictEqual(E.layout(1, 5), { places: [{ page: 0, cell: 5 }], pages: 1, next: 0 });       // son goz: sayfa biter, yeni sayfa acilmaz
+    assert.deepStrictEqual((({ pages, next }) => [pages, next])(E.layout(6, 0)), [1, 0]);
+    assert.deepStrictEqual(E.layout(3, 4), { places: [{ page: 0, cell: 4 }, { page: 0, cell: 5 }, { page: 1, cell: 0 }], pages: 2, next: 1 });   // tasan fis yeni sayfanin 1. gozune
+    assert.deepStrictEqual((({ pages, next, places }) => [pages, next, places[6]])(E.layout(7, 0)), [2, 1, { page: 1, cell: 0 }]);
+    assert.deepStrictEqual((({ pages, next }) => [pages, next])(E.layout(12, 0)), [2, 0]);
+    assert.deepStrictEqual((({ pages, next, places }) => [pages, next, places.filter((p) => p.page === 0).length, places.filter((p) => p.page === 2).length])(E.layout(13, 3)), [3, 4, 3, 4]);
+    // tek tek yazdirilan 8 fis: her biri bir oncekinin biraktigi gozden; ayni goze iki kez yazdirilmaz
+    let pos = 2; const used = [];
+    for (let i = 0; i < 8; i++) { const l = E.layout(1, pos); used.push(l.places[0].cell); pos = l.next; }
+    assert.deepStrictEqual([used, pos], [[2, 3, 4, 5, 0, 1, 2, 3], 4]);
+    // gecersiz sayi / goz
+    assert.deepStrictEqual(E.layout(-2, 9), { places: [], pages: 0, next: 3 });
+  });
+  await t('A4 etiket sayfasi: yazdirilacak belge ve hizalama sayfasi', () => {
+    const E = require('../src/renderer/etiketsayfa.js');
+    const A = 'data:image/png;base64,AAA', B = 'data:image/png;base64,BBB';
+    const h = E.sheetHtml([A, B], { pos: 5 });
+    assert.ok(h.includes('@page{size:210mm 297mm;margin:0}') && h.includes(`.c{position:absolute;width:99.1mm;height:93.1mm;padding:3mm}`) && h.includes('object-fit:contain'));
+    const pg = h.split('<div class="pg">').slice(1);
+    assert.strictEqual(pg.length, 2);                                   // 6. goz + yeni sayfanin 1. gozu
+    assert.ok(pg[0].includes(`<div class="c" data-cell="6" style="left:106.25mm;top:195.05mm"><img src="${A}"></div>`) && !pg[0].includes(B));
+    assert.ok(pg[1].includes(`<div class="c" data-cell="1" style="left:4.65mm;top:8.85mm"><img src="${B}"></div>`) && !pg[1].includes(A));
+    // kaydirma her goze uygulanir
+    assert.ok(E.sheetHtml([A], { pos: 3, dx: -2, dy: 0.5 }).includes('data-cell="4" style="left:104.25mm;top:102.45mm"'));
+    // resim adresi nitelikten tasamaz; fis yoksa sayfa da yok
+    assert.ok(E.sheetHtml(['x" onerror="alert(1)'], {}).includes('src="x&quot; onerror=&quot;alert(1)"'));
+    assert.ok(!E.sheetHtml([], { pos: 2 }).includes('class="pg"') && !E.sheetHtml(null).includes('class="pg"'));
+    // hizalama sayfasi: alti gozun cercevesi, resim yok; kaydirma degeri sayfada yazar
+    const a = E.alignHtml({ dx: 1.5, dy: -1 });
+    assert.deepStrictEqual([...a.matchAll(/data-cell="(\d)" style="left:([\d.]+)mm;top:([\d.]+)mm"/g)].map((m) => [Number(m[1]), Number(m[2]), Number(m[3])]),
+      [[1, 6.15, 7.85], [2, 107.75, 7.85], [3, 6.15, 100.95], [4, 107.75, 100.95], [5, 6.15, 194.05], [6, 107.75, 194.05]]);
+    assert.ok(!a.includes('<img') && a.includes('sağa 1,5 mm, aşağı -1 mm') && (a.match(/class="pg"/g) || []).length === 1);
+    assert.ok(E.alignHtml().includes('sağa 0 mm, aşağı 0 mm'));
+  });
+  await t('ayar ice aktarma: etiket yazicisi ve etiket kagidi ayarlari bu bilgisayarinkiyle kalir', () => {
+    const K2 = require('../src/main/kargo');
+    // ofis bilgisayari: Epson + A4 etiket kagidi, 4. gozde; dosya termal yazicili bilgisayardan geliyor
+    const cur = { geliverToken: 'eski', printer: 'EPSON L3250 Series', paper: 'a4x6', a4pos: 3, a4dx: 1.5, a4dy: -1, days: 14 };
+    const file = { geliverToken: 'yeni', codKey: 'k', printer: 'ZJ-9210', paper: '100', a4pos: 0, a4dx: 0, a4dy: 0, days: 30, geliverLabel: 'standart' };
+    assert.deepStrictEqual(K2.mergeImportedKargo(cur, file), { geliverToken: 'yeni', codKey: 'k', printer: 'EPSON L3250 Series', paper: 'a4x6', a4pos: 3, a4dx: 1.5, a4dy: -1, days: 30, geliverLabel: 'standart' });
+    // yazici hic secilmemisse dosyadaki alinir; bu bilgisayarda kayitli olmayan kagit ayari dosyadan da alinmaz (varsayilan kalir)
+    assert.deepStrictEqual(K2.mergeImportedKargo({ days: 14 }, { printer: 'ZJ-9210', paper: 'a4x6', a4pos: 4, days: 21 }), { days: 21, printer: 'ZJ-9210' });
+    assert.deepStrictEqual(K2.mergeImportedKargo(null, null), { printer: '' });
+    // girdiler degismez
+    assert.deepStrictEqual([cur.paper, file.paper, file.printer], ['a4x6', '100', 'ZJ-9210']);
+  });
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

@@ -623,7 +623,34 @@ function fillSettings(c) {
     else el.value = Array.isArray(v) ? v.join(', ') : (v ?? '');
   }
   if ($('#phoneOn')) $('#phoneOn').checked = !(c.phone && c.phone.enabled === false);
+  syncPaper();
 }
+// Etiket kagidi: A4 secilince kaydirma ayari gorunur; aciklama secime gore degisir
+function syncPaper() {
+  const v = $('#paperSelect').value || '100';
+  if (!$('#paperSelect').value) $('#paperSelect').value = v;
+  $('#a4Box').classList.toggle('hidden', v !== 'a4x6');
+  $('#paperHelp').textContent = v === 'a4x6'
+    ? 'Termal yazıcı yokken: fişler A4 etiket sayfasının 6 gözüne sırayla yazdırılır; yarım kalan sayfa geri konunca kaldığı gözden devam eder. Yazıcı ayarında kâğıt A4, ölçek %100 olmalı.'
+    : v === 'own' ? 'Fiş, kargo firmasının verdiği ölçüde yazdırılır (rulodaki etiket o ölçüdeyse).' : 'Fişler 100×100 mm etikete sığdırılarak yazdırılır.';
+}
+$('#paperSelect').onchange = syncPaper;
+$('#btnA4Align').onclick = async () => {
+  const b = $('#btnA4Align'), f = $('#settingsForm').elements; b.disabled = true;
+  try {
+    const r = await window.api.labelsAlign({ printer: $('#printerSelect').value, dx: Number(f['kargo.a4dx'].value) || 0, dy: Number(f['kargo.a4dy'].value) || 0 });
+    if (r && r.error) toast('Hizalama sayfası yazdırılamadı: ' + r.error, true);
+    else toast(`Hizalama sayfası yazıcıya gönderildi (${(r && r.printer) || 'varsayılan yazıcı'}). Düz A4 kâğıt kullanın.`);
+  } finally { b.disabled = false; }
+};
+// Fis penceresinde secilen yazici / kagit kaydedilir: Tercihler'deki kutular eski degerle kalip kaydederken geri almasin
+window.api.on('label-prefs', (k) => {
+  if (!CFG || !k) return;
+  CFG.kargo = { ...(CFG.kargo || {}), printer: k.printer, paper: k.paper };
+  const sel = $('#printerSelect');
+  if (![...sel.options].some((o) => o.value === k.printer)) sel.insertAdjacentHTML('beforeend', `<option value="${esc(k.printer)}">${esc(k.printer)}</option>`);
+  sel.value = k.printer; $('#paperSelect').value = k.paper || '100'; syncPaper();
+});
 function readSettings() {
   const out = { print: {}, kargo: {}, roles: {}, printers: {} };
   for (const el of $('#settingsForm').elements) {
@@ -677,7 +704,7 @@ function openDrawer(open) {
 
 // ---------- Olaylar ----------
 document.addEventListener('click', async (ev) => {
-  const t = ev.target.closest('[data-open],[data-print],[data-show],[data-pick],[data-mark],[data-ps],[data-view],[data-goto],[data-scroll],[data-url],[data-kprint],[data-kunmark],[data-import],[data-prefs],[data-gsync],[data-codok],[data-gbuy],[data-glogin],[data-kgo],[data-copy],[data-tylabel],.order,.ord-file');
+  const t = ev.target.closest('[data-open],[data-print],[data-show],[data-pick],[data-mark],[data-ps],[data-view],[data-goto],[data-scroll],[data-url],[data-kprint],[data-kunmark],[data-import],[data-prefs],[data-gsync],[data-codok],[data-gbuy],[data-glogin],[data-kgo],[data-copy],[data-tylabel],#btnKargoTest,.order,.ord-file');
   if (!t) return;
   if (t.dataset.tylabel) return tyLabelPrint(t);
   if (t.dataset.import) return doImport();
@@ -1241,6 +1268,11 @@ window.api.on('kargo-updated', () => {
   if (VIEW === 'kargo' || VIEW === 'adres') loadKargo(false);
   else window.api.kargo(false).then(async (r) => { await ty; if (!r.error) { KG = r; setCounts(); } if (VIEW === 'sheets') loadSheets(); });
 });
+// Fis A4 etiket kagidina yazdirildiysa hangi gozde oldugu ve yarim sayfanin geri konacagi soylenir
+function pkA4Text(a) {
+  const where = a.pages > 1 ? `${a.start + 1}. gözden başlayarak ${a.pages} sayfaya` : a.count > 1 ? `${a.start + 1}–${a.start + a.count}. gözlerine` : `${a.start + 1}. gözüne`;
+  return `Kargo fişi A4 etiket sayfasının ${where} yazdırıldı. Fişi pakete yapıştırın; ` + (a.next ? `yarım sayfayı aynı yönde yazıcıya geri koyun (sıradaki fiş ${a.next + 1}. göze çıkar).` : 'sayfa doldu, sıradaki fiş yeni sayfaya çıkar.') + ' Sıradaki baskıyı okutun.';
+}
 async function loadPrinters() {
   const list = await window.api.printers();
   const sel = $('#printerSelect'), cur = (CFG && CFG.kargo && CFG.kargo.printer) || '';
@@ -1811,7 +1843,7 @@ function renderPk() {
   let st, title, sub;
   if (PK.done) {
     st = 'done'; title = 'Paketlendi';
-    sub = i.ty ? 'Trendyol barkodunu pakete yapıştırıp rafa koyun; sıradaki baskıyı okutun.' : PK.done.label === 'printed' ? 'Kargo fişi yazdırıldı. Fişi pakete yapıştırıp rafa koyun; sıradaki baskıyı okutun.' : PK.done.label === 'already' ? 'Fişi önceden yazdırılmıştı. Paketi rafa koyun; sıradaki baskıyı okutun.' : 'Fiş yazdırılmadan işaretlendi. Sıradaki baskıyı okutun.';
+    sub = PK.done.label === 'printed' && PK.done.a4 ? pkA4Text(PK.done.a4) : i.ty ? 'Trendyol barkodunu pakete yapıştırıp rafa koyun; sıradaki baskıyı okutun.' : PK.done.label === 'printed' ? 'Kargo fişi yazdırıldı. Fişi pakete yapıştırıp rafa koyun; sıradaki baskıyı okutun.' : PK.done.label === 'already' ? 'Fişi önceden yazdırılmıştı. Paketi rafa koyun; sıradaki baskıyı okutun.' : 'Fiş yazdırılmadan işaretlendi. Sıradaki baskıyı okutun.';
   } else if (v.state === 'stop') { st = 'stop'; title = v.stops[0].title; sub = v.stops[0].text; }
   else if (PK.busy) { st = 'wait'; title = PK.busy; sub = 'Lütfen bekleyin.'; }
   else if (need.pieces.length) {
@@ -1949,7 +1981,8 @@ function pkColor(key, fromCard) {
   if (pkReady()) { beep('good'); pkAuto(); } else beep('tick');
 }
 async function pkGo(opts = {}) {
-  if (!PK || !PK.info || PK.busy || PK.done) return;
+  // paketlendikten hemen sonra da "Fişi tekrar yazdır" calisir (fis kotu ciktiysa); baska islem yeniden baslatilmaz
+  if (!PK || !PK.info || PK.busy || (PK.done && !opts.reprint)) return;
   const i = PK.info, a = i.action;
   if (!opts.reprint && !pkReady()) return pkWhy();
   const buy = a.kind === 'buy' && !opts.noLabel && !opts.reprint;
@@ -1983,8 +2016,8 @@ async function pkGo(opts = {}) {
         : { title: 'İşlem tamamlanamadı', text: r.error };
       renderPk(); pkShake(); beep('stop'); return;
     }
-    if (opts.reprint && (PK.done || i.packed)) { toast(`#${i.no} fişi yeniden yazdırıldı`); renderPk(); }
-    else { PK.alert = null; PK.done = { at: (r.packed && r.packed.at) || Date.now(), label: r.label }; if (r.label === 'printed') i.cargo.labelAt = Date.now(); renderPk(); beep('done'); }
+    if (opts.reprint && (PK.done || i.packed)) { toast(`#${i.no} fişi yeniden yazdırıldı` + (r.a4 ? ` · A4 sayfada ${r.a4.start + 1}. göz` : '')); renderPk(); }
+    else { PK.alert = null; PK.done = { at: (r.packed && r.packed.at) || Date.now(), label: r.label, a4: r.a4 || null }; if (r.label === 'printed') i.cargo.labelAt = Date.now(); renderPk(); beep('done'); }
     loadPackList();
   } catch (e) {
     if (PK) { PK.busy = null; PK.alert = { title: 'İşlem tamamlanamadı', text: e.message }; renderPk(); pkShake(); }

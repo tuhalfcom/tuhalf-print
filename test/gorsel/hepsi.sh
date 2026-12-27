@@ -34,4 +34,5 @@ kos "silinen (okunabilen araligin disinda)" H_SCEN=silinen H_OLDEST=3290
 kos "trendyol"              H_SCEN=trendyol
 kos "trendyol (token yok)"  H_SCEN=trendyol H_NOTOKEN=1
 kos "sag tik menusu"        H_SCEN=sagtik
+kos "A4 etiket kagidi"      H_SCEN=a4
 exit $kotu

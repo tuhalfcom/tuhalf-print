@@ -91,7 +91,11 @@ for (const [no, o] of byNo) {
   });
 }
 const SORUNLU = { 3305: { not: 'İsim yanlış yazılmış, müşteri düzeltme istedi', by: 'Ümit', at: Date.now() - 40 * 60000 } };
-const codLabel = (no) => `<!doctype html><html><head><meta charset="utf-8"><style>@page{size:100mm 100mm;margin:0}body{margin:0;font-family:Arial;width:100mm;height:100mm;padding:6mm;box-sizing:border-box}h1{font-size:9mm;margin:0 0 3mm}p{font-size:4mm;margin:1mm 0}</style></head><body><h1>DHL · KAPIDA ÖDEME</h1><p><b>#${no}</b> ${byNo.get(no).shippingAddress.name}</p><p>Örnek fiş (deneme)</p></body></html>`;
+// Etiket sunucusunun gercek yaniti gibi: tek belge, her fis 100x100 mm bir <section> (sayfa sonu ile ayrilir); etiketi hazirlanamayan
+// siparis varsa basta bir bilgi sayfasi (section.hata) gelir. COD_HATA: [ad, mesaj] verilirse o bilgi sayfasi da eklenir.
+let COD_HATA = null;
+const codHtml = (nos, hatalar = []) => `<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><style>@page{size:100mm 100mm;margin:0}*{box-sizing:border-box}html,body{margin:0;padding:0;font-family:Arial}
+section{width:100mm;height:100mm;padding:6mm;position:relative;overflow:hidden;page-break-after:always;break-after:page}h1{font-size:9mm;margin:0 0 3mm}p{font-size:4mm;margin:1mm 0}.hata{font-size:10pt}</style></head><body>${hatalar.length ? `<section class="hata"><h2>${hatalar.length} siparişin etiketi hazırlanamadı</h2><ul>${hatalar.map(([n, m]) => `<li><b>${n}</b>: ${m}</li>`).join('')}</ul><p>Bu sayfayı yazdırmanıza gerek yok.</p></section>` : ''}${nos.map((no) => `<section class="etiket"><h1>DHL · KAPIDA ÖDEME</h1><p><b>#${no}</b> ${byNo.get(no).shippingAddress.name}</p><p>Örnek fiş (deneme)</p></section>`).join('')}</body></html>`;
 
 // ---------- sahte Teeinblue (MCP, "Streamable HTTP") ----------
 // Gercek sunucunun yanit bicimleriyle: kimlik (Bearer), oturum, JSON ve olay akisi (SSE) yanitlari sirayla.
@@ -296,7 +300,8 @@ global.fetch = async (url, opts = {}) => {
       il: o.shippingAddress.province, ilce: o.shippingAddress.city, tutar: Number(o.totalPriceSet.shopMoney.amount), tarih: o.createdAt, etiketli: o.tags.includes('dhl-etiket'), gonderim: o.displayFulfillmentStatus, sorun: null })) });
     if (u.pathname === '/api/etiket') {
       const nos = (u.searchParams.get('ids') || '').split(',').map((g) => [...byNo].find(([, o]) => o.id === g)).filter(Boolean).map(([n]) => n);
-      return json({ html: nos.map(codLabel).join(''), etiketler: nos, hatalar: [], deneme: false });
+      const hatalar = COD_HATA ? [COD_HATA] : [];
+      return json({ html: codHtml(nos, hatalar), etiketler: nos, hatalar, deneme: false });
     }
     return json({ ok: true, liste: {} });
   }
@@ -403,9 +408,26 @@ if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. 
 
 // Yazici yok: yazdirma basarili sayilir, etiket yazicisi kurulu gorunur
 const PRINTED = [];
+// PJOBS: her yazdirma isinin yazicisi, istenen kagit ve (A4 etiket sayfasiysa) sayfa sayfa gozlerin yeri (mm, sayfanin sol ustune gore).
+// Yerler yazdirilan belgenin kendisinden, Chromium'un yerlesiminden olculur: goz kutusu ve icindeki fis resmi.
+const PJOBS = [];
+const GOZ_OLC = `(() => { const mm = (v) => Math.round(v * 25.4 / 96 * 100) / 100;
+  return [...document.querySelectorAll('.pg')].map((pg) => { const p = pg.getBoundingClientRect();
+    return [...pg.querySelectorAll('.c')].map((c) => { const r = c.getBoundingClientRect(), im = c.querySelector('img'), ir = im && im.getBoundingClientRect();
+      return { cell: Number(c.dataset.cell), x: mm(r.left - p.left), y: mm(r.top - p.top), w: mm(r.width), h: mm(r.height),
+        img: im ? { ok: im.complete && im.naturalWidth > 0, x: mm(ir.left - r.left), y: mm(ir.top - r.top), w: mm(ir.width), h: mm(ir.height) } : null }; }); }); })()`;
 app.on('web-contents-created', (_e, wc) => {
-  wc.getPrintersAsync = async () => [{ name: 'ZJ-9210', displayName: 'ZJ-9210 Etiket', isDefault: false }, { name: 'Canon 2600S', displayName: 'Canon 2600S', isDefault: true }];
-  wc.print = (o, cb) => { PRINTED.push(o.deviceName || '?'); setTimeout(() => cb && cb(process.env.H_PRINTFAIL !== '1', process.env.H_PRINTFAIL === '1' ? 'yazici kapali' : undefined), 120); };
+  wc.getPrintersAsync = async () => [{ name: 'ZJ-9210', displayName: 'ZJ-9210 Etiket', isDefault: false }, { name: 'Canon 2600S', displayName: 'Canon 2600S', isDefault: true }, { name: 'EPSON L3250 Series', displayName: 'EPSON L3250 Series', isDefault: false }];
+  wc.print = (o, cb) => {
+    PRINTED.push(o.deviceName || '?');
+    const job = { printer: o.deviceName || '?', pageSize: o.pageSize, silent: o.silent, pages: null };
+    PJOBS.push(job);
+    const bitir = () => setTimeout(() => cb && cb(process.env.H_PRINTFAIL !== '1', process.env.H_PRINTFAIL === '1' ? 'yazici kapali' : undefined), 120);
+    wc.executeJavaScript(GOZ_OLC).then((v) => { job.pages = v; }, () => { job.pages = []; }).then(bitir);
+  };
+  // H_PDFFAIL=1: hazir HTML fis PDF'e cevrilemiyor (A4 etiket sayfasina yerlestirilemez)
+  const pdf = wc.printToPDF.bind(wc);
+  wc.printToPDF = (o) => (process.env.H_PDFFAIL === '1' ? Promise.reject(new Error('PDF hazırlanamadı')) : pdf(o));
 });
 process.on('unhandledRejection', (e) => console.log('UNHANDLED', e && e.stack || e));
 
@@ -853,6 +875,281 @@ app.whenReady().then(async () => {
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
   }
+  if (process.env.H_SCEN === 'a4') {
+    // A4 etiket kagidi (6'li, 99,1 x 93,1 mm): termal yazici yokken kargo fisleri murekkepli yaziciyla A4 etiket sayfasina yazdirilir.
+    // Fisler gozlere sirayla yerlesir, yarim sayfa kaldigi gozden devam eder; yazdirilan belgedeki goz yerleri olculur.
+    try {
+      const beklenen = (ad, kosul, ek) => { if (!kosul) console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek)); };
+      const bekle = async (fn, ms = 30000, step = 400) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return null; await sleep(step); } };
+      const cfg = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'config.json'), 'utf8')).kargo;
+      const st = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const metin = (sel) => js(`((document.querySelector(${JSON.stringify(sel)}) || {}).textContent || '').replace(/\\s+/g, ' ').trim()`);
+      const lwin = () => bekle(() => BrowserWindow.getAllWindows().find((w) => /labels\.html/.test(w.webContents.getURL()) && w.isVisible()) || null, 15000, 200);
+      const ljs = (lw, c) => lw.webContents.executeJavaScript(c, true);
+      const hazir = (lw) => bekle(() => ljs(lw, `!document.querySelector('#btnPrint').disabled && document.querySelector('#paper').options.length > 0`).catch(() => false), 20000, 200);
+      const durum = async (lw) => JSON.parse(await ljs(lw, `JSON.stringify({ kagit: document.querySelector('#paper').value, secenek: [...document.querySelector('#paper').options].map((o) => o.value), gizli: document.querySelector('#paper').classList.contains('hidden'),
+        yazici: document.querySelector('#printer').value, sayfa: document.querySelectorAll('.a4sheet').length,
+        goz: [...document.querySelectorAll('.a4sheet')].map((x) => [...x.querySelectorAll('.a4c')].map((c) => c.classList.contains('full') ? 'F' : c.classList.contains('used') ? 'u' : '.').join('')),
+        ad: [...document.querySelectorAll('.a4name')].map((c) => c.textContent.replace(/^\\d+/, '')), adGoz: [...document.querySelectorAll('.a4name b')].map((c) => c.textContent).join(','), kutu: document.querySelectorAll('.lbl').length, ipucu: document.querySelector('#hint').textContent,
+        msg: [...document.querySelectorAll('#msgs .msg:not(.hidden)')].map((m) => m.textContent.slice(0, 220)) })`));
+      const sec = (lw, sel, v) => ljs(lw, `(() => { const e = document.querySelector(${JSON.stringify(sel)}); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('change')); return e.value; })()`);
+      // A4 onizlemesi istenen gorunume gelene kadar beklenir (fisler resme cevrilirken gecikir)
+      const gorunum = async (lw, goz) => { const ok = await bekle(async () => JSON.stringify((await durum(lw)).goz) === JSON.stringify(goz), 20000, 200); return ok ? null : (await durum(lw)); };
+      const yazdir = async (lw) => {
+        const n = PJOBS.length;
+        await ljs(lw, `(() => { document.querySelectorAll('#msgs .msg.ok, #msgs .msg.perr').forEach((m) => m.remove()); document.querySelector('#btnPrint').click(); })()`);
+        await bekle(() => PJOBS.length > n && PJOBS[PJOBS.length - 1].pages !== null, 20000, 150);
+        await bekle(() => ljs(lw, `!!document.querySelector('#msgs .msg.ok, #msgs .msg.perr')`), 10000, 150);
+        return PJOBS.length > n ? PJOBS[PJOBS.length - 1] : { printer: 'yazdirilmadi', pages: [] };
+      };
+      const gozler = (job) => (job.pages || []).map((pg) => pg.map((c) => c.cell).join(','));   // sayfa sayfa hangi gozler dolu
+      // Tanex TW-2006 / Avery L7166 yerlesimi: sol 4,65 ust 8,85 mm; sutun araligi 101,6 satir araligi 93,1 mm; goz 99,1 x 93,1; fis kenardan 3 mm iceride
+      const yer = (cell, dx = 0, dy = 0) => ({ x: 4.65 + ((cell - 1) % 2) * 101.6 + dx, y: 8.85 + Math.floor((cell - 1) / 2) * 93.1 + dy });
+      const yakin = (a, b) => Math.abs(a - b) <= 0.06;
+      const dogru = (job, dx = 0, dy = 0, resim = true) => (job.pages || []).length > 0 && job.pages.every((pg) => pg.length > 0 && pg.every((c) => { const e = yer(c.cell, dx, dy);
+        return yakin(c.x, e.x) && yakin(c.y, e.y) && yakin(c.w, 99.1) && yakin(c.h, 93.1) && (!resim || (c.img && c.img.ok && yakin(c.img.x, 3) && yakin(c.img.y, 3) && yakin(c.img.w, 93.1) && yakin(c.img.h, 87.1))); }));
+      const kapat = async (lw) => { if (lw && !lw.isDestroyed()) lw.destroy(); await sleep(350); };
+      const A4 = 'A4 etiket kâğıdı';
+      await js(`setView('kargo')`); await sleep(2000);
+
+      // 1) Deneme fisi: kagit secimi artik hep gorunur; A4 secilince sayfa onizlemesi gelir, goz tiklanarak baslangic secilir
+      await js(`document.querySelector('#btnKargoTest').click()`);
+      let lw = await lwin();
+      beklenen('Deneme fisi dugmesi fis penceresini acmali', !!lw);
+      if (!lw) throw new Error('fis penceresi acilmadi');
+      await hazir(lw);
+      let d = await durum(lw);
+      console.log('1 deneme fisi       ', JSON.stringify({ kagit: d.kagit, secenek: d.secenek, yazici: d.yazici, kutu: d.kutu }));
+      beklenen('deneme fisi: kagit secimi gorunmeli, 100x100 secili', !d.gizli && d.kagit === '100' && JSON.stringify(d.secenek) === '["100","a4x6"]' && d.kutu === 1 && d.sayfa === 0 && /100×100 mm kağıda/.test(d.ipucu) && !d.msg.some((m) => /Yarım kalan/.test(m)), d);
+      await sec(lw, '#paper', 'a4x6');
+      beklenen('A4 onizleme: tek sayfa, fis 1. gozde', !(await gorunum(lw, ['F.....'])), await durum(lw));
+      d = await durum(lw);
+      beklenen('A4 ipuclari', /A4 etiket kâğıdının/.test(d.ipucu) && /ölçek %100/.test(d.ipucu) && d.msg.some((m) => /Yarım kalan etiket sayfasını aynı yönde/.test(m)) && d.kutu === 0 && d.ad[0] === 'Deneme fişi', d);
+      beklenen('A4 + termal yazici uyarisi', d.msg.some((m) => /Seçili yazıcı termal etiket yazıcısı görünüyor/.test(m)), d.msg);
+      await shot('a1-deneme-a4', lw);
+      await ljs(lw, `document.querySelector('.a4sheet [data-a4pos="2"]').click()`);
+      beklenen('3. goz secilince fis oraya gecer, onceki gozler kullanildi gorunur', !(await gorunum(lw, ['uuF...'])), await durum(lw));
+      await sec(lw, '#printer', 'EPSON L3250 Series');   // deneme fisinde yazici adi yazar: resim yeniden hazirlanir
+      beklenen('yazici degisince onizleme yerinde', !(await gorunum(lw, ['uuF...'])), await durum(lw));
+      beklenen('A4 yazici secilince termal uyarisi kalkar', !(await durum(lw)).msg.some((m) => /termal etiket yazıcısı görünüyor|A4 yazıcı görünüyor/.test(m)), (await durum(lw)).msg);
+      let job = await yazdir(lw);
+      console.log('  yazdirildi        ', JSON.stringify({ yazici: job.printer, kagit: job.pageSize, goz: gozler(job), ilk: job.pages && job.pages[0] && job.pages[0][0] }), '| ayar:', JSON.stringify([cfg().paper, cfg().printer, cfg().a4pos]));
+      beklenen('deneme fisi A4 kagida, 3. goze, dogru yere', job.printer === 'EPSON L3250 Series' && job.pageSize === 'A4' && job.silent === true && JSON.stringify(gozler(job)) === '["3"]' && dogru(job), job);
+      beklenen('kagit, yazici ve siradaki goz kaydedilmeli', cfg().paper === 'a4x6' && cfg().printer === 'EPSON L3250 Series' && cfg().a4pos === 3, cfg());
+      d = await durum(lw);
+      beklenen('yazdirma iletisi ve siradaki goz', d.msg.some((m) => /EPSON L3250 Series · A4 etiket sayfasında 3\. göz\. Yarım sayfayı aynı yönde yazıcıya geri koyun; sıradaki fiş 4\. göze/.test(m)) && d.goz[0] === 'uuuF..', d);
+      beklenen('Tercihler kutulari fis penceresindeki secimle guncellenmeli', await js(`document.querySelector('#printerSelect').value === 'EPSON L3250 Series' && document.querySelector('#paperSelect').value === 'a4x6' && !document.querySelector('#a4Box').classList.contains('hidden') && /A4 etiket sayfasının 6 gözüne/.test(document.querySelector('#paperHelp').textContent)`),
+        await js(`JSON.stringify([document.querySelector('#printerSelect').value, document.querySelector('#paperSelect').value, document.querySelector('#a4Box').className])`));
+      await shot('a2-yazdirildi', lw);
+      await kapat(lw);
+
+      // 2) Toplu Geliver fisi: kayitli A4 secimiyle acilir, kaldigi gozden (4) devam eder; sayfa dolunca siradaki goz 1 olur
+      await js(`window.api.labelsOpen('geliver', ['S3309', 'S3311', 'S3313'])`);
+      lw = await lwin(); await hazir(lw);
+      beklenen('toplu Geliver: 4-6. gozler', !(await gorunum(lw, ['uuuFFF'])), await durum(lw));
+      d = await durum(lw);
+      console.log('2 toplu Geliver     ', JSON.stringify({ kagit: d.kagit, secenek: d.secenek, yazici: d.yazici, goz: d.goz, ad: d.ad }));
+      beklenen('toplu Geliver: A4 secili, siparis adlari gozlerde, 100x100 ipuclari gizli', d.kagit === 'a4x6' && d.secenek.includes('a4x6') && d.yazici === 'EPSON L3250 Series' && d.ad.length === 3 && /3309/.test(d.ad[0]) && /3313/.test(d.ad[2]) && d.adGoz === '4,5,6' && !d.msg.some((m) => /100×100 etikete/.test(m)), d);
+      await shot('a3-toplu-geliver', lw);
+      job = await yazdir(lw);
+      console.log('  yazdirildi        ', JSON.stringify({ kagit: job.pageSize, goz: gozler(job) }), '| siradaki goz:', cfg().a4pos);
+      beklenen('toplu Geliver 4-6. gozlere', job.pageSize === 'A4' && JSON.stringify(gozler(job)) === '["4,5,6"]' && dogru(job) && cfg().a4pos === 0, [gozler(job), cfg().a4pos, job.pages]);
+      beklenen('yazdirilan Geliver fisleri isaretlenmeli', ['S3309', 'S3311', 'S3313'].every((id) => (st().labelsPrinted || {})['geliver:' + id]), Object.keys(st().labelsPrinted || {}));
+      d = await durum(lw);
+      beklenen('sayfa doldu iletisi', d.msg.some((m) => /4–6\. gözler\. Sayfa doldu; sıradaki fiş yeni sayfanın 1\. gözüne/.test(m)) && d.goz[0] === 'FFF...', d);
+      await kapat(lw);
+
+      // 3) Kapida odeme fisleri (hazir HTML): PDF'e, oradan resme cevrilip gozlere yerlesir; gozun altinda siparis numarasi
+      COD_HATA = ['#3291', 'Adres DHL listesinde bulunamadı'];   // sunucunun "hazirlanamadi" bilgi sayfasi: A4'te goz harcamaz, uyari pencerede yazar
+      js(`window.api.labelsOpen('cod', [${JSON.stringify(gid(3302))}, ${JSON.stringify(gid(3312))}])`).catch(() => {});
+      { // DHL kaydi sorusu programin kendi penceresinde sorulur; onaylaninca fisler hazirlanir
+        const soru = await bekle(() => js(`document.querySelector('#askBg').classList.contains('hidden') ? '' : document.querySelector('#askTitle').textContent + ' | ' + document.querySelector('#askMsg').textContent`), 10000, 200);
+        beklenen('DHL kaydi sorusu', /DHL kaydı \| 2 sipariş DHL'e yeni kargo olarak kaydedilecek/.test(soru || ''), soru);
+        await js(`[...document.querySelectorAll('#askBtns button')].find((b) => /Kaydet ve fişleri göster/.test(b.textContent)).click()`);
+      }
+      lw = await lwin(); await hazir(lw);
+      beklenen('kapida odeme: 1-2. gozler', !(await gorunum(lw, ['FF....'])), await durum(lw));
+      d = await durum(lw);
+      console.log('3 kapida odeme      ', JSON.stringify({ kagit: d.kagit, secenek: d.secenek, goz: d.goz, ad: d.ad }));
+      beklenen('kapida odeme: gozlerde siparis numaralari', JSON.stringify(d.ad) === '["#3302","#3312"]' && d.adGoz === '1,2' && d.kagit === 'a4x6', d);
+      beklenen('hazirlanamayan etiket pencerede yazmali', d.msg.some((m) => /1 fiş hazırlanamadı:#3291: Adres DHL listesinde bulunamadı/.test(m)), d.msg);
+      COD_HATA = null;
+      await shot('a4-kapida-odeme', lw);
+      job = await yazdir(lw);
+      beklenen('kapida odeme 1-2. gozlere', job.pageSize === 'A4' && JSON.stringify(gozler(job)) === '["1,2"]' && dogru(job) && cfg().a4pos === 2, [gozler(job), cfg().a4pos, job.pages]);
+      beklenen('kapida odeme fisleri isaretlenmeli', !!(st().labelsPrinted || {})['cod:3302'] && !!(st().labelsPrinted || {})['cod:3312'], Object.keys(st().labelsPrinted || {}));
+      await kapat(lw);
+
+      // 4) Paketleme: kod okutulunca fis kendiliginden siradaki goze yazdirilir; ekranda hangi goz oldugu ve yarim sayfanin geri konacagi yazar
+      await js(`setView('pack')`); await sleep(1000);
+      let n0 = PJOBS.length;
+      await submit(Kod.pieceCode(3301, 0, 1, '30x42', 'Siyah'), 400);
+      await bekle(() => PJOBS.length > n0 && PJOBS[PJOBS.length - 1].pages !== null, 25000, 200);
+      await bekle(async () => (JSON.parse(await state()) || {}).done, 10000, 200);
+      job = PJOBS[PJOBS.length - 1];
+      console.log('4 paketleme Geliver ', await state(), '|', JSON.stringify({ kagit: job.pageSize, goz: gozler(job) }), '| siradaki goz:', cfg().a4pos);
+      beklenen('paketleme: Geliver fisi 3. goze', PJOBS.length === n0 + 1 && job.printer === 'EPSON L3250 Series' && job.pageSize === 'A4' && JSON.stringify(gozler(job)) === '["3"]' && dogru(job) && cfg().a4pos === 3, [gozler(job), cfg().a4pos]);
+      beklenen('paketleme iletisi: goz ve yarim sayfa', /Kargo fişi A4 etiket sayfasının 3\. gözüne yazdırıldı\. Fişi pakete yapıştırın; yarım sayfayı aynı yönde yazıcıya geri koyun \(sıradaki fiş 4\. göze çıkar\)\. Sıradaki baskıyı okutun\./.test(await metin('#pkCard')), await metin('#pkCard'));
+      await shot('a5-paketleme');
+      // kapida odeme (HTML fis) gizli pencerede de resme cevrilir
+      n0 = PJOBS.length;
+      await submit(Kod.pieceCode(3321, 0, 1, '50x70', 'Naturel'), 900);
+      await submit(Kod.colorCode('NATUREL'), 400);
+      await bekle(() => PJOBS.length > n0 && PJOBS[PJOBS.length - 1].pages !== null, 25000, 200);
+      await bekle(async () => (JSON.parse(await state()) || {}).done, 10000, 200);
+      job = PJOBS[PJOBS.length - 1];
+      console.log('  paketleme kapida  ', await state(), '|', JSON.stringify({ kagit: job.pageSize, goz: gozler(job) }), '| siradaki goz:', cfg().a4pos);
+      beklenen('paketleme: kapida odeme fisi 4. goze', PJOBS.length === n0 + 1 && job.pageSize === 'A4' && JSON.stringify(gozler(job)) === '["4"]' && dogru(job) && cfg().a4pos === 4, [gozler(job), cfg().a4pos, await state()]);
+      beklenen('paketleme: kapida odeme fisi isaretlenmeli', !!(st().labelsPrinted || {})['cod:3321'] && !!(st().packed || {})['3321'], [Object.keys(st().labelsPrinted || {}), Object.keys(st().packed || {})]);
+      // "Fişi tekrar yazdır": ayni goze ikinci kez degil, siradaki goze yazdirilir; bildirimde goz yazar
+      n0 = PJOBS.length;
+      beklenen('paketlendi kartinda Fişi tekrar yazdır dugmesi', (await js(`(() => { const b = document.querySelector('#pkCard [data-pkreprint]'); if (!b) return 'yok'; b.click(); return b.textContent; })()`)) === 'Fişi tekrar yazdır');
+      await bekle(() => PJOBS.length > n0 && PJOBS[PJOBS.length - 1].pages !== null, 25000, 200);
+      beklenen('yeniden yazdirma bildirimi', await bekle(async () => /#3321 fişi yeniden yazdırıldı · A4 sayfada 5\. göz/.test(await metin('#toast')), 8000, 200), await metin('#toast'));
+      job = PJOBS[PJOBS.length - 1];
+      console.log('  yeniden yazdirma  ', JSON.stringify({ goz: gozler(job) }), '| siradaki goz:', cfg().a4pos, '|', await metin('#toast'));
+      beklenen('yeniden yazdirilan fis 5. goze', PJOBS.length === n0 + 1 && JSON.stringify(gozler(job)) === '["5"]' && dogru(job) && cfg().a4pos === 5, [gozler(job), cfg().a4pos]);
+      beklenen('gizli fis penceresi kapanmali', !BrowserWindow.getAllWindows().some((w) => /labels\.html/.test(w.webContents.getURL())), BrowserWindow.getAllWindows().map((w) => w.webContents.getURL().slice(-30)));
+
+      // 5) Sayfa tasmasi: 6. gozden baslayan 3 fis iki sayfaya yayilir (6 + yeni sayfada 1, 2)
+      await js(`setView('kargo')`); await sleep(600);
+      await js(`window.api.labelsOpen('geliver', ['S3303', 'S3308', 'S3320'])`);
+      lw = await lwin(); await hazir(lw);
+      beklenen('tasma onizlemesi: iki sayfa', !(await gorunum(lw, ['uuuuuF', 'FF....'])), await durum(lw));
+      await shot('a6-iki-sayfa', lw);
+      job = await yazdir(lw);
+      console.log('5 iki sayfa         ', JSON.stringify({ kagit: job.pageSize, goz: gozler(job) }), '| siradaki goz:', cfg().a4pos);
+      beklenen('iki sayfa: 6 ve 1,2', JSON.stringify(gozler(job)) === '["6","1,2"]' && dogru(job) && cfg().a4pos === 2, [gozler(job), cfg().a4pos]);
+      d = await durum(lw);
+      beklenen('iki sayfa iletisi', d.msg.some((m) => /6\. gözden başlayarak 2 sayfa\. Yarım sayfayı .* sıradaki fiş 3\. göze/.test(m)), d.msg);
+      await kapat(lw);
+
+      // 6) Yazici hata verirse siradaki goz ilerlemez
+      process.env.H_PRINTFAIL = '1';
+      await js(`document.querySelector('#btnKargoTest').click()`);
+      lw = await lwin(); await hazir(lw);
+      beklenen('hata oncesi onizleme 3. gozde', !(await gorunum(lw, ['uuF...'])), await durum(lw));
+      job = await yazdir(lw);
+      d = await durum(lw);
+      console.log('6 yazici hatasi     ', JSON.stringify(d.msg.slice(-1)), '| siradaki goz:', cfg().a4pos);
+      beklenen('yazici hatasinda goz ilerlememeli', cfg().a4pos === 2 && d.msg.some((m) => /Yazdırılamadı: yazici kapali/.test(m)) && d.goz[0] === 'uuF...', [cfg().a4pos, d]);
+      delete process.env.H_PRINTFAIL;
+      await kapat(lw);
+      // 6b) Hazir HTML fis resme cevrilemezse kagit A4'te kalir (100x100 sayfa A4 etiket kagidina gitmez); "Yazdır" yeniden dener
+      process.env.H_PDFFAIL = '1';
+      await js(`document.querySelector('#btnKargoTest').click()`);
+      lw = await lwin(); await hazir(lw);
+      beklenen('cevrilemeyen fis: uyari', await bekle(async () => (await durum(lw)).msg.some((m) => /Fiş A4 etiket sayfasına yerleştirilemedi: PDF hazırlanamadı\. Yeniden denemek için “Yazdır”a basın/.test(m)), 15000, 200), await durum(lw));
+      d = await durum(lw);
+      beklenen('cevrilemeyen fis: kagit A4 kalir, fis kutusu acilmaz', d.kagit === 'a4x6' && d.kutu === 0 && d.sayfa === 0, d);
+      n0 = PJOBS.length;
+      await ljs(lw, `document.querySelector('#btnPrint').click()`);
+      beklenen('cevrilemeyen fis yazdirilmamali', await bekle(async () => (await durum(lw)).msg.some((m) => /Yazdırılamadı: PDF hazırlanamadı/.test(m)), 10000, 200) && PJOBS.length === n0 && cfg().a4pos === 2, [(await durum(lw)).msg, PJOBS.length - n0, cfg().a4pos]);
+      delete process.env.H_PDFFAIL;
+      job = await yazdir(lw);
+      d = await durum(lw);
+      console.log('  cevirme hatasi    ', JSON.stringify({ goz: gozler(job), onizleme: d.goz }), '| siradaki goz:', cfg().a4pos);
+      beklenen('yeniden denenince yazdirilmali, onizleme gelmeli', PJOBS.length === n0 + 1 && JSON.stringify(gozler(job)) === '["3"]' && dogru(job) && cfg().a4pos === 3 && d.goz[0] === 'uuuF..' && !d.msg.some((m) => /yerleştirilemedi/.test(m)), [gozler(job), cfg().a4pos, d]);
+      await kapat(lw);
+
+      // 7) Hizalama sayfasi: alti gozun cercevesi, formdaki kaydirmayla; siradaki gozu degistirmez. Kaydirma kaydedilince fisler de kayar.
+      await js(`openDrawer(true); gotoPref('set-kargo')`); await sleep(900);
+      await shot('a7-tercihler');
+      n0 = PJOBS.length;
+      await js(`(() => { const f = document.querySelector('#settingsForm').elements; f['kargo.a4dx'].value = '1.5'; f['kargo.a4dy'].value = '-1'; document.querySelector('#btnA4Align').click(); })()`);
+      await bekle(() => PJOBS.length > n0 && PJOBS[PJOBS.length - 1].pages !== null, 15000, 150);
+      job = PJOBS[PJOBS.length - 1];
+      console.log('7 hizalama sayfasi  ', JSON.stringify({ yazici: job.printer, kagit: job.pageSize, goz: gozler(job), ilk: job.pages && job.pages[0] && job.pages[0][0] }), '|', await metin('#toast'));
+      beklenen('hizalama sayfasi: 6 goz, kaydirilmis', job.printer === 'EPSON L3250 Series' && job.pageSize === 'A4' && JSON.stringify(gozler(job)) === '["1,2,3,4,5,6"]' && dogru(job, 1.5, -1, false) && cfg().a4pos === 3, [gozler(job), job.pages, cfg().a4pos]);
+      beklenen('hizalama bildirimi', await bekle(async () => /Hizalama sayfası yazıcıya gönderildi \(EPSON L3250 Series\)/.test(await metin('#toast')), 6000, 200), await metin('#toast'));
+      await js(`document.querySelector('#btnSave').click()`);
+      beklenen('kaydirma kaydedilmeli; yazici ve kagit geri alinmamali', await bekle(() => cfg().a4dx === 1.5 && cfg().a4dy === -1, 8000, 200) && cfg().paper === 'a4x6' && cfg().printer === 'EPSON L3250 Series' && cfg().a4pos === 3, cfg());
+      await js(`document.querySelector('#btnKargoTest').click()`);
+      lw = await lwin(); await hazir(lw);
+      beklenen('kaydirma sonrasi onizleme', !(await gorunum(lw, ['uuuF..'])), await durum(lw));
+      job = await yazdir(lw);
+      console.log('  kaydirilmis fis   ', JSON.stringify({ goz: gozler(job), ilk: job.pages && job.pages[0] && job.pages[0][0] }), '| siradaki goz:', cfg().a4pos);
+      beklenen('fis kaydirilmis yere yazdirilmali', JSON.stringify(gozler(job)) === '["4"]' && dogru(job, 1.5, -1) && !dogru(job) && cfg().a4pos === 4, [gozler(job), job.pages]);
+
+      // 8) Termal yazici geri gelince: kagit 100x100, yazici etiket yazicisi secilir; A4 kullanilmaz, siradaki goz oldugu gibi kalir
+      await sec(lw, '#paper', '100');
+      beklenen('100x100 + A4 yazici uyarisi', (await durum(lw)).msg.some((m) => /Seçili yazıcı A4 yazıcı görünüyor/.test(m)), (await durum(lw)).msg);
+      await sec(lw, '#printer', 'ZJ-9210');
+      d = await durum(lw);
+      beklenen('termal yazici + 100x100: uyari yok', !d.msg.some((m) => /görünüyor/.test(m)), d.msg);
+      beklenen('100x100 secilince fis kutusu geri gelir', d.kutu === 1 && d.sayfa === 0 && /100×100 mm kağıda/.test(d.ipucu) && !d.msg.some((m) => /Yarım kalan/.test(m)), d);
+      job = await yazdir(lw);
+      console.log('8 termale donus     ', JSON.stringify({ yazici: job.printer, kagit: job.pageSize, goz: gozler(job) }), '| ayar:', JSON.stringify([cfg().paper, cfg().printer, cfg().a4pos]));
+      beklenen('termal: 100x100 mm kagit, A4 degil', job.printer === 'ZJ-9210' && JSON.stringify(job.pageSize) === '{"width":100000,"height":100000}' && gozler(job).length === 0, job);
+      beklenen('termal secimi kaydedilmeli, goz ayni kalmali', cfg().paper === '100' && cfg().printer === 'ZJ-9210' && cfg().a4pos === 4 && cfg().a4dx === 1.5, cfg());
+      beklenen('Tercihler kutulari termale donmeli', await js(`document.querySelector('#printerSelect').value === 'ZJ-9210' && document.querySelector('#paperSelect').value === '100' && document.querySelector('#a4Box').classList.contains('hidden')`), await js(`JSON.stringify([document.querySelector('#printerSelect').value, document.querySelector('#paperSelect').value])`));
+      await kapat(lw);
+
+      // 9) Ayar kaydi: gecersiz kagit yok sayilir, kaydirma ±5 mm ile sinirlanir, goz 0-5 arasinda kalir
+      await js(`window.api.saveConfig({ kargo: { paper: 'a3', a4dx: 99, a4dy: 'x', a4pos: 17 } })`);
+      console.log('9 ayar denetimi     ', JSON.stringify([cfg().paper, cfg().a4dx, cfg().a4dy, cfg().a4pos]));
+      beklenen('gecersiz etiket kagidi ayarlari duzeltilmeli', cfg().paper === '100' && cfg().a4dx === 5 && cfg().a4dy === 0 && cfg().a4pos === 5 && cfg().printer === 'ZJ-9210', cfg());
+
+      // 10) Yazdirilan A4 belgenin kendisi: 9 fis (4. gozden, kaydirmali) PDF'e cevrilir; sayfa sayisi, sayfa olcusu ve her fisin
+      //     kagit uzerindeki yeri PDF'ten olculur (yazici yerine PDF: sayfalama ve mm yerlesimi ayni yerlesim motorundan gecer)
+      await js(`document.querySelector('#btnKargoTest').click()`);
+      lw = await lwin(); await hazir(lw);
+      {
+        const ES = require(path.join(APP, 'src', 'renderer', 'etiketsayfa.js'));
+        const DX = 1.5, DY = -1, BAS = 3, ADET = 9;
+        const kare = await ljs(lw, `(() => { const c = document.createElement('canvas'); c.width = c.height = 240; const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 240, 240); return c.toDataURL('image/png'); })()`);
+        const f = path.join(OUT, 'a4-sayfa.html'); fs.writeFileSync(f, ES.sheetHtml(Array(ADET).fill(kare), { pos: BAS, dx: DX, dy: DY }));
+        const pw = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+        await pw.loadFile(f);
+        const pdf = Buffer.from(await pw.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true, margins: { top: 0, bottom: 0, left: 0, right: 0 } }));
+        pw.destroy();
+        fs.writeFileSync(path.join(OUT, 'a4-sayfa.pdf'), pdf);
+        // kare fis goze oranini koruyarak sigar: 87,1 x 87,1 mm, gozun icinde yatayda ortali (kenardan 6 mm), ustten 3 mm
+        const beklenenKutu = (i) => { const c = ES.cell(i, DX, DY); return [c.x + 6, c.y + 3, 87.1, 87.1]; };
+        const bolge = [0, 1, 2, 3, 4, 5].map((i) => { const b = beklenenKutu(i); return [i + 1, b[0] - 2.5, b[1] - 2.5, b[0] + b[2] + 2.5, b[1] + b[3] + 2.5]; });
+        const olcum = JSON.parse(await ljs(lw, `(async () => {
+          const b = atob(${JSON.stringify(pdf.toString('base64'))}), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i);
+          const doc = await pdfjsLib.getDocument({ data: u }).promise, K = 6, R = ${JSON.stringify(bolge)}, out = [];
+          for (let n = 1; n <= doc.numPages; n++) {
+            const page = await doc.getPage(n), v1 = page.getViewport({ scale: 1 }), v = page.getViewport({ scale: K * 25.4 / 72 });
+            const c = document.createElement('canvas'); c.width = Math.round(v.width); c.height = Math.round(v.height);
+            const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, c.width, c.height);
+            await page.render({ canvasContext: x, viewport: v }).promise;
+            const d = x.getImageData(0, 0, c.width, c.height).data, W = c.width, H = c.height, kutu = [];
+            let koyu = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 128) koyu++;
+            for (const r of R) {
+              let x0 = 1e9, y0 = 1e9, x1 = -1, y1 = -1;
+              for (let py = Math.max(0, Math.floor(r[2] * K)); py < Math.min(H, Math.ceil(r[4] * K)); py++) for (let px = Math.max(0, Math.floor(r[1] * K)); px < Math.min(W, Math.ceil(r[3] * K)); px++) {
+                if (d[(py * W + px) * 4] < 128) { if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py; } }
+              kutu.push(x1 < 0 ? null : [x0 / K, y0 / K, (x1 + 1 - x0) / K, (y1 + 1 - y0) / K].map((q) => Math.round(q * 100) / 100));
+            }
+            out.push({ w: Math.round(v1.width * 25.4 / 72 * 10) / 10, h: Math.round(v1.height * 25.4 / 72 * 10) / 10, kutu, koyuMm2: Math.round(koyu / K / K) });
+          }
+          return JSON.stringify(out);
+        })()`));
+        const tutar = (k, i) => k && beklenenKutu(i).every((q, j) => Math.abs(q - k[j]) <= 0.35);
+        console.log('10 PDF olcumu       ', JSON.stringify(olcum.map((p) => ({ w: p.w, h: p.h, dolu: p.kutu.map((k) => (k ? 1 : 0)).join(''), ilk: p.kutu.find(Boolean), koyuMm2: p.koyuMm2 }))));
+        beklenen('PDF: iki A4 sayfa', olcum.length === 2 && olcum.every((p) => Math.abs(p.w - 210) <= 0.3 && Math.abs(p.h - 297) <= 0.3), olcum.map((p) => [p.w, p.h]));
+        beklenen('PDF 1. sayfa: yalnizca 4-6. gozler dolu, yerleri dogru', olcum[0] && olcum[0].kutu.slice(0, 3).every((k) => k === null) && [3, 4, 5].every((i) => tutar(olcum[0].kutu[i], i)), olcum[0] && olcum[0].kutu);
+        beklenen('PDF 2. sayfa: alti goz dolu, yerleri dogru', olcum[1] && [0, 1, 2, 3, 4, 5].every((i) => tutar(olcum[1].kutu[i], i)), olcum[1] && olcum[1].kutu);
+        // goz disinda baski yok: koyu alan fis sayisi x 87,1 x 87,1 mm kadar olmali
+        beklenen('PDF: goz disinda baski olmamali', olcum.length === 2 && Math.abs(olcum[0].koyuMm2 - 3 * 87.1 * 87.1) < 3 * 87.1 * 87.1 * 0.02 && Math.abs(olcum[1].koyuMm2 - 6 * 87.1 * 87.1) < 6 * 87.1 * 87.1 * 0.02, olcum.map((p) => p.koyuMm2));
+
+        // 11) Ayni anda gelen iki yazdirma istegi ayni goze dusmez: isler sirayla yurur, ikincisi birincinin biraktigi gozden baslar
+        n0 = PJOBS.length;
+        const ikisi = JSON.parse(await ljs(lw, `Promise.all([1, 2].map(() => window.lapi.print({ printer: 'EPSON L3250 Series', paper: 'a4x6', srcs: [${JSON.stringify(kare)}], pos: null, keys: [], count: 1, silent: true }))).then((r) => JSON.stringify(r.map((x) => (x.a4 ? [x.a4.start, x.a4.next] : x.error))))`));
+        await bekle(() => PJOBS.length === n0 + 2 && PJOBS.slice(n0).every((j) => j.pages !== null), 15000, 150);
+        console.log('11 es zamanli       ', JSON.stringify(ikisi), JSON.stringify(PJOBS.slice(n0).map(gozler)), '| siradaki goz:', cfg().a4pos);
+        beklenen('es zamanli iki fis ayri gozlere yazdirilmali', JSON.stringify(ikisi) === '[[5,0],[0,1]]' && JSON.stringify(PJOBS.slice(n0).map((j) => gozler(j)[0])) === '["6","1"]' && cfg().a4pos === 1, [ikisi, PJOBS.slice(n0).map(gozler), cfg().a4pos]);
+        // resim olmayan adres sayfaya konmaz
+        const kotu = JSON.parse(await ljs(lw, `window.lapi.print({ printer: 'EPSON L3250 Series', paper: 'a4x6', srcs: ['https://ornek.invalid/x.png', 'javascript:alert(1)'], pos: null, keys: ['cod:9999'], count: 2, silent: true }).then((r) => JSON.stringify(r))`));
+        beklenen('resim olmayan adres yazdirilmamali', /Yazdırılacak fiş yok/.test(kotu.error || '') && PJOBS.length === n0 + 2 && cfg().a4pos === 1 && !(st().labelsPrinted || {})['cod:9999'], [kotu, PJOBS.length - n0, cfg().a4pos]);
+      }
+      await kapat(lw);
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
   if (process.env.H_SCEN === 'not') {
     try {
       const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; b.click(); return 'ok'; })()`);
@@ -1075,9 +1372,9 @@ app.whenReady().then(async () => {
           if (lw) {
             const ljs = (c) => lw.webContents.executeJavaScript(c, true);
             await bekle(() => ljs(`PAGES.length > 0 || document.querySelectorAll('.msg').length > 1`).catch(() => false), 12000, 200);
-            const li = JSON.parse(await ljs(`JSON.stringify({ sayfa: PAGES.length, baslik: document.querySelector('#title').textContent, olcu: PAGES[0] ? [PAGES[0].wMm, PAGES[0].hMm] : null, anahtar: PAGES.map((p) => p.key), ad: PAGES[0] && PAGES[0].title, msg: document.querySelector('#msgs').textContent.slice(0, 260), kagit: document.querySelector('#paper').classList.contains('hidden') })`));
+            const li = JSON.parse(await ljs(`JSON.stringify({ sayfa: PAGES.length, baslik: document.querySelector('#title').textContent, olcu: PAGES[0] ? [PAGES[0].wMm, PAGES[0].hMm] : null, anahtar: PAGES.map((p) => p.key), ad: PAGES[0] && PAGES[0].title, msg: document.querySelector('#msgs').textContent.slice(0, 260), kagit: [...document.querySelector('#paper').options].map((o) => o.value).join(',') + '|' + document.querySelector('#paper').value + '|' + document.querySelectorAll('.lbl').length })`));
             console.log('19b etiket          ', JSON.stringify(li), '|', TYAPI.labelCalls.join(', '));
-            beklenen('etiket onizlemesi', li.sayfa === 1 && li.baslik === 'Trendyol · #10666000101' && JSON.stringify(li.olcu) === '[100,100]' && li.anahtar[0] === 'trendyol:10666000101' && /Kaan Yıldız · Trendyol Express/.test(li.ad) && li.kagit === true, li);
+            beklenen('etiket onizlemesi', li.sayfa === 1 && li.baslik === 'Trendyol · #10666000101' && JSON.stringify(li.olcu) === '[100,100]' && li.anahtar[0] === 'trendyol:10666000101' && /Kaan Yıldız · Trendyol Express/.test(li.ad) && li.kagit === '100,a4x6|100|1', li);
             beklenen('etiket istekleri (once oku, yoksa iste, sonra oku)', JSON.stringify(TYAPI.labelCalls) === JSON.stringify(['GET ' + TN, 'POST ' + TN, 'GET ' + TN]), TYAPI.labelCalls);
             await shot('t19b-etiket', lw);
             await ljs(`document.querySelector('#btnPrint').click()`);

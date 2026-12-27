@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('api', {
   geliverBuyBulk: (ids) => ipcRenderer.invoke('geliver-buy-bulk', ids),
   geliverBuy: (id) => ipcRenderer.invoke('geliver-buy', id),
   labelsOpen: (kind, ids) => ipcRenderer.invoke('labels-open', kind, ids),
+  labelsAlign: (o) => ipcRenderer.invoke('labels-align', o),
   labelMark: (keys, on) => ipcRenderer.invoke('label-mark', keys, on),
   openUrl: (u) => ipcRenderer.invoke('open-url', u),
   settingsExport: () => ipcRenderer.invoke('settings-export'),

@@ -448,4 +448,14 @@ async function updateGeliverAddress(token, shipmentId, address, fetchFn = fetch)
   throw new Error('Geliver adresi güncellemedi (' + errs.join(' · ') + '). Adresi Geliver panelinde gönderinin içinden düzeltebilirsiniz.');
 }
 
-module.exports = { shipmentIndex, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, goneShipments, pruneGone, GONE_RECHECK, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };
+// Ayar dosyasi baska bir bilgisayardan gelir: etiket yazicisi ve etiket kagidi (olcu, A4 sayfada siradaki goz, kaydirma)
+// bilgisayara ozeldir; bu bilgisayardaki degerler kalir. Yazici bu bilgisayarda hic secilmediyse dosyadaki alinir.
+const LOCAL_LABEL_KEYS = ['paper', 'a4pos', 'a4dx', 'a4dy'];
+function mergeImportedKargo(cur, incoming) {
+  cur = cur || {}; incoming = incoming || {};
+  const out = { ...cur, ...incoming, printer: cur.printer || incoming.printer || '' };
+  for (const key of LOCAL_LABEL_KEYS) { if (cur[key] !== undefined) out[key] = cur[key]; else delete out[key]; }
+  return out;
+}
+
+module.exports = { mergeImportedKargo, shipmentIndex, geliverPhone, geliverBalance, geliverShipment, geliverBuy, preferredOffer, geliverShipments, geliverKind, geliverAddressError, goneShipments, pruneGone, GONE_RECHECK, mapShipment, codOrders, codLabels, codAddressOk, STATUS_TR, toGeliverAddress, updateGeliverAddress, addressChanged, cityCodeOf, cityCandidates, norm, codAddresses };
