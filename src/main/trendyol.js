@@ -79,6 +79,11 @@ const designState = (it) => (it.dsig !== it.sig || !it.dstat ? 'yok' : it.dstat)
 const delivered = (it, stem) => it.fstem === stem && it.fsig === it.sig;
 // Yereldeki dosyasi eski tasarima ait urun var mi? (duzeltme surerken eski hali dizilmesin, basilmasin)
 const stale = (rec) => !!rec && !rec.del && (rec.items || []).some((it) => it.fstem && it.fsig !== it.sig);
+// Musterinin mesaji var ama hicbir urunun hicbir alanina deger girilmemis: tasarim musterinin yazdiklari olmadan
+// hazirlanmis demektir (alanlar okunamadan onaylanmis kayit), basilmamali. Kaydederken personele sorulur; onayladiysa
+// kayit okEmpty ile isaretlenir ve sayilmaz (kisisellestirilmeyen urun). Onay her kayitta yeniden alinir.
+const filled = (it) => Object.values((it && it.values) || {}).some((v) => (typeof v === 'boolean' ? v : String(v == null ? '' : v).trim() !== ''));
+const unfilled = (rec) => !!rec && !rec.del && !rec.okEmpty && String(rec.msg || '').trim() !== '' && (rec.items || []).length > 0 && !(rec.items || []).some(filled);
 // Baski dosyasi henuz uretilmemis (bekleyen ya da hatali) urun var mi?
 const unfinished = (rec) => !!rec && !rec.del && (rec.items || []).some((it) => designState(it) !== 'hazir');
 
@@ -192,4 +197,4 @@ function search(list, query, limit = 8) {
   return rows.slice(0, limit).map((r) => r.c);
 }
 
-module.exports = { NO_MIN, NO_MAX, parseNo, sigOf, stemsOf, build, designState, delivered, stale, unfinished, filePlan, pieceItems, mergeShared, fold, parseSku, parseTyCode, campaignOfCode, variantOfCode, search, DESIGN_KEYS };
+module.exports = { NO_MIN, NO_MAX, parseNo, sigOf, stemsOf, build, designState, delivered, stale, unfilled, unfinished, filePlan, pieceItems, mergeShared, fold, parseSku, parseTyCode, campaignOfCode, variantOfCode, search, DESIGN_KEYS };

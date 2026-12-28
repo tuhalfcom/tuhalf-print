@@ -88,8 +88,9 @@
   // Sablon alaninin etiketi: 'name' (isim yazilir), 'number' (numara yazilir) ya da ''
   function labelKind(label) {
     const f = fold(label);
-    if (new RegExp(`(^|[^${L}])(numara(si)?|no|number|sayi)([^${L}]|$)`).test(f)) return 'number';
-    if (new RegExp(`(^|[^${L}])(isim|ismi|ad\\s+soyad|adi|ad|name)([^${L}]|$)`).test(f)) return 'name';
+    // ek almis halleri de tanir ("numarasını yazın", "isminizi yazın", "adınızı yazın"); "isimli", "adet", "adres" isim / numara degildir
+    if (new RegExp(`(^|[^${L}])(numara(si|sini|n|ni|niz|nizi|yi)?|no|number|sayi)([^${L}]|$)`).test(f)) return 'number';
+    if (new RegExp(`(^|[^${L}])((isim|ismi)(n|ni|niz|nizi|ler|leri|lerini)?|ad\\s+soyad|ad(i|in|ini|iniz|inizi)?|name)([^${L}]|$)`).test(f)) return 'name';
     return '';
   }
 

@@ -2300,10 +2300,10 @@ function renderTy() {
   let rows = TY.filter === 'open' ? open : TY.rows;
   if (q) rows = TY.rows.filter((r) => String(r.no).includes(q.replace(/\D/g, '') || '\u0000') || tyFold(r.name).includes(q));
   $('#tyInfo').textContent = TY.rows.length ? `${open.length} açık · toplam ${TY.rows.length}` : '';
-  $('#tyList').innerHTML = rows.map((r) => `<article class="ty-card${r.sorunlu ? ' held' : ''}">
+  $('#tyList').innerHTML = rows.map((r) => `<article class="ty-card${r.sorunlu || r.bos ? ' held' : ''}">
     <header class="ty-h">
       <div class="ty-who"><b class="ty-no">#${r.no}</b><span class="ty-name">${esc(r.name || 'Müşteri adı yazılmamış')}</span>${r.items.length > 1 || r.items.some((it) => it.qty > 1) ? `<span class="qty-badge">${r.items.reduce((a, it) => a + it.qty, 0)} ürün</span>` : ''}
-        ${r.packed ? `<span class="chip packed">Paketlendi ${fmtD(r.packed.at)}</span>` : ''}${r.tekrar ? '<span class="chip tekrar" title="Kırık ya da kayıp giden sipariş için yeniden basılıyor">Tekrar baskı</span>' : ''}${r.sorunlu ? '<span class="chip err">Sorunlu</span>' : ''}</div>
+        ${r.packed ? `<span class="chip packed">Paketlendi ${fmtD(r.packed.at)}</span>` : ''}${r.tekrar ? '<span class="chip tekrar" title="Kırık ya da kayıp giden sipariş için yeniden basılıyor">Tekrar baskı</span>' : ''}${r.sorunlu ? '<span class="chip err">Sorunlu</span>' : ''}${r.bos ? '<span class="chip err" title="Müşterinin mesajı var ama tasarıma hiçbir şey yazılmamış. Düzeltilene kadar dizilmez, basılmaz.">Müşterinin yazdıkları girilmemiş · Düzelt’e basın</span>' : ''}</div>
       <div class="ty-when">${fmtD(r.createdAt)}${r.by ? ' · ' + esc(r.by) : ''}</div>
       <div class="act">${TY.api ? `<button class="btn small${r.labelAt ? ' done' : ''}" data-tylabel="${r.no}" title="${r.labelAt ? 'Fiş ' + fmtD(r.labelAt) + ' yazdırıldı; yeniden yazdırmak için basın' : 'Trendyol’un hazır kargo etiketini yazdırır'}">${r.labelAt ? '✓ Kargo fişi' : 'Kargo fişi'}</button>` : ''}<button class="btn small" data-tyedit="${r.no}" title="İsim, numara, ebat ya da çerçeve yanlışsa düzeltin; baskı dosyası yeniden hazırlanır">Düzelt</button>${r.packed && !r.tekrar ? '' : `<button class="btn small" data-odpack2="${r.no}">Paketle</button>`}<button class="btn ghost small" data-tydel="${r.no}" title="Sipariş iptal edildiyse ya da yanlış numarayla eklendiyse">Sil</button></div>
     </header>
@@ -2415,7 +2415,7 @@ function tyItemForm(it, i) {
     if (f.type === 'select') return `<label class="ty-f"><span>${esc(f.label)}${opt}</span><select data-tyf="${it.key}|${esc(f.id)}">${f.required && f.options.some((o) => o.value === v) ? '' : '<option value="">Seçin…</option>'}${f.options.map((o) => `<option value="${esc(o.value)}" ${o.value === v ? 'selected' : ''}>${esc(o.name)}</option>`).join('')}</select>${f.partial ? '<small>Seçeneklerin tamamı okunamadı.</small>' : ''}</label>`;
     const auto = !!(it.noteAuto && it.noteAuto[f.id] != null && it.noteAuto[f.id] === v);   // nottan kendiliginden yazildi: personel kontrol eder
     return `<label class="ty-f${auto ? ' auto' : ''}"><span>${esc(f.label)}${opt}<small class="ty-auto">nottan yazıldı · kontrol edin</small></span><input data-tyf="${it.key}|${esc(f.id)}" value="${esc(v == null ? '' : v)}" /></label>`;
-  }).join('') || '<div class="ty-hint">Bu üründe yazılacak alan yok.</div>';
+  }).join('') || '<div class="note-msg">Bu üründe yazılacak alan bulunamadı. Ürün kişiselleştirilebiliyorsa (isim, numara) kaydetmeyin: tasarım müşterinin yazdıkları olmadan hazırlanır.</div>';
   else if (p.form.selector.shown) fields = `<div class="ty-hint">Önce “${esc(p.form.selector.label)}” seçin; yazılacak alanlar ona göre gelir.</div>`;
   return `<section class="ty-item" data-key="${it.key}">${head}
     <div class="ty-sel"><span title="${esc(p.name)}">${esc(p.name)}</span><button type="button" class="btn ghost small" data-tychange="${it.key}">Değiştir</button></div>
@@ -2566,9 +2566,10 @@ async function tyFetchMessages(no, seq) {
 }
 // Nottaki isim ve numarayi sablonun alanlarina yazar. Yalnizca tek urunlu sipariste ve tek isim + tek numara alani olan
 // sablonda (tek kisilik forma tasarimi) calisir; bos ya da daha once nottan yazilmis alanlara yazar, personelin yazdigina
-// dokunmaz. Yazilan alanlar isaretlenir: personel kontrol eder.
+// dokunmaz. Yazilan alanlar isaretlenir: personel kontrol eder. Duzeltmede de calisir: kayitli deger personelin
+// yazdigi sayilir, yalnizca bos kalmis alan dolar (alanlari okunamadan onaylanmis kayit boyle duzelir).
 function tyFillFromNote() {
-  if (!TYD || TYD.edit || TYD.items.length !== 1) return;
+  if (!TYD || TYD.items.length !== 1) return;
   const note = window.TyNot.parse($('#tyMsg').value);
   const it = TYD.items[0], t = tyTpl(it);
   if (!note || !t || (t.blocked && t.blocked.length)) return;
@@ -2636,6 +2637,7 @@ async function openTy(no, fromInbox) {
   if (!TYD || TYD.seq !== seq) return;
   tyRenderItems();
   for (const it of TYD.items) tyVisibility(it);
+  tyFillFromNote();   // alanlari bos kalmis kayit (alanlar okunamadan onaylanmis): musterinin mesajindaki isim / numara yazilir
 }
 function closeTy() { $('#tyBg').classList.add('hidden'); TYD = null; clearTimeout(TYQ_T); clearTimeout(TYO_T); clearTimeout(TYN_T); }
 $('#tyClose').onclick = closeTy; $('#tyCancel').onclick = closeTy;
@@ -2727,13 +2729,17 @@ $('#tyForm').onsubmit = async (e) => {
   const b = $('#tySave'), label = b.textContent;
   b.disabled = true; b.textContent = 'Teeinblue’ya gönderiliyor…'; tyError('');
   let r;
-  try { r = await window.api.tySave({ no, name: $('#tyName').value, msg: $('#tyMsg').value, edit: TYD.edit, items }); } catch (err) { r = { error: String(err.message || err) }; }
+  try { r = await window.api.tySave({ no, name: $('#tyName').value, msg: $('#tyMsg').value, edit: TYD.edit, okEmpty: TYD.warnedEmpty === no, items }); } catch (err) { r = { error: String(err.message || err) }; }
   b.disabled = false; b.textContent = label;
   if (!TYD) return;
   if (r.canceled) return;
+  // Musterinin mesaji var ama tasarima hicbir sey yazilmadi (yazilacak alan bulunamadi ya da alanlar bos birakildi):
+  // kaydedilmeden bir kez durdurulur; ayni numarayla ikinci basista olusturulur (kayit "personel onayladi" diye isaretlenir)
+  if (r.confirmEmpty) { TYD.warnedEmpty = no; return fail('Müşterinin mesajı var ama tasarıma hiçbir şey yazılmadı; tasarım müşterinin yazdıkları olmadan hazırlanır. Doğrusu buysa düğmeye bir kez daha basın.'); }
   if (r.error) return fail(r.error, r.field === 'no' ? '#tyNo' : null);
+  const wasEdit = TYD.edit;
   closeTy();
-  toast(r.needs ? `#${r.no} kaydedildi · baskı dosyası hazırlanıyor (yaklaşık 2 dakika)` : `#${r.no} kaydedildi`);
+  toast(r.needs ? `#${r.no} kaydedildi · baskı dosyası hazırlanıyor (yaklaşık 2 dakika)` : wasEdit ? `#${r.no} kaydedildi · tasarım bilgileri değişmediği için baskı dosyası yenilenmedi` : `#${r.no} kaydedildi`);
   if (VIEW !== 'trendyol') setView('trendyol'); else loadTy();
   refreshAll();
 };

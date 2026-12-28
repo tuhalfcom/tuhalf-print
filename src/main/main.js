@@ -151,7 +151,9 @@ const tyAll = () => state.data.trendyol || {};
 const tyAny = (no) => tyAll()[Number(no)] || null;
 const tyOf = (no) => { const r = tyAny(no); return r && !r.del ? r : null; };
 // Silinmis siparisin ve duzeltmesi suren siparisin eski dosyasi dizilmez, sayfasi basilmaz
-const tyHold = (no) => { const r = tyAny(no); return !r ? null : r.del ? 'Trendyol siparişi silindi' : Ty.stale(r) ? 'Trendyol: düzeltilen tasarım hazırlanıyor' : null; };
+// Musterinin mesaji var ama tasarimin hicbir alanina bir sey girilmemis (alanlar okunamadan onaylanmis kayit): basilmaz
+const tyHold = (no) => { const r = tyAny(no); return !r ? null : r.del ? 'Trendyol siparişi silindi' : Ty.stale(r) ? 'Trendyol: düzeltilen tasarım hazırlanıyor'
+  : Ty.unfilled(r) ? 'Trendyol: müşterinin yazdıkları tasarıma girilmemiş (Trendyol ekranında “Düzelt”)' : null; };
 
 // ---------- Sorunlu siparisler (musteri degisiklik istedi / yazim hatasi) ----------
 // Liste etiket sunucusunda tutulur: telefondan ve programdan eklenir, tum bilgisayarlar ayni listeyi gorur.
@@ -2631,7 +2633,9 @@ async function tyRows() {
         state: state1, error: ds === 'hata' ? it.derr || 'Baskı dosyası üretilemedi.' : state1 === 'iniyor' ? tyDlErr.get(rec.no) || '' : '', since: it.dat || rec.at, old: !!f && !given,
         sheets: sh.map((x) => x.sheet), file: f ? f.path : '', fileName: f ? f.name : '' };
     });
-    return { no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by, packed: packedOf(rec.no), tekrar: !!tekrarAt(rec.no), sorunlu: !!sorunluOf(rec.no), labelAt: (state.data.labelsPrinted || {})['trendyol:' + rec.no] || 0, items };
+    // bos: musterinin yazdiklari tasarima girilmemis (bkz. Ty.unfilled). Paketlenmis kayitta yapilacak bir sey kalmadigi
+    // icin isaretlenmez; tekrar baskiya alinmissa yine isaretlenir (dizilmesi bekletilir).
+    return { no: rec.no, name: rec.name, msg: rec.msg, createdAt: rec.createdAt, at: rec.at, by: rec.by, packed: packedOf(rec.no), tekrar: !!tekrarAt(rec.no), sorunlu: !!sorunluOf(rec.no), labelAt: (state.data.labelsPrinted || {})['trendyol:' + rec.no] || 0, bos: Ty.unfilled(rec) && (!packedOf(rec.no) || !!tekrarAt(rec.no)), items };
   });
   await thumbAll(rows.flatMap((r) => r.items).filter((x) => x.file), (x) => x.file);
   return rows;
@@ -2717,6 +2721,9 @@ ipcMain.handle('ty-save', async (_e, input) => {
     const b = Ty.build({ no, name: input.name, msg: input.msg, items }, old, { station: stationName() });
     if (b.error) return { error: b.error };
     const rec = b.rec;
+    // Musterinin mesaji var ama hicbir alana bir sey yazilmamis (yazilacak alan bulunamadi ya da bos birakildi): tasarim
+    // musterinin yazdiklari olmadan hazirlanir. Personele bir kez sorulur; onaylarsa kayit isaretlenir (yoksa dizilmez).
+    if (Ty.unfilled(rec)) { if (!input.okEmpty) return { confirmEmpty: true }; rec.okEmpty = true; }
     // Dosyasi uretilmis bir urunun tasarimi degisti: eldeki baski (varsa) eskidi
     const fixed = rec.items.some((it) => it.fstem && it.fsig !== it.sig);
     if (fixed) rec.fixedAt = Date.now(); else if (old && !old.del && old.fixedAt) rec.fixedAt = old.fixedAt;

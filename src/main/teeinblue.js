@@ -231,6 +231,38 @@ async function categoryOptions(client, categoryId) {
 const FIELD = { text: 'text', toggle: 'toggle', 'clipart-category': 'select', color: 'select' };
 const UNSUPPORTED = { maps: 'harita konumu', 'star-maps': 'yıldız haritası konumu', photo: 'fotoğraf', 'song-search': 'şarkı seçimi', 'qr-code': 'QR kod' };
 
+// Eski tip (Artwork 1.0, schema_version 1) tasarimlar: Teeinblue'nun form onizlemesi bunlarda alan dondurmuyor
+// ("template.positions lists ... which is not a layer" uyarisiyla bos geliyor), oysa sitede isim / numara alanlari var.
+// Alanlar tasarimin kendisinden okunur; sira positions'tan gelir. Eski tipte:
+//  - musterinin yazdigi yazi: type "text" ve editable === true (form_type "text", "static" ya da "linked"). Bu ekranda
+//    alan olur. "text" ve "static" icin gonderilen degerin basildigi gercek tasarimlarla denendi; "linked" denenmedi
+//    (magazadaki tek ornegi fotografli bir tasarim, o zaten bu ekrandan hazirlanamiyor).
+//  - formda kendi araci olan katman: form_type "photo" (fotograf yukleme), "clipart" (resim secimi), "maps" (harita);
+//    uzun yazi (paragraph), sarki secimi (qr_song), kosula bagli yazi (dependency). Bunlar bu ekrandan doldurulamaz:
+//    sablon "hazirlanamiyor" diye isaretlenir (fotografsiz / secimsiz tasarim basilmasin).
+//  - form_type "static" ya da bos olan, duzenlenemeyen katman: sabit resim / yazi, musteriye sorulmaz.
+// Varsayilan yazi ("isminiz", "10") ornektir: alana yazilmaz. Bos birakilan alanda bu ornek basilacagi icin eski tipte
+// her yazi alani zorunludur.
+const LEGACY_TEXT = new Set(['', 'text', 'static', 'linked']);
+const LEGACY_FORM = { photo: 'fotoğraf', clipart: 'resim seçimi', maps: 'harita konumu' };   // form_type -> bu ekranda neyin eksik kalacagi
+const LEGACY_TYPE = { paragraph: 'uzun yazı', qr_song: 'şarkı seçimi' };                          // katman turu -> ayni
+function legacyFields(tpl) {
+  const layers = new Map(((tpl && tpl.layers) || []).filter((l) => l && l.id != null).map((l) => [String(l.id), l]));
+  const order = [...new Set([...((tpl && tpl.positions) || []).map(String), ...layers.keys()])].filter((id) => layers.has(id));
+  const fields = [], blocked = [];
+  for (const id of order) {
+    const l = layers.get(id);
+    if (l.visible === false) continue;
+    const ft = l.form_type == null ? '' : String(l.form_type);
+    const text = l.type === 'text' && LEGACY_TEXT.has(ft);
+    if (l.editable !== true && (text || ft === '' || ft === 'static')) continue;   // musteriye sorulmayan katman
+    const label = String(l.form_label || l.name || '').trim();
+    if (text && !l.dependency) fields.push({ id, type: 'text', label: label || 'Yazı', required: true, def: '', options: [], partial: false, visible: true, cond: false });
+    else blocked.push(`${label || 'katman'} (${text ? 'koşullu alan' : LEGACY_TYPE[l.type] || (ft ? LEGACY_FORM[ft] || ft : String(l.type || 'bilinmeyen tür'))})`);
+  }
+  return { fields, blocked };
+}
+
 // Kisisellestirme formu: sitedeki formun aynisi (sablon secimi + alanlar). Musterinin gormedigi alanlar gelmez.
 async function form(client, artworkId) {
   const r = await client.call('get-form-preview-tool', { artwork_id: num(artworkId) });
@@ -258,6 +290,17 @@ async function form(client, artworkId) {
       });
     }
     templates.push({ id: String(t.template_id), name: String(t.template_name || ''), fields, blocked, drivers: [...drivers] });
+  }
+  // Onizleme hic alan vermeyen sablonda tasarimin kendisine bakilir; eski tip tasarimsa alanlar oradan okunur (yeni
+  // tipte alansiz sablon gercekten alansizdir). Tasarim okunamazsa hata yukari cikar: alansiz form sessizce kabul
+  // edilirse tasarim isimsiz hazirlanir.
+  if (templates.some((t) => !t.fields.length && !t.blocked.length)) {
+    const art = await client.call('get-artwork-tool', { artwork_id: num(artworkId) });
+    if (num(art && art.schema_version) < 2) for (const t of templates) {
+      if (t.fields.length || t.blocked.length) continue;
+      const src = ((art && art.templates) || []).find((x) => x && String(x.id) === t.id);
+      if (src) Object.assign(t, legacyFields(src));
+    }
   }
   return { artworkId: num(artworkId), selector: { label: String(sel.label || 'Seçim'), shown: sel.shown !== false && templates.length > 1 }, templates };
 }
@@ -296,4 +339,4 @@ function hint(e) {
   return m;
 }
 
-module.exports = { DEFAULT_URL, TeeinblueError, endpoint, createClient, storeInstance, campaigns, campaign, categoryOptions, form, visibility, startDesign, design, hint, eventJson };
+module.exports = { DEFAULT_URL, TeeinblueError, endpoint, createClient, storeInstance, campaigns, campaign, categoryOptions, form, legacyFields, visibility, startDesign, design, hint, eventJson };

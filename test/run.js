@@ -1216,6 +1216,32 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.strictEqual(Ty.designState(rec.items[0]), 'yok');
     assert.strictEqual(Ty.unfinished(rec), true); assert.strictEqual(Ty.stale(rec), false);
   });
+  await t('trendyol: musterinin mesaji var ama hicbir alana bir sey girilmemis kayit basilmaz', () => {
+    const it = (values) => ({ id: 'a', values });
+    const R = (items, x = {}) => ({ no: 10666000101, msg: 'isim: Kaan numara: 7', items, ...x });
+    assert.strictEqual(Ty.unfilled(R([it({})])), true);
+    assert.strictEqual(Ty.unfilled(R([it({ a: '', b: '   ', c: false, d: null, e: undefined })])), true);   // bos yazi, kapali kutu: girilmis sayilmaz
+    assert.strictEqual(Ty.unfilled(R([it({}), it(undefined), {}])), true);
+    assert.strictEqual(Ty.unfilled(R([it({})], { msg: 'hediye paketi olsun' })), true);                  // isim / numara diye okunmayan mesaj da sayilir
+    assert.strictEqual(Ty.unfilled(R([it({ a: 'Kaan' })])), false);                                       // bir alan bile doluysa personel formu gormustur
+    assert.strictEqual(Ty.unfilled(R([it({}), it({ b: '7' })])), false);
+    assert.strictEqual(Ty.unfilled(R([it({ c: true })])), false);
+    assert.strictEqual(Ty.unfilled(R([it({ n: 0 })])), false);
+    for (const msg of ['', '   ', '\n', null, undefined]) assert.strictEqual(Ty.unfilled(R([it({})], { msg })), false, JSON.stringify(msg));   // mesaj yok: alansiz urun olagan
+    assert.strictEqual(Ty.unfilled(R([it({})], { okEmpty: true })), false);                               // personel uyariyi gorup onayladi
+    assert.strictEqual(Ty.unfilled(R([it({})], { del: true })), false);
+    assert.strictEqual(Ty.unfilled(R([])), false); assert.strictEqual(Ty.unfilled(R(undefined)), false);
+    assert.strictEqual(Ty.unfilled(null), false); assert.strictEqual(Ty.unfilled(undefined), false);
+    // kayit kurulurken onay tasinmaz (ne girdiden ne eski kayittan): onay her kayitta yeniden alinir
+    const eski = { ...tyBuild({ no: '10666000101', msg: 'isim: Kaan', items: [tyItem({ values: {} })] }).rec, okEmpty: true };
+    assert.strictEqual(Ty.unfilled(eski), false);
+    const yeni = tyBuild({ no: '10666000101', msg: 'isim: Kaan', items: [tyItem({ values: {} })], okEmpty: true }, eski).rec;
+    assert.ok(!('okEmpty' in yeni)); assert.strictEqual(Ty.unfilled(yeni), true);
+    // kurulan kayitta degerler oldugu gibi durur: bos yazi ve kapali kutu "girilmemis" sayilir
+    assert.strictEqual(Ty.unfilled(tyBuild({ no: '10666000101', msg: ' isim: Kaan ', items: [tyItem({ values: { a: '', b: false } })] }).rec), true);
+    assert.strictEqual(Ty.unfilled(tyBuild({ no: '10666000101', msg: 'isim: Kaan', items: [tyItem({ values: { a: '', b: 'Kaan' } })] }).rec), false);
+    assert.strictEqual(Ty.unfilled(tyBuild({ no: '10666000101', msg: '  ', items: [tyItem({ values: {} })] }).rec), false);
+  });
   await t('trendyol: duzeltmede tasarim degismediyse is ve dosya bilgisi tasinir; degistiyse yeniden uretilir', () => {
     const { rec } = tyBuild({ no: '10777000169', name: 'A', items: [tyItem()] }, null, 1000);
     ready(rec, 0); rec.items[0].fstem = '10777000169-50x70-Siyah'; rec.items[0].fsig = rec.items[0].sig;
@@ -1511,6 +1537,10 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     // sablon alanlari: etiketten isim / numara alani oldugu anlasilir
     assert.deepStrictEqual(['İsim yazın', 'Sırt numarası yazın', 'Baba ismi', 'Baba numarası', 'Çocuk adı', 'Forma No', 'Ad Soyad', 'Atkı yazısı', 'Yıl', 'Not', ''].map(T.labelKind),
       ['name', 'number', 'name', 'number', 'name', 'number', 'name', '', '', '', '']);
+    // eski tip tasarimlardaki etiketler (ek almis hali): "numarasını", "isminizi", "adınızı"
+    assert.deepStrictEqual(['Sırt numarasını yazın', 'Lütfen sırt numarası yazın', 'Lütfen numara yazın', 'Forma numaranız', 'Numaranızı yazın', 'Numarayı yazın'].map(T.labelKind), Array(6).fill('number'));
+    assert.deepStrictEqual(['Lütfen isim yazın', 'İsminizi yazın', 'Çocuğun ismini yazın', 'İsimleri yazın', 'Adınızı yazın', 'Adını yaz', 'Takım adı'].map(T.labelKind), Array(7).fill('name'));
+    assert.deepStrictEqual(['Adet', 'Adres', 'Adidas', 'Nota', 'Not', 'Normal', 'Kadın', 'İsimli poster', 'İsimsiz', 'Numaralı', 'Numarasız', 'Tarih', 'Lütfen temayı yazın', 'Kordinatlar'].map(T.labelKind), Array(14).fill(''));
   });
 
   console.log('Trendyol API (siparisi numarasindan okuma)');
@@ -1980,6 +2010,73 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.deepStrictEqual((({ status, error }) => [status, error])(await Tib.design(c, 'failed')), ['hata', 'Font missing']);
     assert.strictEqual((await Tib.design(c, 'empty')).status, 'hata');     // "bitti" ama dosya yok
     assert.strictEqual((await Tib.design(c, 'odd')).status, 'bekliyor');   // bilinmeyen durum: beklenir
+  });
+  await t('teeinblue: eski tip tasarimda (form onizlemesi bos) alanlar tasarimin kendisinden okunur', async () => {
+    const calls = [];
+    const UYARI = ['template.positions lists "layer-2", which is not a layer of this template.'];
+    const bosOnizleme = (id, tpls) => ({ artwork_id: id, template_selector: { shown: tpls.length > 1, label: 'Renk', options: [] }, templates: tpls.map((t) => ({ template_id: t, template_name: 'Ad ' + t, template_visible: true, field_count: 0, shown_now_count: 0, fields: [], warnings: UYARI, populate_warnings: [] })) });
+    const yazi = (id, x) => ({ id, type: 'text', name: id, text: 'örnek', visible: true, editable: true, required: true, form_type: 'text', ...x });
+    const resim = (id, x) => ({ id, type: 'clipart', name: id, visible: true, ...x });
+    // Eski tip katmanlar: musterinin yazdigi yazi editable === true; sira positions'tan gelir
+    const ESKI = { id: 900, schema_version: 1, templates: [
+      { id: 't1', name: 'Forma', positions: ['layer-2', 'layer-1', 'layer-3', 'layer-4', 'layer-5', 'layer-6', 'layer-9'], layers: [
+        resim('layer-1', { name: 'Arka plan' }),
+        yazi('layer-2', { name: '10', text: '10', form_label: 'Lütfen sırt numarası yazın', form_input_type: 'number', form_placeholder: 'Numara' }),
+        resim('layer-3', { name: 'İmza, kupa ve stadyum ekle', form_type: 'static', form_visibility: true }),                  // sabit resim (goster / gizle secenegi): sorulmaz
+        yazi('layer-4', { name: 'isminiz', text: 'isminiz', required: false, form_label: ' İsim yazın ', max_length: 50 }),     // zorunlu degil: yine de zorunlu (bos kalirsa ornek yazi basilir)
+        yazi('layer-5', { name: 'Slogan', text: 'SABİT YAZI', editable: null }),                                               // duzenlenemeyen yazi: alan degil
+        yazi('layer-6', { name: 'Gizli', visible: false, form_label: 'Gizli alan' }),                                           // gorunmeyen katman: alan degil
+        yazi('layer-7', { name: 'Etiketsiz', form_type: null, required: null }),                                               // positions'ta yok: sona eklenir, etiketi katman adi
+        yazi('layer-8', { name: 'İsim', text: 'ÖRNEK İSİM', form_type: 'static', form_label: 'İsim yazın (sabit)' }),         // "static" ama duzenlenebilir yazi: gonderilen deger basilir, alan olur
+        yazi('layer-9', { name: 'İsimler', form_type: 'linked', linked: 'layer-4', form_label: 'Bağlı yazı' }),
+        resim('layer-10', { form_type: 'static', editable: null }), { id: 'layer-11', type: 'group', visible: true }, { id: 'layer-12', type: 'qr_code', visible: true, required: true },
+        null, { type: 'text', editable: true }] },
+      // formda kendi araci olan katmanlar bu ekrandan doldurulamaz: fotograf, resim secimi, harita, uzun yazi, sarki, kosullu yazi, bilinmeyen tur
+      { id: 't2', name: 'Fotoğraflı', positions: [], layers: [yazi('layer-20', { form_label: 'Yazı' }), resim('layer-21', { form_type: 'photo', form_label: 'Fotoğrafınızı Yükleyin', required: true }),
+        resim('layer-22', { form_type: 'clipart', form_label: 'Logo seçiniz', required: false, form_visibility: true }), resim('layer-23', { form_type: 'maps', form_label: 'Konum seçin' }),
+        { id: 'layer-24', type: 'paragraph', visible: true, editable: true, form_label: 'Özel Yazı Yaz' }, { id: 'layer-25', type: 'qr_song', visible: true, editable: true, form_label: 'Şarkı ara' },
+        yazi('layer-26', { form_label: 'Kendin yaz', dependency: { match_type: 'any', dependencies: [], show_by_default: false } }), yazi('layer-27', { form_type: 'dropdown', form_label: 'Seçenekli yazı' }),
+        resim('layer-28', { form_type: 'upload' }), resim('layer-29', { form_type: 'photo', visible: false, form_label: 'Gizli fotoğraf' }), { id: 'layer-30', type: 'yeni_tur', visible: true, editable: true }] },
+      { id: 't4', name: 'Alansız', layers: [resim('layer-40'), yazi('layer-41', { editable: false })] }] };
+    const YENI = { id: 903, schema_version: 2, templates: [{ id: 't1', name: 'A', layers: [yazi('layer-50', { form_label: 'Eski anahtarlar kalmış' })] }] };   // yeni tipte alansiz sablon gercekten alansizdir
+    const s = mcp({ tools: {
+      'get-form-preview-tool': (a) => { calls.push(['form', a.artwork_id]); return a.artwork_id === 900 ? bosOnizleme(900, ['t1', 't2', 't3', 't4']) : a.artwork_id === 901 ? bosOnizleme(901, ['t1']) : a.artwork_id === 903 ? bosOnizleme(903, ['t1'])
+        : { artwork_id: 902, template_selector: { shown: false }, templates: [{ template_id: 't1', template_name: 'A', template_visible: true, fields: [{ layer_id: 'l1', key: 'l1', type: 'text', label: 'İsim', required: true, hidden: false, visible_now: true }] }] }; },
+      'get-artwork-tool': (a) => { calls.push(['tasarim', a.artwork_id]); if (a.artwork_id === 901) throw new Error('okunamadi'); return a.artwork_id === 903 ? YENI : ESKI; },
+    } });
+    const c = s.client();
+    const f = await Tib.form(c, 900);
+    assert.deepStrictEqual(calls.splice(0), [['form', 900], ['tasarim', 900]]);
+    assert.deepStrictEqual(f.templates.map((t) => [t.id, t.fields.map((x) => x.id), t.blocked]), [
+      ['t1', ['layer-2', 'layer-4', 'layer-9', 'layer-7', 'layer-8'], []],
+      ['t2', ['layer-20'], ['Fotoğrafınızı Yükleyin (fotoğraf)', 'Logo seçiniz (resim seçimi)', 'Konum seçin (harita konumu)', 'Özel Yazı Yaz (uzun yazı)', 'Şarkı ara (şarkı seçimi)', 'Kendin yaz (koşullu alan)',
+        'Seçenekli yazı (dropdown)', 'layer-28 (upload)', 'katman (yeni_tur)']],
+      ['t3', [], []],                                                                         // tasarimda boyle bir sablon yok: oldugu gibi kalir
+      ['t4', [], []]]);
+    const alan = (id, label) => ({ id, type: 'text', label, required: true, def: '', options: [], partial: false, visible: true, cond: false });   // ornek yazi ("10", "isminiz") alana yazilmaz
+    assert.deepStrictEqual(f.templates[0].fields, [alan('layer-2', 'Lütfen sırt numarası yazın'), alan('layer-4', 'İsim yazın'), alan('layer-9', 'Bağlı yazı'), alan('layer-7', 'Etiketsiz'), alan('layer-8', 'İsim yazın (sabit)')]);
+    assert.deepStrictEqual(Object.keys(f.templates[0]).sort(), ['blocked', 'drivers', 'fields', 'id', 'name']);
+    assert.deepStrictEqual(f.templates[0].drivers, []); assert.strictEqual(f.selector.shown, true);
+    // Tasarim okunamazsa alansiz form sessizce kabul edilmez: hata yukari cikar
+    await assert.rejects(Tib.form(c, 901)); assert.deepStrictEqual(calls.splice(0), [['form', 901], ['tasarim', 901]]);
+    // Onizleme alan veriyorsa tasarim hic okunmaz
+    assert.deepStrictEqual((await Tib.form(c, 902)).templates[0].fields.map((x) => x.id), ['l1']); assert.deepStrictEqual(calls.splice(0), [['form', 902]]);
+    // Yeni tip tasarimda eski anahtarlara bakilmaz
+    { const y = await Tib.form(c, 903); assert.deepStrictEqual([y.templates[0].fields, y.templates[0].blocked], [[], []]); assert.deepStrictEqual(calls.splice(0), [['form', 903], ['tasarim', 903]]); }
+    assert.deepStrictEqual(Tib.legacyFields(null), { fields: [], blocked: [] }); assert.deepStrictEqual(Tib.legacyFields({}), { fields: [], blocked: [] });
+    // surum bilgisi olmayan tasarim eski tip sayilir; etiketi de adi da olmayan yazi katmani "Yazı" diye gelir
+    assert.deepStrictEqual(Tib.legacyFields({ layers: [yazi('layer-1', { form_label: 'İsim' }), { id: 'layer-2', type: 'text', editable: true }] }).fields.map((x) => x.label), ['İsim', 'Yazı']);
+    { const s2 = mcp({ tools: { 'get-form-preview-tool': () => bosOnizleme(905, ['t1']), 'get-artwork-tool': () => ({ id: 905, templates: [{ id: 't1', layers: [yazi('layer-1', { form_label: 'İsim' })] }] }) } });
+      assert.deepStrictEqual((await Tib.form(s2.client(), 905)).templates[0].fields.map((x) => x.id), ['layer-1']); }
+    // Onizlemenin alan (ya da engel) verdigi sablona dokunulmaz; yalnizca bos gelen sablon tasarimdan okunur
+    { const s3 = mcp({ tools: {
+        'get-form-preview-tool': () => ({ artwork_id: 904, template_selector: { shown: true, label: 'Renk' }, templates: [
+          { template_id: 't1', template_name: 'A', template_visible: true, fields: [{ layer_id: 'l1', key: 'l1', type: 'text', label: 'Önizlemeden', required: false, hidden: false, visible_now: true }] },
+          { template_id: 't2', template_name: 'B', template_visible: true, fields: [{ layer_id: 'm1', key: 'm1', type: 'maps', label: 'Konum', required: true, hidden: false, visible_now: true }] },
+          { template_id: 't3', template_name: 'C', template_visible: true, fields: [] }] }),
+        'get-artwork-tool': () => ({ id: 904, schema_version: 1, templates: ['t1', 't2', 't3'].map((id) => ({ id, layers: [yazi('layer-' + id, { form_label: 'Tasarımdan ' + id })] })) }) } });
+      const k = await Tib.form(s3.client(), 904);
+      assert.deepStrictEqual(k.templates.map((t) => [t.fields.map((x) => x.label), t.blocked, t.fields.map((x) => x.required)]), [[['Önizlemeden'], [], [false]], [[], ['Konum (harita konumu)'], []], [['Tasarımdan t3'], [], [true]]]); }
   });
   await t('numarayla indir: yalnizca secilen urun indirilir, adlar yine butun siparise gore uretilir', async () => {
     const D = require('../src/main/downloader');

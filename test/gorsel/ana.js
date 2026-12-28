@@ -15,6 +15,7 @@
 // H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor),
 // H_SCEN=sifirla ("Baski al" > Hepsini yeniden diz: basilmamis sayfalar bozulur, tasarimlari yeniden dizilir),
 // H_SCEN=elle (sayfa kartindaki "Yeniden diz"; elle basilan siparis hazir sayfadan cikar), H_SCEN=parca (3303-2: tek tasarim),
+// H_SCEN=tyeski (eski tip Teeinblue tasariminda alanlar; isim / numara girilmemis Trendyol kaydi basilmaz),
 // H_SCEN=adres (adresi hatali siparisin tasarimi dizilmez / basilmaz; adres duzelince siraya girer; emin olunamayan durumlar),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
@@ -143,8 +144,30 @@ const TIB_FORMS = {
     { ...tX('layer-17603', 'Takım / şehir adı (takımın listede yoksa)', false), condition: { action: 'hide', match_type: 'all', show_by_default: true, dependencies: [{ element: 'layer-930865', element_name: 'Takım Forması', element_type: 'clipart-category', value: TEAMS.slice(1).map((x) => x.url) }] } },
   ])] },
 };
+// H_SCEN=tyeski: eski tip (schema_version 1) tasarim. Form onizlemesi alan vermez (gercekteki gibi uyariyla bos gelir);
+// alanlar tasarimin kendisindedir (editable katmanlar). Bir de yazilacak alani hic olmayan urun.
+const TIB_ARTS = {};
+if (process.env.H_SCEN === 'tyeski') {
+  TIB_CAMPS.push({ id: 1087500, name: 'Sarı Kırmızı Çubuklu Forma Arkası İsimli Numaralı Taraftar Poster Tablo', artwork: 1510100, pid: '8300000000001' },
+    { id: 1087600, name: 'Stadyum Gece Manzarası Poster Tablo', artwork: 1510200, pid: '8300000000002' });
+  const uyari = (id) => `template.positions lists "${id}", which is not a layer of this template.`;
+  TIB_FORMS[1510100] = { artwork_id: 1510100, template_selector: { shown: false, label: 'template', options: [{ id: 'template-300100', name: 'Default template' }] },
+    templates: [{ ...tT('template-300100', 'Default template', []), warnings: ['layer-610001', 'layer-610002', 'layer-610003', 'layer-610004'].map(uyari) }] };
+  TIB_FORMS[1510200] = { artwork_id: 1510200, template_selector: { shown: false, label: 'template', options: [] }, templates: [tT('template-300200', 'Default template', [])] };
+  TIB_ARTS[1510100] = { id: 1510100, name: 'Çubuklu', width: 3508, height: 4961, schema_version: 1, design_format: 'rgb', templates: [{ id: 'template-300100', name: 'Default template',
+    positions: ['layer-610001', 'layer-610002', 'layer-610003', 'layer-610004'], layers: [
+      { id: 'layer-610002', type: 'clipart', name: 'Arka plan', visible: true, locked: false },
+      { id: 'layer-610001', type: 'text', name: '10', text: '10', visible: true, editable: true, required: true, form_type: 'text', form_label: 'Lütfen sırt numarası yazın', form_input_type: 'number', form_placeholder: 'Numara' },
+      { id: 'layer-610003', type: 'clipart', name: 'İmza, kupa ve stadyum ekle', visible: true, form_type: 'static', form_visibility: true },
+      { id: 'layer-610004', type: 'text', name: 'isminiz', text: 'isminiz', visible: true, editable: true, required: true, form_type: 'text', form_label: 'İsim yazın', max_length: 50, form_input_type: 'text', form_placeholder: 'İsim' }] }] };
+  TIB_ARTS[1510200] = { id: 1510200, name: 'Manzara', width: 3508, height: 4961, schema_version: 2, templates: [{ id: 'template-300200', name: 'Default template', positions: ['layer-1'],
+    layers: [{ id: 'layer-1', type: 'static-photo', name: 'Fotoğraf', visible: true, schema_version: 2, customization_type: 'no_customization' },
+      // yeni tipe cevrilmis tasarimda eski anahtarlar kalmis olabilir: yeni tipte bunlara bakilmaz
+      { id: 'layer-2', type: 'text', name: 'Stadyum adı', text: 'STADYUM', visible: true, editable: true, required: true, form_type: 'text', form_label: 'İsim yazın', schema_version: 2, customization_type: 'no_customization' }] }] };
+}
 function tibTool(name, a) {
   TIB.tools.push({ name, args: a });
+  if (name === 'get-artwork-tool') { const art = TIB_ARTS[a.artwork_id]; return art ? JSON.parse(JSON.stringify(art)) : { error: 'Artwork not found.' }; }
   if (name === 'list-campaigns-tool') { const pp = a.per_page || 20, pg = a.page || 1, all = TIB_CAMPS.slice().sort((x, y) => x.name.localeCompare(y.name, 'tr'));
     const inst = (c) => (a.instance_id === 4242 ? { instance: c.pid ? { status: { value: 5, label: 'Variant Locations Synchronized' }, need_sync: false, platform_linked_id: c.pid } : null } : {});
     return { ...(a.instance_id ? { store_summary: { total: all.length, published: all.filter((c) => c.pid).length, unpublished: all.filter((c) => !c.pid).length, error: 0 } } : {}),
@@ -485,7 +508,30 @@ if (process.env.H_SCEN === 'adres') {
 }
 
 // H_SCEN=trendyol: Teeinblue token'i ayarlarda kayitli (H_NOTOKEN=1: girilmemis)
-if (process.env.H_SCEN === 'trendyol' && process.env.H_NOTOKEN !== '1') { const cp = path.join(ROOT, 'ud', 'config.json'), c = JSON.parse(fs.readFileSync(cp, 'utf8')); c.trendyol = { tibToken: 'deneme-token' }; fs.writeFileSync(cp, JSON.stringify(c)); }
+if ((process.env.H_SCEN === 'trendyol' || process.env.H_SCEN === 'tyeski') && process.env.H_NOTOKEN !== '1') { const cp = path.join(ROOT, 'ud', 'config.json'), c = JSON.parse(fs.readFileSync(cp, 'utf8')); c.trendyol = { tibToken: 'deneme-token' }; fs.writeFileSync(cp, JSON.stringify(c)); }
+
+if (process.env.H_SCEN === 'tyeski') {
+  const Ty0 = require('../../src/main/trendyol');
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day, '30x42');
+  const it = { id: 'eski1', cid: 1087500, cname: 'Sarı Kırmızı Çubuklu Forma Arkası İsimli Numaralı Taraftar Poster Tablo', vid: 7620299, size: '30x42', color: 'Siyah', sizeLabel: '30x42 cm', colorLabel: 'Siyah',
+    aid: 1510100, tid: 'template-300100', tname: '', values: {}, lines: [], qty: 1 };
+  it.sig = Ty0.sigOf(it); Object.assign(it, { did: 'td-eski', dsig: it.sig, dstat: 'hazir', durl: 'https://cdn.teeinblue.com/designs/td-eski/td-eski-900073.png', dw: 3508, dh: 4961, dat: Date.now() - 3600e3, fstem: '10666000201-30x42-Siyah', fsig: it.sig });
+  fs.copyFileSync(path.join(dp, '3320-30x42-Siyah.png'), path.join(dp, '10666000201-30x42-Siyah.png'));
+  const sp = path.join(ROOT, 'ud', 'state.json'), st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+  // ikinci kayit: mesaji isim / numara diye okunmuyor (alanlar kendiliginden dolmaz); o da basilmaz
+  const it2 = { ...it, id: 'eski2', vid: 7620303, color: 'Beyaz', colorLabel: 'Beyaz', fstem: '10666000205-30x42-Beyaz' };
+  it2.sig = Ty0.sigOf(it2); it2.dsig = it2.sig; it2.fsig = it2.sig;
+  fs.copyFileSync(path.join(dp, '3320-30x42-Siyah.png'), path.join(dp, '10666000205-30x42-Beyaz.png'));
+  st.trendyol = { ...(st.trendyol || {}), 10666000201: { no: 10666000201, name: 'Kaan Yıldız', msg: 'isim: Kaan\nnumara: 7', createdAt: Date.now() - 3600e3, at: Date.now() - 3600e3, by: 'Ofis', items: [it] },
+    10666000205: { no: 10666000205, name: 'Deniz Kaya', msg: 'Formanın arkasında oğlumun adı olsun, yedi numara', createdAt: Date.now() - 3500e3, at: Date.now() - 3500e3, by: 'Ofis', items: [it2] },
+    // ucuncu kayit: ayni durumda ama paketlenmis (gonderilmis): yapilacak bir sey yok, listede isaretlenmez
+    10666000207: { no: 10666000207, name: 'Ece Demir', msg: 'isim: Ece numara: 9', createdAt: Date.now() - 90e6, at: Date.now() - 90e6, by: 'Ofis', items: [{ ...it, id: 'eski3', fstem: '10666000207-30x42-Siyah' }] } };
+  // dorduncu kayit: paketlenmis ama sonradan tekrar baskiya alinmis: yeniden basilacagi icin yine isaretlenir
+  st.trendyol[10666000208] = { no: 10666000208, name: 'Mert Aydın', msg: 'isim: Mert numara: 3', createdAt: Date.now() - 90e6, at: Date.now() - 90e6, by: 'Ofis', items: [{ ...it, id: 'eski4', fstem: '10666000208-30x42-Siyah' }] };
+  st.packed = { ...(st.packed || {}), 10666000207: Date.now() - 80e6, 10666000208: Date.now() - 80e6 };
+  st.tekrar = { ...(st.tekrar || {}), 10666000208: Date.now() - 10e6 };
+  fs.writeFileSync(sp, JSON.stringify(st));
+}
 
 if (process.env.H_SCEN === 'not') byNo.get(3320).note = 'Hediye olarak gidecek. Not: “İyi ki doğdun Kaan, nice mutlu yıllara!”';
 
@@ -629,6 +675,151 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=tyeski: eski tip Teeinblue tasariminda isim / numara alanlari tasarimin kendisinden okunur; alanlari bos
+  // onaylanmis kayit basilmaz, "Düzelt" ile duzelir; yazilacak alani olmayan urun bir kez durdurulur
+  if (process.env.H_SCEN === 'tyeski') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const NO = 10666000201, NO2 = 10666000202, NO3 = 10666000203, NO4 = 10666000204, NO5 = 10666000205;
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dosya = path.join(ROOT, 'BASKI', day, '30x42', `${NO}-30x42-Siyah.png`);
+      const md5 = (f) => (fs.existsSync(f) ? require('crypto').createHash('md5').update(fs.readFileSync(f)).digest('hex') : 'yok');
+      const durum = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8')).trendyol || {};
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const bekle = async (fn, ms = 30000, step = 300) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return null; await sleep(step); } };
+      const yaz = (sel, v) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return 'yok'; el.value = ${JSON.stringify(v)}; el.dispatchEvent(new Event('input', { bubbles: true })); return 'ok'; })()`);
+      const tikla = (sel) => js(`(() => { const el = document.querySelector(${JSON.stringify(sel)}); if (!el) return 'yok'; if (el.disabled) return 'kapali'; el.click(); return 'ok'; })()`);
+      const metin = (sel) => js(`((document.querySelector(${JSON.stringify(sel)}) || {}).textContent || '').replace(/\\s+/g, ' ').trim()`);
+      const gizli = (sel) => js(`(document.querySelector(${JSON.stringify(sel)}) || { classList: { contains: () => true } }).classList.contains('hidden')`);
+      const kayit = async (no) => JSON.parse(await js(`window.api.tyList().then((r) => JSON.stringify(r.rows.find((x) => x.no === ${no}) || null))`));
+      const kart = (no) => js(`(([...document.querySelectorAll('#tyList .ty-card')].find((c) => c.querySelector('.ty-no').textContent === '#${no}') || {}).innerText || '').replace(/\\s+/g, ' ')`);
+      const kartSinif = (no) => js(`(([...document.querySelectorAll('#tyList .ty-card')].find((c) => c.querySelector('.ty-no').textContent === '#${no}') || {}).className || '')`);
+      const plan = async () => JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify({ nos: [...new Set(p.sheets.flatMap((s) => s.items.filter((i) => !i.card).map((i) => i.order)))].filter((n) => n > 1e9), held: p.held.filter((h) => h.order > 1e9).map((h) => [h.order, h.reason]) }))`));
+      const uretim = () => TIB.tools.filter((x) => x.name === 'generate-test-design-tool').map((x) => x.args);
+      const alanlar = () => js(`JSON.stringify([...document.querySelectorAll('#tyItems .ty-f input[data-tyf]')].map((el) => [el.closest('.ty-f').querySelector('span').childNodes[0].textContent.trim(), el.dataset.tyf.split('|')[1], el.value, el.closest('.ty-f').classList.contains('auto')]))`).then(JSON.parse);
+      const yuklendi = () => bekle(() => js(`!!(TYD && TYD.items.length && TYD.items.every((it) => it.prod && !it.loading))`), 12000, 150);
+      const kapandi = () => bekle(() => gizli('#tyBg'), 12000, 150);
+      const tost = () => js(`document.querySelector('#toast').textContent`);
+      const BOS = 'Trendyol: müşterinin yazdıkları tasarıma girilmemiş (Trendyol ekranında “Düzelt”)';
+
+      // 1) Alanlari okunamadan onaylanmis kayitlar (mesaji isim / numara diye okunsun okunmasin): listede isaretli, tasarimi dizilmez
+      await js(`setView('trendyol')`); await sleep(2500);
+      const eskiDosya = md5(dosya);
+      let r = await kayit(NO), r5 = await kayit(NO5), p = await plan();
+      console.log('1 bos kayit         ', JSON.stringify({ bos: [r && r.bos, r5 && r5.bos], durum: r && r.items.map((i) => i.state) }), '|', await kart(NO)); console.log('  plan              ', JSON.stringify(p));
+      beklenen('1 kayit isaretli degil', r && r.bos === true && r.items[0].state === 'sirada' && !r.items[0].lines.length && r5 && r5.bos === true, [r, r5]);
+      for (const n of [NO, NO5]) beklenen('1 kartta uyari yok ' + n, /Müşterinin yazdıkları girilmemiş · Düzelt’e basın/.test(await kart(n)) && /\bheld\b/.test(await kartSinif(n)), await kart(n));
+      beklenen('1 tasarim bekletilmiyor', ayni(p.held.sort(), [[NO, BOS], [NO5, BOS]]) && !p.nos.includes(NO) && !p.nos.includes(NO5), p);
+      beklenen('1 dosya yok', eskiDosya !== 'yok');
+      { const r7 = await kayit(10666000207), r8 = await kayit(10666000208);
+        beklenen('1 paketlenmis kayit isaretlendi', r7 && !!r7.packed && r7.bos === false, r7);
+        beklenen('1 tekrar baskiya alinan paketli kayit isaretlenmedi', r8 && !!r8.packed && r8.tekrar === true && r8.bos === true, r8); }
+      await shot('te1-bos-kayit');
+      await js(`setView('plan')`); await sleep(1500); await shot('te1b-tasarimlari-diz');
+      beklenen('1 dizme ekraninda neden yazmiyor', (await js(`document.querySelector('#view-plan').innerText`)).includes('müşterinin yazdıkları tasarıma girilmemiş'), (await js(`document.querySelector('#view-plan').innerText`)).slice(0, 600));
+
+      // 2) Düzelt: alanlar tasarimin kendisinden okunur (form onizlemesi bos), sirasi formdaki gibi; bos alanlar musterinin mesajindan dolar
+      await js(`setView('trendyol')`); await sleep(800);
+      await tikla(`#tyList [data-tyedit="${NO}"]`); beklenen('2 urun yuklenmedi', await yuklendi(), await metin('#tyItems'));
+      await sleep(500);
+      let al = await alanlar();
+      console.log('2 duzelt            ', JSON.stringify(al), '|', await metin('#tyErr'));
+      beklenen('2 alanlar', ayni(al, [['Lütfen sırt numarası yazın', 'layer-610001', '7', true], ['İsim yazın', 'layer-610004', 'Kaan', true]]), al);
+      beklenen('2 tasarim okunmadi', TIB.tools.some((x) => x.name === 'get-artwork-tool' && x.args.artwork_id === 1510100), TIB.tools.map((x) => x.name));
+      beklenen('2 dugme', (await metin('#tySave')) === 'Kaydet ve dosyayı yenile' && !/yazılacak alan bulunamadı/.test(await metin('#tyItems')), await metin('#tySave'));
+      await shot('te2-duzelt');
+      // zorunlu alan bos birakilamaz
+      await yaz('[data-tyf$="|layer-610004"]', ''); await tikla('#tySave'); await sleep(500);
+      beklenen('2 zorunlu alan', (await metin('#tyErr')) === '“İsim yazın” boş bırakılamaz.' && !(await gizli('#tyBg')) && !uretim().length, await metin('#tyErr'));
+      await yaz('[data-tyf$="|layer-610004"]', 'Kaan');
+      const u0 = uretim().length;
+      await tikla('#tySave'); beklenen('2 kaydedilmedi', await kapandi(), await metin('#tyErr'));
+      await sleep(600);
+      beklenen('2 bildirim', (await tost()) === `#${NO} kaydedildi · baskı dosyası hazırlanıyor (yaklaşık 2 dakika)`, await tost());
+      beklenen('2 teeinblue istegi', uretim().length === u0 + 1 && ayni(uretim()[u0], { campaign_id: 1087500, customization_data: { 'layer-610001': '7', 'layer-610004': 'Kaan' }, variant_id: 7620299, templates: { 1510100: 'template-300100' } }), uretim().slice(u0));
+      // yeni dosya gelene kadar "duzeltilen tasarim hazirlaniyor" diye bekler; gelince dizilecek tasarimlara girer
+      r = await bekle(async () => { const x = await kayit(NO); return x && x.items[0].state === 'sirada' && !x.items[0].old ? x : null; }, 40000, 500);
+      p = await plan();
+      console.log('  duzeldi           ', JSON.stringify(r && { bos: r.bos, satir: r.items[0].lines, durum: r.items[0].state }), JSON.stringify(p));
+      beklenen('2 kayit duzelmedi', r && r.bos === false && ayni(r.items[0].lines, [['Lütfen sırt numarası yazın', '7'], ['İsim yazın', 'Kaan']]), r);
+      beklenen('2 tasarim dizilmiyor', p.nos.includes(NO) && ayni(p.held, [[NO5, BOS]]), p);
+      beklenen('2 siradaki dosya yenilenmedi (isimsiz hali duruyor)', md5(dosya) !== 'yok' && md5(dosya) !== eskiDosya, [eskiDosya, md5(dosya)]);
+      await js(`loadTy()`); await sleep(900);
+      beklenen('2 kartta uyari kaldi', !/girilmemiş/.test(await kart(NO)) && !/\bheld\b/.test(await kartSinif(NO)) && /Lütfen sırt numarası yazın ?7/.test(await kart(NO)) && /İsim yazın ?Kaan/.test(await kart(NO)), await kart(NO));
+      await shot('te3-duzeldi');
+
+      // 3) Degisiklik yapmadan kaydetmek: dosya yenilenmez, bunu acikca soyler
+      await tikla(`#tyList [data-tyedit="${NO}"]`); await yuklendi(); await sleep(400);
+      al = await alanlar();
+      beklenen('3 kayitli degerler', ayni(al, [['Lütfen sırt numarası yazın', 'layer-610001', '7', false], ['İsim yazın', 'layer-610004', 'Kaan', false]]), al);
+      const u1 = uretim().length;
+      await tikla('#tySave'); beklenen('3 kaydedilmedi', await kapandi(), await metin('#tyErr')); await sleep(600);
+      beklenen('3 bildirim', (await tost()) === `#${NO} kaydedildi · tasarım bilgileri değişmediği için baskı dosyası yenilenmedi` && uretim().length === u1, await tost());
+
+      // 3b) Mesaji isim / numara diye okunmayan kayit: alanlar bos gelir (personel yazar); bos birakilirsa kaydedilmez
+      await tikla(`#tyList [data-tyedit="${NO5}"]`); await yuklendi(); await sleep(500);
+      al = await alanlar(); console.log('3b okunmayan mesaj  ', JSON.stringify(al));
+      beklenen('3b alanlar bos gelmedi', ayni(al, [['Lütfen sırt numarası yazın', 'layer-610001', '', false], ['İsim yazın', 'layer-610004', '', false]]), al);
+      await tikla('#tySave'); await sleep(500);
+      beklenen('3b bos alanla kaydedildi', (await metin('#tyErr')) === '“Lütfen sırt numarası yazın” boş bırakılamaz.' && !(await gizli('#tyBg')), await metin('#tyErr'));
+      await yaz('[data-tyf$="|layer-610001"]', '7'); await yaz('[data-tyf$="|layer-610004"]', 'Efe');
+      await tikla('#tySave'); beklenen('3b kaydedilmedi', await kapandi(), await metin('#tyErr'));
+      r5 = await bekle(async () => { const x = await kayit(NO5); return x && x.items[0].state === 'sirada' && !x.items[0].old ? x : null; }, 40000, 500);
+      p = await plan();
+      beklenen('3b kayit duzelmedi', r5 && r5.bos === false && p.nos.includes(NO5) && !p.held.length && ayni(uretim()[uretim().length - 1].customization_data, { 'layer-610001': '7', 'layer-610004': 'Efe' }), [r5, p]);
+
+      // 4) Yeni siparis, eski tip urun: alanlar gelir, mesajdaki isim / numara yazilir
+      const yeni = async (no, q, re) => { await tikla('#btnTyNew'); await sleep(300); await yaz('#tyNo', String(no)); await yaz('.ty-q', q);
+        await bekle(() => js(`${re}.test((document.querySelector('.ty-res') || {}).textContent || '')`), 8000, 200); await tikla('.ty-res'); await yuklendi();
+        await tikla('[data-tysize$="|30x42"]'); await sleep(150); await tikla('[data-tycolor$="|Siyah"]'); await sleep(300); };
+      await yeni(NO2, 'çubuklu', /Çubuklu/);
+      await yaz('#tyName', 'Deniz Kaya'); await yaz('#tyMsg', 'Poyraz 04'); await sleep(700);
+      al = await alanlar(); console.log('4 yeni siparis      ', JSON.stringify(al));
+      beklenen('4 nottan dolmadi', ayni(al, [['Lütfen sırt numarası yazın', 'layer-610001', '04', true], ['İsim yazın', 'layer-610004', 'Poyraz', true]]), al);
+      await tikla('#tySave'); beklenen('4 kaydedilmedi', await kapandi(), await metin('#tyErr'));
+      beklenen('4 teeinblue istegi', ayni(uretim()[uretim().length - 1].customization_data, { 'layer-610001': '04', 'layer-610004': 'Poyraz' }), uretim()[uretim().length - 1]);
+      r = await bekle(async () => { const x = await kayit(NO2); return x && x.items[0].state === 'sirada' ? x : null; }, 40000, 500);
+      beklenen('4 kayit', r && r.bos === false && r.items[0].lines.length === 2, r);
+
+      // 5) Yazilacak alani olmayan urun, musterinin mesaji var: bir kez durdurulur; ikinci basista olusturulur ve bekletilmez
+      await yeni(NO3, 'stadyum gece', /Stadyum Gece/);
+      beklenen('5 alan yok uyarisi', /Bu üründe yazılacak alan bulunamadı\. Ürün kişiselleştirilebiliyorsa \(isim, numara\) kaydetmeyin/.test(await metin('#tyItems')), await metin('#tyItems'));
+      await yaz('#tyMsg', 'isim: Ali numara: 5'); await sleep(500);
+      await shot('te4-alan-yok');
+      const u2 = uretim().length;
+      await tikla('#tySave'); await sleep(600);
+      beklenen('5 ilk basista durmadi', !(await gizli('#tyBg')) && uretim().length === u2 && (await metin('#tyErr')) === 'Müşterinin mesajı var ama tasarıma hiçbir şey yazılmadı; tasarım müşterinin yazdıkları olmadan hazırlanır. Doğrusu buysa düğmeye bir kez daha basın.', await metin('#tyErr'));
+      await shot('te5-onay');
+      // onay o numara icindir: numara degisirse yeniden sorulur
+      await yaz('#tyNo', '10666000206'); await sleep(300); await tikla('#tySave'); await sleep(600);
+      beklenen('5 numara degisince yeniden sorulmadi', !(await gizli('#tyBg')) && uretim().length === u2 && !durum()[10666000206] && /Doğrusu buysa düğmeye bir kez daha basın/.test(await metin('#tyErr')), [await metin('#tyErr'), Object.keys(durum())]);
+      await yaz('#tyNo', String(NO3)); await sleep(300); await tikla('#tySave'); await sleep(600);
+      beklenen('5 eski numaraya donunce yeniden sorulmadi', !(await gizli('#tyBg')) && uretim().length === u2 && !durum()[NO3], await metin('#tyErr'));
+      await tikla('#tySave'); beklenen('5 ikinci basista kaydedilmedi', await kapandi(), await metin('#tyErr'));
+      r = await bekle(async () => { const x = await kayit(NO3); return x && x.items[0].state === 'sirada' ? x : null; }, 40000, 500);
+      p = await plan();
+      console.log('5 alansiz urun      ', JSON.stringify(r && { bos: r.bos, durum: r.items[0].state }), JSON.stringify(p), durum()[NO3].okEmpty);
+      beklenen('5 onaylanan alansiz kayit bekletiliyor', r && r.bos === false && p.nos.includes(NO3) && !p.held.length && durum()[NO3].okEmpty === true, [r, p]);
+      beklenen('5 teeinblue istegi', ayni(uretim()[uretim().length - 1].customization_data, {}), uretim()[uretim().length - 1]);
+      // onay kayitta durur: mesajiyla birlikte yeniden acilip degistirilmeden kaydedilirse yine sorulur (onay eskisinden devralinmaz)
+      await tikla(`#tyList [data-tyedit="${NO3}"]`); await yuklendi(); await sleep(300);
+      await tikla('#tySave'); await sleep(500);
+      beklenen('5 duzeltmede yeniden sorulmadi', !(await gizli('#tyBg')) && /Doğrusu buysa düğmeye bir kez daha basın/.test(await metin('#tyErr')), await metin('#tyErr'));
+      await tikla('#tySave'); beklenen('5 duzeltme kaydedilmedi', await kapandi(), await metin('#tyErr')); await sleep(500);
+      beklenen('5 duzeltmeden sonra onay kayboldu', durum()[NO3].okEmpty === true && (await kayit(NO3)).bos === false, durum()[NO3]);
+
+      // 6) Yazilacak alani olmayan urun, musteri bir sey yazmamis (kisisellestirilmeyen urun): sorulmadan olusturulur, bekletilmez
+      await yeni(NO4, 'stadyum gece', /Stadyum Gece/);
+      const u3 = uretim().length;
+      await tikla('#tySave'); beklenen('6 mesajsiz alansiz urun ilk basista kaydedilmedi', await kapandi(), await metin('#tyErr'));
+      r = await bekle(async () => { const x = await kayit(NO4); return x && x.items[0].state === 'sirada' ? x : null; }, 40000, 500);
+      p = await plan();
+      console.log('6 mesajsiz          ', JSON.stringify(r && { bos: r.bos, durum: r.items[0].state }), JSON.stringify(p), durum()[NO4].okEmpty);
+      beklenen('6 mesajsiz alansiz kayit', r && r.bos === false && p.nos.includes(NO4) && !p.held.length && uretim().length === u3 + 1 && !('okEmpty' in durum()[NO4]), [r, p, durum()[NO4]]);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
