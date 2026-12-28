@@ -9,6 +9,7 @@ contextBridge.exposeInMainWorld('api', {
   checkNow: () => ipcRenderer.invoke('check-now'),
   build: (force) => ipcRenderer.invoke('build', force),
   sheetRelay: (p) => ipcRenderer.invoke('sheet-relay', p),
+  sheetsReset: () => ipcRenderer.invoke('sheets-reset'),
   printerMode: (m) => ipcRenderer.invoke('printer-mode', m),
   autoPrintStatus: () => ipcRenderer.invoke('auto-print-status'),
   autoPrintCheck: (o) => ipcRenderer.invoke('auto-print-check', o),

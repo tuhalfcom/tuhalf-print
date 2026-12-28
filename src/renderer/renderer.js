@@ -339,6 +339,9 @@ async function loadSheets() {
   const unprinted = SHEETS.filter((s) => !s.printedAt), toPrint = unprinted.filter((s) => !(s.meta && s.meta.direct));
   $('#btnPrintAll').disabled = !toPrint.length || !!STATUS.job;
   $('#btnPrintAll').lastChild.textContent = toPrint.length ? `Basılmamışları bas (${toPrint.length})` : 'Basılmamışları bas';
+  // Hepsini yeniden diz: yalnizca "Basilacaklar"da; basilmamis sayfa yoksa ya da bir is surerken kapali
+  $('#btnSheetsReset').classList.toggle('hidden', SHEET_TAB === 'done');
+  $('#btnSheetsReset').disabled = !unprinted.length || !!STATUS.job || RESETTING;
   $('#sheetsCount').textContent = unprinted.length;
   $('#sheetsCount').classList.toggle('hidden', !unprinted.length);
   renderPlanGo();
@@ -362,7 +365,7 @@ document.addEventListener('click', async (e) => {
   const r = t.dataset.relay ? await window.api.sheetRelay(t.dataset.relay) : await window.api.printerMode(t.dataset.pmode);
   t.disabled = false;
   if (r && r.error) toast(r.error, true);
-  else if (r && r.failed && r.failed.length) toast(`Yeniden dizilemeyen sayfa: ${r.failed.join(', ')}`, true);
+  else if (r && r.failed && r.failed.length) toast(`Yeniden dizilemedi: ${(r.why && r.why.length ? r.why : r.failed).join(' · ')}`, true);
   else if (r && r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın.`);
   else if (t.dataset.pmode && r && r.ok) { const pr = ((PLAN && PLAN.allPrinters) || []).find((x) => x.id === t.dataset.pmode); toast(pr ? `Bundan sonra tüm ebatlar ${pr.name} için dizilir.` : 'Tasarımlar ebadına göre iki yazıcıya dağıtılır.'); }
   refreshAll();
@@ -384,10 +387,15 @@ function renderLab(p) {
 const handMsg = (r) => {
   const l = (a) => a.map((n) => '#' + n).join(', '), on = Object.entries(r.onSheet || {}), msg = [];
   if ((r.ok || []).length) msg.push(r.ok.length > 6 ? `${r.ok.length} sipariş basıldı işaretlendi` : `Basıldı işaretlendi: ${l(r.ok)}`);
+  // Elle basilan siparis hazir sayfadaydi: sayfa basildi isaretlendi ya da bozuldu (kalan tasarimlar yeniden dizilir)
+  if ((r.sheetsMarked || []).length) msg.push(`${r.sheetsMarked.join(', ')} “Baskı al”da basıldı işaretlendi`);
+  if ((r.sheetsUndone || []).length) msg.push(`${r.sheetsUndone.join(', ')} bozuldu, kalan tasarımlar yeniden dizilecek`);
+  if ((r.sheetsFailed || []).length) msg.push(`${r.sheetsFailed.join(', ')} bozulamadı`);
+  if (r.sheetError) msg.push(r.sheetError);
   for (const [n, s] of on) msg.push(`#${n} hazır sayfada (${s.join(', ')}): “Baskı al” ekranından işaretleyin`);
   if ((r.missing || []).length) msg.push(`Dosyası bulunamadı: ${l(r.missing)}`);
   if ((r.kept || []).length) msg.push(r.kept.length > 6 ? `${r.kept.length} sipariş dizilecek` : `Dizilecek: ${l(r.kept)}`);
-  toast(msg.join(' · ') || 'İşaretlenecek sipariş yok', !!(on.length || (r.missing || []).length));
+  toast(msg.join(' · ') || 'İşaretlenecek sipariş yok', !!(on.length || (r.missing || []).length || (r.sheetsFailed || []).length || r.sheetError));
 };
 async function resolveLab(keepAll) {
   const lab = (PLAN && PLAN.labeled) || [];
@@ -450,7 +458,7 @@ $('#byNoForm').onsubmit = async (e) => {
   renderByNo(r);
   if (r.error) return toast(r.error, true);
   const ok = r.rows.filter((x) => x.state === 'ok' || x.state === 'tekrar'), bad = r.rows.filter((x) => x.state === 'hata'), wait = r.rows.filter((x) => x.state === 'sayfada');
-  el.value = bad.map((x) => x.no).join(', ');   // indirilemeyen numara kutuda kalir: duzeltilip yeniden denenebilir
+  el.value = bad.map((x) => x.ref || x.no).join(', ');   // indirilemeyen numara (yazildigi gibi, or. 3215-2) kutuda kalir: duzeltilip yeniden denenebilir
   toast(ok.length ? `${ok.length} siparişin tasarımı dizilecek tasarımlara eklendi` + (bad.length ? ` · ${bad.length} sipariş indirilemedi` : '')
     : bad.length ? 'İndirilemedi; nedeni numaranın yanında yazıyor' : wait.length ? 'Tasarım zaten bir sayfada basılmayı bekliyor' : 'Vazgeçildi', !ok.length && !!bad.length);
   refreshAll();
@@ -537,6 +545,7 @@ $('#noteDelete').onclick = async () => {
 };
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('#noteBg').classList.contains('hidden') && $('#askBg').classList.contains('hidden')) { e.stopPropagation(); closeNote(); } }, true);
 let SHEET_TAB = 'todo';
+let RESETTING = false;   // "Hepsini yeniden diz" surerken (onay penceresi dahil) dugme kapali kalir; araya giren yenileme acmaz
 var KGO_HOLD = false;   // ana ekrandan belirli bir sekmeyle gelinince Kargo fişleri 'Tüm siparişler'e dönmesin
 // Sayfadaki siparisler: tasarim basilinca fisi hemen pesine basmak icin her siparisin fis dugmesi
 function sheetOrders(m) {
@@ -592,6 +601,7 @@ function sheetCard(s) {
         <button class="btn small ps" data-ps="${esc(s.path)}" title="PSD dosyasını Photoshop'ta aç">Photoshop'ta aç</button>
         <button class="btn ghost small" data-show="${esc(s.path)}" title="Klasörde göster">Klasörde göster</button>`}
         <button class="btn ghost small${s.printedAt ? ' done' : ''}" data-mark="${esc(s.path)}" data-on="${s.printedAt ? '' : '1'}" title="${s.printedAt ? 'Basılmadı olarak işaretle' : 'Photoshop\'tan elle bastıysanız işaretleyin'}">${s.printedAt ? '✓ Basıldı' : 'Basıldı işaretle'}</button>
+        ${!s.printedAt && m && !m.direct ? `<button class="btn ghost small wide" data-relay="${esc(s.path)}" title="Sayfayı bozar; tasarımları, dizilmeyi bekleyenlerle birlikte yeniden dizilir. Yarı boş sayfaya tasarım eklemek için kullanın.">Yeniden diz</button>` : ''}
       </div>
     </div>`;
   }
@@ -1507,6 +1517,23 @@ $('#btnRedownload').onclick = async () => {
   } finally { b.disabled = false; b.textContent = 'Yeniden indir'; }
 };
 $('#btnPrintAll').onclick = () => doPrint(SHEETS.filter((s) => !s.printedAt).map((s) => s.path).reverse());
+// Hepsini yeniden diz: basilmamis sayfalarin hepsi bozulur, tasarimlari yeniden dizilir. Onay ve bozulamayan sayfalarin
+// aciklamasi ana surecte programin kendi penceresiyle gosterilir; burada yalnizca sonuc bildirilir.
+$('#btnSheetsReset').onclick = async () => {
+  RESETTING = true; $('#btnSheetsReset').disabled = true;
+  let r;
+  try { r = await window.api.sheetsReset(); } catch (e) { r = { error: e.message }; } finally { RESETTING = false; }
+  if (r && r.error) toast(r.error, true);
+  else if (r && !r.canceled) {
+    const kalan = (r.kept || 0) + ((r.failed || []).length);
+    if (r.count) toast(`${r.count} sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın.${kalan ? ` ${kalan} sayfa yerinde kaldı.` : ''}`);
+    else if (kalan) toast(`Sayfalar bozulamadı; ${kalan} sayfa yerinde kaldı.`, true);
+    else toast('Bozulacak sayfa kalmamış.');   // onay beklerken sayfalar baska bilgisayarda basildi isaretlendi
+  }
+  $('#btnSheetsReset').lastChild.textContent = 'Hepsini yeniden diz';
+  await refreshAll();
+};
+window.api.on('sheets-resetting', () => { $('#btnSheetsReset').lastChild.textContent = 'Bozuluyor…'; });
 $('#btnSettings').onclick = () => openDrawer(true);
 $('#btnCloseSettings').onclick = $('#drawerBg').onclick = () => openDrawer(false);
 $('#btnSave').onclick = async () => {
@@ -1661,8 +1688,11 @@ async function openOrder(no) {
   // baski dosyalari (buyuk onizleme solda)
   parts.push(sec(`Baskı dosyaları (${d.files.length})`, d.files.length ? `<div class="od-files">${d.files.map((f, i) => `<button class="od-file" data-odfocus="${i}"><b>${esc(f.size || '?')}</b> ${esc(colorLabel(f.color) || '')}${f.qty > 1 ? ` · ${f.qty} adet` : ''}<span>${f.status === 'arranged' ? 'sayfaya dizildi' : 'dizilmeyi bekliyor'}</span></button>`).join('')}</div>` : '<div class="muted small">Bu siparişin dosyası inmemiş. “Dosyayı yeniden indir” ile deneyin.</div>'));
   const multi = d.files.length > 1;
+  // Cok urunlu sipariste tek tasarim yeniden indirilebilir (yanlis kesilen, bozulan baski): sira, dosya adindaki Urun-N
+  const pieceBtn = (f) => (!T && !f.note && f.urun > 0 && d.files.filter((x) => !x.note && x.urun > 0).length > 1
+    ? `<button class="btn ghost small" data-odpiece="${no}-${f.urun}" title="Baskısı bozulan ya da yanlış kesilen tek tasarım için: “Numarayla indir”e ${no}-${f.urun} yazmakla aynıdır. Daha önce basıldıysa sorulur; öteki tasarımlar yeniden basılmaz.">Yalnızca bunu yeniden indir</button>` : '');
   $('#odPreview').className = 'od-preview' + (multi ? ' is-multi' : '') + (d.files.length ? '' : ' empty');
-  $('#odPreview').innerHTML = d.files.length ? d.files.map((f, i) => `<figure class="od-art" id="odArt${i}"><div class="od-sheet"><img src="${window.api.fileUrl(f.preview || f.thumb || f.path)}" alt="${esc(f.name)}" decoding="async"></div><figcaption><b>${esc(f.size || '?')} ${esc(f.color || '')}</b><span>${esc(f.name)}</span><button class="btn ghost small" data-show="${esc(f.path)}">Klasörde göster</button></figcaption></figure>`).join('')
+  $('#odPreview').innerHTML = d.files.length ? d.files.map((f, i) => `<figure class="od-art" id="odArt${i}"><div class="od-sheet"><img src="${window.api.fileUrl(f.preview || f.thumb || f.path)}" alt="${esc(f.name)}" decoding="async"></div><figcaption><b>${esc(f.size || '?')} ${esc(f.color || '')}</b><span>${esc(f.name)}</span><button class="btn ghost small" data-show="${esc(f.path)}">Klasörde göster</button>${pieceBtn(f)}</figcaption></figure>`).join('')
     : '<div class="od-none"><b>Tasarım dosyası yok</b><span>Sipariş gelince ya da “Dosyayı yeniden indir” ile burada görünür.</span></div>';
   if (d.sheets.length) parts.push(sec('Baskı sayfaları', d.sheets.map((x) => `<div class="od-line"><span>${esc(dayLabel(x.folder))} · <b>${esc(x.sheet)}</b></span>${x.printedAt ? `<span class="chip printed">Basıldı ${fmtTime(x.printedAt)}${x.printedBy ? ' · ' + esc(x.printedBy) : ''}</span>` : '<span class="chip ready">Basılmadı</span>'}</div>`).join('')));
   // kargo
@@ -1727,6 +1757,19 @@ $('#odBody').addEventListener('click', async (e) => {
     const r = await window.api.labelsOpen(kind, [id]);
     if (r && r.error) toast(r.error, true);
   }
+});
+// Siparis panelinde tek tasarimi yeniden indir: "Numarayla indir"e 3215-2 yazmakla ayni akis (daha once basildiysa sorulur)
+$('#odPreview').addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-odpiece]');
+  if (!b || b.disabled) return;
+  const ref = b.dataset.odpiece, no = ref.split('-')[0];
+  b.disabled = true; b.textContent = 'İndiriliyor…';
+  let r;
+  try { r = await window.api.byNo(ref); } catch (err) { r = { error: String(err.message || err) }; }
+  const row = ((r && r.rows) || [])[0];
+  toast(r.error ? r.error : row ? `#${row.no} · ${row.text}` : 'İndirilemedi', !!r.error || !row || row.state === 'hata');
+  if (OD_NO) openOrder(no);
+  refreshAll();
 });
 // tablolardan ac: goz simgesi ya da satira tikla
 document.addEventListener('click', (e) => {

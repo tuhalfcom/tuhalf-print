@@ -65,4 +65,33 @@ const noteNames = (orderNo) => [NOTE_SIZE, ...NOTE_SIZES_OLD].map((sz) => noteNa
 const isNote = (x) => String((x && typeof x === 'object' ? x.color : x) || '').toLowerCase() === 'notkarti';
 const isNoteName = (fileName) => isNote(parseName(String(fileName || '')));
 
-module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE, NOTE_TAG, NOTE_SIZE, NOTE_SIZES_OLD, noteName, noteNames, isNote, isNoteName };
+// "Numarayla indir" kutusuna yazilanlar: "3215" butun siparis, "3215-2" yalnizca 2. tasarim (dosya adindaki Urun-2).
+// Tireden (ya da egik cizgiden) sonraki sayi 1..MAX_PIECE arasindaysa tasarim sirasidir; degilse ayri bir siparis
+// numarasidir ("3155-3215" eskiden oldugu gibi iki siparis). Ayni siparis hem butun hem tek tasarim olarak yazildiysa
+// butunu gecerlidir. Sonuc yazilis sirasiyla doner: [{ no, only: null | [1 tabanli, sirali tasarim siralari] }]
+const MAX_PIECE = 30;
+function parseOrderRefs(text) {
+  const by = new Map();
+  const add = (no, k) => {
+    if (!(Number.isInteger(no) && no > 0)) return;
+    if (!by.has(no)) by.set(no, k ? new Set([k]) : null);
+    else if (!k) by.set(no, null);
+    else if (by.get(no)) by.get(no).add(k);
+  };
+  for (const m of String(text == null ? '' : text).matchAll(/(\d+)(?:\s*[-/]\s*(\d+))?/g)) {
+    const a = Number(m[1]), b = m[2] == null ? null : Number(m[2]);
+    if (b == null) add(a, 0);
+    else if (b >= 1 && b <= MAX_PIECE) add(a, b);
+    else { add(a, 0); add(b, 0); }
+  }
+  return [...by].map(([no, set]) => ({ no, only: set ? [...set].sort((x, y) => x - y) : null }));
+}
+// Sirasi yazilan tasarimlar siparistekilerle karsilastirilir: pick = indirilecek tasarimlarin 0 tabanli yerleri
+// (null: butun siparis), bad = sipariste olmayan siralar
+function pickPieces(only, count) {
+  if (!only || !only.length) return { pick: null, bad: [] };
+  const bad = only.filter((k) => !(k >= 1 && k <= count)), ok = only.filter((k) => k >= 1 && k <= count);
+  return { pick: bad.length || ok.length >= count ? null : ok.map((k) => k - 1), bad };
+}
+
+module.exports = { toAscii, toTitle, sizeAndColor, buildName, parseName, NAME_RE, NOTE_TAG, NOTE_SIZE, NOTE_SIZES_OLD, noteName, noteNames, isNote, isNoteName, parseOrderRefs, pickPieces, MAX_PIECE };

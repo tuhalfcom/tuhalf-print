@@ -80,9 +80,9 @@
         </form>
         <form class="sor-add hand-add" id="byNoForm" autocomplete="off">
           <b>Numarayla indir</b>
-          <input id="byNoNos" inputmode="numeric" placeholder="Sipariş numaraları (ör. 3155, 3215)" />
+          <input id="byNoNos" placeholder="Sipariş numaraları (ör. 3155, 3215 · tek tasarım: 3215-2)" />
           <button class="btn" type="submit">Tasarımını indir</button>
-          <span class="muted small by-note">Tasarımı eksik kalan, baskısı bozulan ya da kırık, kayıp giden sipariş için. Daha önce basılmış sipariş önce sorulur.</span>
+          <span class="muted small by-note">Tasarımı eksik kalan, baskısı bozulan ya da kırık, kayıp giden sipariş için. Çok ürünlü siparişte yalnızca bir tasarım için sırasını ekleyin: <b>3215-2</b> ikinci tasarımı indirir. Daha önce basılmış sipariş önce sorulur.</span>
           <div class="hand-pick hidden" id="byNoResult"></div>
         </form>
         <div class="waiting held hidden" id="adrBox">
@@ -111,7 +111,7 @@
       <header class="page-head">
           <div class="page-icon green"><svg viewBox="0 0 24 24"><path d="M6 9V3h12v6"/><rect x="6" y="14" width="12" height="7" rx="1"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg></div>
           <div class="page-titles"><h1>Baskı al</h1><p>Photoshop’ta hazırlanan baskı sayfaları. Kontrol edip basın.</p></div>
-          <div class="page-actions"><div class="seg" id="sheetTab"><button data-t="todo" class="active">Basılacaklar</button><button data-t="done">Basılanlar</button></div><button class="btn primary" id="btnPrintAll" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Basılmamışları bas</span></button></div>
+          <div class="page-actions"><div class="seg" id="sheetTab"><button data-t="todo" class="active">Basılacaklar</button><button data-t="done">Basılanlar</button></div><button class="btn" id="btnSheetsReset" disabled title="Basılmamış sayfaların hepsini bozar; tasarımları, dizilmeyi bekleyenlerle birlikte yeniden dizilir. Basılanlara dokunmaz."><svg viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>Hepsini yeniden diz</button><button class="btn primary" id="btnPrintAll" disabled><svg viewBox="0 0 24 24"><path d="M6 9V2h12v7"/><rect x="6" y="14" width="12" height="8"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/></svg><span>Basılmamışları bas</span></button></div>
         </header>
       <!-- Yazici secimi burada da var: rulo baski sirasinda biter, secim "Tasarimlari diz"e gitmeden yapilir -->
       <div class="pmode hidden" id="pMode2"><b>Yazıcı</b><div class="seg" id="pModeSeg2"></div><span class="muted small" id="pModeNote2"></span><button class="btn small hidden" id="pModeGo" data-view="plan"></button></div>

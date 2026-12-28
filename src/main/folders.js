@@ -214,30 +214,58 @@ function filesOfOrders(root, match) {
   return out;
 }
 
-// Hazirlanmis (basilmamis) sayfayi bozar: tasarimlari baski sirasina geri koyar, PSD'yi kaldirir.
-// skip(no): geri konmayacak siparis (iptal). arranged yerinde guncellenir. .json durur: ayni sayfa numarasi tekrar kullanilmaz.
-async function undoSheet(root, sheet, arranged, skip, remove) {
+// Tasarim dosyalarinin yeri (ad -> { path, done }); done: _Dizildi'de duruyor (bir sayfaya dizilmis). Sirada duran dosya
+// her zaman _Dizildi'dekinin onune gecer. Birden cok sayfa bozulurken bir kez kurulur: klasorler her sayfa icin yeniden
+// taranmaz, undoSheet dosya tasidikca gunceller.
+function fileIndex(root) {
+  const where = new Map();
+  for (const f of listDayFolders(root)) for (const d of workDirs(f.path)) {
+    for (const x of listImages(path.join(d, '_Dizildi'))) if (!where.has(x.name)) where.set(x.name, { path: x.path, done: true });
+    for (const x of listImages(d)) where.set(x.name, { path: x.path, done: false });
+  }
+  return where;
+}
+// Sayfa bozulursa siraya donecek dosyalar (ad -> sayfadaki adet) ve klasorde bulunamayanlar. skip(no): geri konmayacak
+// siparis (iptal). Tesekkur kartinin dosyasi yoktur; not karti bir baski dosyasidir, o da doner.
+function undoNeeds(sheet, skip, where) {
   const need = new Map();
   for (const it of (sheet.meta && sheet.meta.items) || []) {
     if (it.card || !it.fileName || skip(Number(it.order))) continue;
     need.set(it.fileName, (need.get(it.fileName) || 0) + 1);
   }
-  const where = new Map();
-  for (const f of listDayFolders(root)) for (const d of workDirs(f.path)) {
-    for (const x of listImages(path.join(d, '_Dizildi'))) if (need.has(x.name) && !where.has(x.name)) where.set(x.name, { path: x.path, done: true });
-    for (const x of listImages(d)) if (need.has(x.name)) where.set(x.name, { path: x.path, done: false });
-  }
-  const missing = [...need.keys()].filter((n) => !where.has(n));
+  return { need, missing: [...need.keys()].filter((n) => !where.has(n)) };
+}
+// Hazirlanmis (basilmamis) sayfayi bozar: tasarimlari baski sirasina geri koyar, PSD'yi kaldirir.
+// skip(no): geri konmayacak siparis (iptal). arranged yerinde guncellenir. .json durur: ayni sayfa numarasi tekrar kullanilmaz.
+// Ya hep ya hic: once dosyalar siraya alinir, sonra sayfa kaldirilir. Yarida kalirsa (dosya baska programda acik, ag
+// koptu) alinanlar yerine geri konur, sayfa oldugu gibi kalir ve hata firlatilir; boylece hicbir tasarim "dizildi"
+// gorunup sayfasiz kalmaz (o tasarim bir daha basilmazdi).
+async function undoSheet(root, sheet, arranged, skip, remove, where = fileIndex(root)) {
+  const { need, missing } = undoNeeds(sheet, skip, where);
   if (missing.length || !sheet.meta) return { ok: false, missing };
-  if (sheet.meta.direct) { const js = sheet.path.replace(/\.psd$/i, '.json'); fs.writeFileSync(js, JSON.stringify({ ...sheet.meta, undone: true })); META_CACHE.delete(js); }
-  else await remove(sheet.path);
+  const moved = [];
+  try {
+    for (const name of need.keys()) {
+      const w = where.get(name);
+      if (!w.done) continue;
+      const to = path.join(path.dirname(path.dirname(w.path)), name);
+      try { fs.renameSync(w.path, to); } catch (e) { throw new Error(`${name} sıraya alınamadı (${e.code || e.message}); başka bir programda açıksa kapatın`); }
+      moved.push({ name, from: w.path, to });
+    }
+    if (sheet.meta.direct) { const js = sheet.path.replace(/\.psd$/i, '.json'); fs.writeFileSync(js, JSON.stringify({ ...sheet.meta, undone: true })); META_CACHE.delete(js); }
+    else { try { await remove(sheet.path); } catch (e) { throw new Error(`sayfa dosyası kaldırılamadı (${e.code || e.message}); Photoshop’ta açıksa kapatın`); } }
+  } catch (e) {
+    // Geri konamayan dosya sirada kalir (yeri de oyle kaydedilir); sayfa yine de durur
+    for (const m of moved.reverse()) { try { fs.renameSync(m.to, m.from); } catch { where.set(m.name, { path: m.to, done: false }); } }
+    throw e;
+  }
   for (const [name, n] of need) {
     const w = where.get(name), info = parseName(name);
     const left = (w.done ? (info && info.qty) || 1 : arranged[name] || 0) - n;
-    if (w.done) fs.renameSync(w.path, path.join(path.dirname(path.dirname(w.path)), name));
     if (left > 0) arranged[name] = left; else delete arranged[name];
   }
+  for (const m of moved) where.set(m.name, { path: m.to, done: false });
   return { ok: true, restored: need.size, missing: [] };
 }
 
-module.exports = { pickSheets, fileTimes, staleOrders, filesOfOrders, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };
+module.exports = { pickSheets, fileTimes, staleOrders, filesOfOrders, fileIndex, undoNeeds, undoSheet, orderPieces, sizeDirName, workDirs, dayFolderName, orderDayFolderName, listDayFolders, listImages, listOrders, pendingItems, listSheets, sheetIndex, nextSheetNo, moveToArranged, pad };

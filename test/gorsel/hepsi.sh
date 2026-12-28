@@ -36,4 +36,7 @@ kos "trendyol (token yok)"  H_SCEN=trendyol H_NOTOKEN=1
 kos "sag tik menusu"        H_SCEN=sagtik
 kos "A4 etiket kagidi"      H_SCEN=a4
 kos "adresi hatali siparis"  H_SCEN=adres
+kos "hepsini yeniden diz"    H_SCEN=sifirla
+kos "elle basilan / yeniden diz" H_SCEN=elle
+kos "tek tasarim indir"      H_SCEN=parca
 exit $kotu

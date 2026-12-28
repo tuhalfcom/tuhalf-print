@@ -180,6 +180,7 @@ body.mac .titlebar { padding-left: 80px; }
 .sheet-info { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .sheet-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .sheet-actions .btn { min-width: 0; padding: 0 8px; overflow: hidden; text-overflow: ellipsis; }
+.sheet-actions .btn.wide { grid-column: 1 / -1; }   /* Yeniden diz: iki sutunu kaplar */
 .sheet-actions .btn.ps { background: rgba(49, 168, 255, .12); border-color: rgba(49, 168, 255, .4); color: #9fd3ff; }
 
 /* ---------- Ortak: segment, anahtar, tablo, rozetler ---------- */
@@ -646,7 +647,7 @@ body { font: 13.5px/1.5 "Plex", "Segoe UI", system-ui, sans-serif; letter-spacin
 .od-sheet { background: #fff; padding: 10px; border-radius: 3px; box-shadow: 0 18px 40px rgba(0, 0, 0, .45); display: flex; }
 .od-sheet img { display: block; max-width: 100%; max-height: calc(100vh - 210px); object-fit: contain; }
 .od-preview.is-multi .od-sheet img { max-height: 62vh; }
-.od-art figcaption { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 12.5px; }
+.od-art figcaption { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 10px; color: var(--muted); font-size: 12.5px; }
 .od-art figcaption b { color: var(--text); font-weight: 600; }
 .od-none { margin: auto; text-align: center; display: flex; flex-direction: column; gap: 6px; color: var(--muted); }
 .od-none b { color: var(--text); font-size: 15px; }

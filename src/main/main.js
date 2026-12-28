@@ -16,7 +16,7 @@ const F = require('./folders');
 const { packAll } = require('./packer');
 const PS = require('./photoshop');
 const { createUpdater } = require('./updater');
-const { parseName, noteName, noteNames, isNote, NOTE_SIZE, buildName } = require('./naming');
+const { parseName, noteName, noteNames, isNote, NOTE_SIZE, buildName, parseOrderRefs, pickPieces } = require('./naming');
 const K = require('./kargo');
 const Shared = require('./shared');
 const Kod = require('./kod');
@@ -685,17 +685,18 @@ async function relaySheets(list) {
     purging = true;
     syncShared();
     const arranged = { ...(state.data.arranged || {}) };
-    let ok = 0; const failed = [];
+    const where = F.fileIndex(root);   // dosyalarin yeri bir kez okunur: cok sayfa bozulurken klasorler her sayfa icin taranmaz
+    let ok = 0; const failed = [], why = [];
     for (const s of list) {
       if ((state.data.printed || {})[s.path]) continue;
       try {
-        const r = await F.undoSheet(root, s, arranged, isCancelled, trash);
+        const r = await F.undoSheet(root, s, arranged, isCancelled, trash, where);
         if (r.ok) { ok++; log('ok', `${s.name} bozuldu, ${r.restored} dosya yeniden dizilecek.`); }
-        else { failed.push(s.name); log('warn', `${s.name} yeniden dizilemedi: kaynak dosya bulunamadı (${r.missing.join(', ') || 'sayfa bilgisi yok'}).`); }
-      } catch (e) { failed.push(s.name); log('error', `${s.name} yeniden dizilemedi: ${e.message}`); }
+        else { const w = r.missing.length ? `kaynak dosya bulunamadı (${r.missing.join(', ')})` : 'sayfa bilgisi yok'; failed.push(s.name); why.push(`${s.name}: ${w}`); log('warn', `${s.name} yeniden dizilemedi: ${w}.`); }
+      } catch (e) { failed.push(s.name); why.push(`${s.name}: ${e.message}`); log('error', `${s.name} yeniden dizilemedi: ${e.message}`); }
     }
     state.data.arranged = arranged; state.data.arrangedAt = Date.now(); state.save(); syncShared();
-    return { ok: true, count: ok, failed };
+    return { ok: true, count: ok, failed, why };
   } finally { purging = false; Shared.unlock(root, 'sayfa-hazirlama', stationName()); send('refresh'); }
 }
 const RELAY_NOTE = "Bu sayfalar Photoshop'ta açıksa kapatın, eskisini basmayın. Elle bastığınız sayfa varsa önce “Basıldı işaretle” yapın; yoksa tasarımları ikinci kez basılır.";
@@ -707,6 +708,53 @@ ipcMain.handle('sheet-relay', async (_e, p) => {
       message: `${s.name} bozulup tasarımları yeniden dizilsin mi? İptal edilen siparişler geri konmaz.`, detail: RELAY_NOTE });
     if (c.response !== 1) return { canceled: true };
     return await relaySheets([s]);
+  } catch (e) { return { error: e.message }; }
+});
+// "Baski al" > Hepsini yeniden diz: hazirlanmis ama basilmamis butun sayfalar bozulur, tasarimlari (dizilmeyi bekleyenlerle
+// birlikte) yeniden dizilmek uzere "Tasarimlari diz"e doner. Basilan sayfalara, "basildi" isaretlerine ve indirilen
+// dosyalara dokunulmaz. Tasarim dosyasi klasorde bulunmayan sayfa bozulmaz (bozulursa o tasarim kaybolurdu): yerinde
+// kalir, onayda soylenir. Tek sayfa icin sayfa kartindaki "Yeniden diz" ayni isi yapar (sheet-relay).
+const bySheet = (a) => [...a].sort((x, y) => x.localeCompare(y, 'tr', { numeric: true }));   // Sayfa-09, Sayfa-10, Sayfa-12 …
+const shortList = (a, max = 6) => bySheet(a).slice(0, max).join('\n') + (a.length > max ? `\n… ve ${a.length - max} sayfa daha` : '');
+ipcMain.handle('sheets-reset', async () => {
+  try {
+    if (status.job || purging) return { error: 'Şu an bir işlem sürüyor, bitince tekrar deneyin.' };
+    const root = downloadDir();
+    if (!root || !fs.existsSync(root)) return { error: 'İndirme klasörü bulunamadı.' };
+    syncShared();   // baska bilgisayarda "basildi" isaretlenen sayfa basilmamis sayilmasin
+    const list = F.listSheets(root).filter((s) => !(state.data.printed || {})[s.path]);
+    if (!list.length) return { error: 'Yeniden dizilecek sayfa yok: basılmamış sayfa bulunmuyor.' };
+    const where = F.fileIndex(root), can = [], cant = [];
+    for (const s of list) {
+      const miss = F.undoNeeds(s, isCancelled, where).missing;
+      if (s.meta && !miss.length) can.push(s); else cant.push(`${s.name}: ${miss.length ? 'tasarım dosyası klasörde yok (' + miss.join(', ') + ')' : 'içindeki tasarımlar bilinmiyor (bilgi dosyası yok)'}`);
+    }
+    const kept = cant.length ? `${cant.length} sayfa yerinde kalır, bozulamıyor:\n${shortList(cant)}` : '';
+    if (!can.length) {
+      await ask({ type: 'warning', title: 'Hepsini yeniden diz', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Tamam'],
+        message: `Basılmamış ${list.length} sayfa bozulamıyor.`,
+        detail: shortList(cant) + '\nBozulursa tasarımı kaybolur, bu yüzden yerinde bırakıldı. Sayfayı basabilir, basıldıysa “Basıldı işaretle” yapabilirsiniz.' });
+      return { canceled: true };
+    }
+    // "baski" sayfa kartlarindaki gibi sayilir: tesekkur karti baski degildir, not karti ayri soylenir; iptal edilen siparis geri konmaz
+    const items = can.flatMap((s) => s.meta.items || []).filter((i) => !i.card && i.fileName);
+    const back = items.filter((i) => !isCancelled(Number(i.order))), n = back.filter((i) => !i.note).length, notes = back.length - n;
+    const gone = new Set(items.filter((i) => isCancelled(Number(i.order))).map((i) => Number(i.order))).size;
+    const what = [n ? `${n} baskı` : '', notes ? `${notes} not kartı` : ''].filter(Boolean).join(' ve ');
+    const c = await ask({ type: 'warning', title: 'Hepsini yeniden diz', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Hepsini yeniden diz'],
+      message: `Basılmamış ${can.length} sayfa bozulacak` + (what ? `; içindeki ${what} yeniden dizilmek üzere “Tasarımları diz”e dönecek.` : '; geri dönecek baskı yok.'),
+      detail: [kept, gone ? `İptal edilen ${gone} siparişin baskısı geri konmaz.` : '', 'Basılanlar listesi, “basıldı” işaretleri ve indirilen dosyalar değişmez.', RELAY_NOTE].filter(Boolean).join('\n') });
+    if (c.response !== 1) return { canceled: true };
+    send('sheets-resetting', can.length);   // ekranda dugme "Bozuluyor…" olur (cok sayfada birkac saniye surebilir)
+    const r = await relaySheets(can);
+    if (r.count) log('ok', `Basılmamış sayfaların hepsi yeniden dizilecek: ${r.count} sayfa bozuldu; tasarımları “Tasarımları diz” ekranında.`);
+    if (cant.length) log('warn', `${cant.length} sayfa bozulamadı, yerinde kaldı: ${bySheet(cant).join('; ')}.`);
+    if (r.failed.length) {
+      await ask({ type: 'warning', title: 'Bozulamayan sayfa var', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Tamam'],
+        message: `${r.failed.length} sayfa bozulamadı, “Baskı al”da duruyor.`,
+        detail: shortList(r.why) + '\nBu sayfalar ve tasarımları olduğu gibi duruyor. Sorunu giderince yeniden deneyebilirsiniz.' });
+    }
+    return { ok: true, count: r.count, failed: r.failed, kept: cant.length };
   } catch (e) { return { error: e.message }; }
 });
 ipcMain.handle('printer-mode', async (_e, mode) => {
@@ -1242,7 +1290,7 @@ ipcMain.handle('order-info', async (_e, no) => {
       const seen = new Set();
       for (const g of F.listOrders(root, 90, true)) for (const f of g.files) {
         if (!f.info || f.info.order !== no) continue;
-        out.files.push({ name: f.name, path: f.path, folder: g.name, size: f.info.size, color: f.info.color, qty: f.info.qty, status: f.status, note: isNote(f.info) });
+        out.files.push({ name: f.name, path: f.path, folder: g.name, size: f.info.size, color: f.info.color, qty: f.info.qty, urun: f.info.urun || 0, status: f.status, note: isNote(f.info) });
         for (const sh of idx.get(f.name) || []) if (!seen.has(sh.path)) { seen.add(sh.path); out.sheets.push({ ...sh, printedBy: (state.data.printedBy || {})[sh.path] || '' }); }
       }
     }
@@ -1275,8 +1323,15 @@ ipcMain.handle('redownload-one', (_e, no) => {
 // kargo kayboldu): siparis yeniden paketlenene kadar acik sayilir.
 const gunAy = (t) => { const d = new Date(t); return `${F.pad(d.getDate())}.${F.pad(d.getMonth() + 1)}`; };
 let byNoBusy = false;
+// list: siparis numaralari ya da parseOrderRefs sonucu ({ no, only }); only = yalnizca o siradaki tasarimlar (3215-2)
 async function downloadByNo(list) {
-  const nos = [...new Set((list || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+  const refs = new Map();
+  for (const x of list || []) {
+    const r = x && typeof x === 'object' ? x : { no: Number(x), only: null };
+    if (Number.isInteger(r.no) && r.no > 0 && !refs.has(r.no)) refs.set(r.no, r.only && r.only.length ? r.only : null);
+  }
+  const nos = [...refs.keys()];
+  const refOf = (no) => (refs.get(no) ? refs.get(no).map((k) => `${no}-${k}`).join(', ') : String(no));   // kutuya geri yazilacak hali
   if (!nos.length) return { error: 'Sipariş numarası yazın (ör. 3155, 3215).' };
   if (nos.length > 20) return { error: 'Bir seferde en fazla 20 sipariş numarası yazın.' };
   const c = config.data, root = downloadDir();
@@ -1291,15 +1346,21 @@ async function downloadByNo(list) {
     syncShared();
     const jobs = [];
     for (const no of nos) {
-      if (tyAny(no)) { rows.push({ no, state: 'hata', text: 'Trendyol siparişi: Trendyol ekranındaki “Yeniden bas” ile yeniden basılır' }); continue; }
+      const ref = refOf(no);
+      if (tyAny(no)) { rows.push({ no, ref, state: 'hata', text: 'Trendyol siparişi: Trendyol ekranındaki “Yeniden bas” ile yeniden basılır' }); continue; }
       let o;
       try { o = await withTimeout(fetchOrderForPack(c, no), 15000, 'Shopify 15 saniyede yanıt vermedi'); }
-      catch (e) { rows.push({ no, state: 'hata', text: String(e.message || e).slice(0, 140) }); continue; }
-      if (!o) { rows.push({ no, state: 'hata', text: 'Shopify’da bulunamadı' }); continue; }
-      if (o.cancelled) { rows.push({ no, name: o.name, state: 'hata', text: 'iptal edilmiş, indirilmedi' }); continue; }
+      catch (e) { rows.push({ no, ref, state: 'hata', text: String(e.message || e).slice(0, 140) }); continue; }
+      if (!o) { rows.push({ no, ref, state: 'hata', text: 'Shopify’da bulunamadı' }); continue; }
+      if (o.cancelled) { rows.push({ no, ref, name: o.name, state: 'hata', text: 'iptal edilmiş, indirilmedi' }); continue; }
       const { items, missing } = printItems(o.lineItems, c.colorWords);
-      if (!items.length) { rows.push({ no, name: o.name, state: 'hata', text: missing ? 'tasarım linki henüz oluşmamış' : 'bu siparişte baskı ürünü yok' }); continue; }
-      jobs.push({ no, o, items, missing: !!missing, names: items.map((it, i) => buildName(no, it, i + 1, items.length)) });
+      if (!items.length) { rows.push({ no, ref, name: o.name, state: 'hata', text: missing ? 'tasarım linki henüz oluşmamış' : 'bu siparişte baskı ürünü yok' }); continue; }
+      // Tek tasarim (3215-2): sira, dosya adindaki Urun-2 ile aynidir. Olmayan sira ya da kesin olmayan sira indirilmez
+      const { pick, bad } = pickPieces(refs.get(no), items.length);
+      if (bad.length) { rows.push({ no, ref, name: o.name, state: 'hata', text: `${bad.join('. ve ')}. tasarım yok: bu siparişte ${items.length} tasarım var` }); continue; }
+      if (pick && missing) { rows.push({ no, ref, name: o.name, state: 'hata', text: 'bir ürünün tasarım linki henüz oluşmamış, sıralar kesin değil: numarayı tek başına yazın' }); continue; }
+      jobs.push({ no, ref, o, items, missing: !!missing, names: items.map((it, i) => buildName(no, it, i + 1, items.length)), pick,
+        piece: pick ? `${pick.map((i) => i + 1).join('. ve ')}. tasarım` : '', has: (i) => !pick || pick.includes(i) });
     }
     // 2) Daha once basilmis tasarim: bilerek mi isteniyor? (yanlis yazilan numara bos yere basilmasin)
     //    tekrar: siparisin isi bitmis (gonderilmis / paketlenmis). Yalnizca basilmis olan siparis tekrar baski sayilmaz.
@@ -1309,19 +1370,22 @@ async function downloadByNo(list) {
     for (const j of jobs) {
       const pk = packedOf(j.no);
       // dizilmis ve bekleyen (basilmamis) sayfasi olmayan tasarim: basilmis
-      const was = j.names.map((n) => copies0.get(n)).filter((cp) => cp && !cp.pending && cp.done && !onSheets(cp.done.name, false).length);
+      const was = j.names.filter((_n, i) => j.has(i)).map((n) => copies0.get(n)).filter((cp) => cp && !cp.pending && cp.done && !onSheets(cp.done.name, false).length);
       const on = [...new Set(was.flatMap((cp) => onSheets(cp.done.name, true)))];
       j.tekrar = j.o.fulfillment === 'FULFILLED' || !!pk;
       j.done = j.o.fulfillment === 'FULFILLED' ? 'Gönderildi' : pk ? `Paketlendi (${Paket.gunSaat(pk.at)})` : was.length ? 'Basıldı' + (on.length ? ` (${on.join(', ')})` : '') : '';
     }
     const fin = jobs.filter((j) => j.done);
     if (fin.length) {
-      const line = (j) => [`#${j.no}`, j.o.name, j.items.map((it) => `${it.size} ${Paket.frameOf(it.color).label || it.color}${it.qty > 1 ? ' ×' + it.qty : ''}`).join(', '), gunAy(j.o.createdAt), j.done].filter(Boolean).join(' · ');
+      const line = (j) => [`#${j.no}`, j.o.name, (j.piece ? `yalnızca ${j.piece}: ` : '') + j.items.filter((_it, i) => j.has(i)).map((it) => `${it.size} ${Paket.frameOf(it.color).label || it.color}${it.qty > 1 ? ' ×' + it.qty : ''}`).join(', '), gunAy(j.o.createdAt), j.done].filter(Boolean).join(' · ');
+      // Cok tasarimli siparisin tamami isteniyorsa tek tasarimin nasil yazilacagi hatirlatilir (ikisi de bos yere basilmasin)
+      const cok = fin.find((j) => !j.pick && j.items.length > 1);
       const r = await ask({ type: 'question', title: 'Tekrar baskı', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', fin.length === 1 ? 'Tekrar bas' : `${fin.length} siparişi tekrar bas`],
-        message: fin.length === 1 ? `#${fin[0].no} daha önce basılmış. Tasarımı yeniden basılsın mı?` : `${fin.length} sipariş daha önce basılmış. Tasarımları yeniden basılsın mı?`,
+        message: fin.length === 1 ? `#${fin[0].no}${fin[0].piece ? ` (${fin[0].piece})` : ''} daha önce basılmış. ${fin[0].piece ? 'Yeniden' : 'Tasarımı yeniden'} basılsın mı?` : `${fin.length} sipariş daha önce basılmış. Tasarımları yeniden basılsın mı?`,
         detail: fin.map(line).join('\n') + '\n\nBaskısı bozulan, kırık ya da kayıp giden sipariş için kullanın. Tasarım yeniden iner ve dizilecek tasarımlara girer.'
-          + (fin.some((j) => j.tekrar) ? ' Gönderilmiş ya da paketlenmiş sipariş “tekrar baskı” olarak dizilir; Paketleme ekranında yeniden paketlenir.' : '') });
-      if (r.response !== 1) for (const j of fin) { j.skip = true; rows.push({ no: j.no, name: j.o.name, state: 'vazgec', text: 'vazgeçildi' }); }
+          + (fin.some((j) => j.tekrar) ? ' Gönderilmiş ya da paketlenmiş sipariş “tekrar baskı” olarak dizilir; Paketleme ekranında yeniden paketlenir.' : '')
+          + (cok ? `\n#${cok.no} siparişinde ${cok.items.length} tasarım var, hepsi basılır. Yalnızca birini basmak için vazgeçip numaranın sonuna sırasını yazın (ör. ${cok.no}-2).` : '') });
+      if (r.response !== 1) for (const j of fin) { j.skip = true; rows.push({ no: j.no, ref: j.ref, name: j.o.name, state: 'vazgec', text: 'vazgeçildi' }); }
     }
     const todo = jobs.filter((j) => !j.skip);
     if (!todo.length) return { ok: true, rows: rows.sort((a, b) => a.no - b.no) };
@@ -1343,10 +1407,10 @@ async function downloadByNo(list) {
       const arranged = { ...(state.data.arranged || {}) }, before = JSON.stringify(arranged);
       const done = new Set(state.data.downloaded || []), tk = { ...(state.data.tekrar || {}) }, laid = [];
       for (const j of todo) {
-        const row = { no: j.no, name: j.o.name, tekrar: j.tekrar };
+        const row = { no: j.no, ref: j.ref, name: j.o.name, tekrar: j.tekrar, piece: j.piece };
         try {
           // Isi bitmis sipariste eski, basilmamis gorunen sayfa dikkate alinmaz (siparis hazirlanmis: o sayfa basilmistir)
-          const r = await fetchOrderDesigns({ root, no: j.no, createdAt: j.o.createdAt, items: j.items, arranged, trash, openSheets: j.tekrar ? null : openSheets });
+          const r = await fetchOrderDesigns({ root, no: j.no, createdAt: j.o.createdAt, items: j.items, only: j.pick ? new Set(j.pick) : null, arranged, trash, openSheets: j.tekrar ? null : openSheets });
           done.add(j.o.gid);
           if (r.files.length) laid.push(j.no);
           if (j.tekrar && r.files.length) tk[j.no] = Date.now();
@@ -1355,7 +1419,7 @@ async function downloadByNo(list) {
           if (!r.files.length) { row.state = 'sayfada'; row.text = `Baskı al › ${r.onSheet.join(', ')} sayfasında basılmayı bekliyor`; }
           else {
             row.state = j.tekrar ? 'tekrar' : 'ok';
-            row.text = (j.tekrar ? 'tekrar baskıya alındı' : j.done ? 'yeniden basılacak' : r.kept === r.files.length ? 'zaten sıradaydı, dosyası yenilendi' : 'indi') + (r.files.length > 1 ? ` (${r.files.length} dosya)` : '')
+            row.text = (j.piece ? `yalnızca ${j.piece}: ` : '') + (j.tekrar ? 'tekrar baskıya alındı' : j.done ? 'yeniden basılacak' : r.kept === r.files.length ? 'zaten sıradaydı, dosyası yenilendi' : 'indi') + (r.files.length > 1 ? ` (${r.files.length} dosya)` : '')
               + (r.onSheet.length ? ` · bir ürünü ${r.onSheet.join(', ')} sayfasında bekliyor` : '');
           }
           if (j.missing) row.text += ' · bir ürünün tasarım linki yok, o inmedi';
@@ -1378,7 +1442,7 @@ async function downloadByNo(list) {
     }
     rows.sort((a, b) => a.no - b.no);
     const okRows = rows.filter((r) => r.state === 'ok' || r.state === 'tekrar');
-    if (okRows.length) log('ok', 'Numarayla indirildi: ' + okRows.map((r) => `#${r.no}${r.state === 'tekrar' ? ' (tekrar baskı)' : ''}`).join(', ') + '. Dizilecek tasarımlara eklendi.');
+    if (okRows.length) log('ok', 'Numarayla indirildi: ' + okRows.map((r) => `#${r.no}${r.piece ? ` (yalnızca ${r.piece})` : ''}${r.state === 'tekrar' ? ' (tekrar baskı)' : ''}`).join(', ') + '. Dizilecek tasarımlara eklendi.');
     for (const r of rows) if (r.state === 'hata' || r.state === 'sayfada') log('warn', `#${r.no}: ${r.text}`);
     detailCache = null; packListCache = null;
     send('refresh');
@@ -1386,7 +1450,7 @@ async function downloadByNo(list) {
   } finally { byNoBusy = false; }
 }
 ipcMain.handle('by-no', async (_e, text) => {
-  try { return await downloadByNo((String(text || '').match(/\d+/g) || []).map(Number)); }
+  try { return await downloadByNo(parseOrderRefs(text)); }
   catch (e) { log('error', 'Numarayla indirme: ' + e.message); return { error: e.message }; }
 });
 // Gun ozeti (Bugun sayfasi)
@@ -3360,7 +3424,63 @@ function handPrint(list, why) {
   } catch (e) { return { error: e.message }; }
   finally { Shared.unlock(root, 'sayfa-hazirlama', stationName()); }
 }
-ipcMain.handle('hand-printed', (_e, text) => handPrint((String(text || '').match(/\d+/g) || []).map(Number)));
+// Elle basilan siparis hazir (basilmamis) bir sayfada duruyorsa "Baski al"da kalmaz: kalirsa o sayfa basilinca tasarim bir
+// kez daha basilir. Sayfada yalnizca elle basilan siparislerin tasarimi varsa sayfa "basildi" isaretlenir; baska tasarim
+// (baska siparis ya da not karti) da varsa onay sorulur: sayfa bozulur, elle basilan "basildi" sayilir, kalanlar yeniden dizilir.
+async function handPrintSheets(list) {
+  const r = handPrint(list);
+  if (r.error) return r;
+  // Isaretlenen (sirada duran tasarimi "Elle" sayfasina alinan) ve hazir sayfada oldugu icin isaretlenemeyen siparisler:
+  // ikisinin de basilmamis bir sayfada tasarimi olabilir (cok urunlu siparis, 2 adetlik dosyanin bir kopyasi)
+  const on = [...new Set([...(r.ok || []), ...Object.keys(r.onSheet || {}).map(Number)])], root = downloadDir();
+  if (!on.length) return r;
+  const mine = (i) => !i.card && !i.note && on.includes(Number(i.order));
+  const other = (i) => !i.card && !mine(i) && !isCancelled(Number(i.order));   // tesekkur karti ve iptal edilen siparis sayilmaz
+  const sheets = F.listSheets(root).filter((s) => !(state.data.printed || {})[s.path] && ((s.meta && s.meta.items) || []).some(mine));
+  if (!sheets.length) return r;   // yalnizca not karti bir sayfada: kart ayri basilir, sayfasina dokunulmaz
+  const whole = sheets.filter((s) => !s.meta.items.some(other)), mixed = sheets.filter((s) => s.meta.items.some(other));
+  const nosOf = (s) => [...new Set(s.meta.items.filter(mine).map((i) => Number(i.order)))].sort((a, b) => a - b).map((n) => '#' + n).join(', ');
+  const rest = (s) => s.meta.items.filter(other).length;
+  const out = { sheetsMarked: [], sheetsUndone: [], sheetsFailed: [] };
+  const ordersOf = (list2) => [...new Set(list2.flatMap((s) => s.meta.items.filter(mine).map((i) => Number(i.order))))];
+  let undo = [];
+  if (mixed.length) {
+    const c = await ask({ type: 'question', title: 'Elle basılan sipariş hazır sayfada', noLink: true, defaultId: 1, cancelId: 0, buttons: ['Vazgeç', mixed.length === 1 ? 'Sayfayı boz, işaretle' : 'Sayfaları boz, işaretle'],
+      message: mixed.length === 1 ? `${nosOf(mixed[0])}, ${mixed[0].name} sayfasında başka tasarımlarla birlikte duruyor.` : `Elle basılan siparişler ${mixed.length} hazır sayfada başka tasarımlarla birlikte duruyor.`,
+      detail: bySheet(mixed.map((s) => `${s.name}: ${nosOf(s)} basıldı işaretlenir, kalan ${rest(s)} tasarım yeniden dizilir`)).join('\n')
+        + '\nSayfa bozulur; kalan tasarımlar “Tasarımları diz”e döner, “Sayfaları hazırla” ile yeniden dizilir.\n' + (mixed.length === 1 ? 'Bu sayfa' : 'Bu sayfalar') + " Photoshop'ta açıksa kapatın, eskisini basmayın." });
+    if (c.response === 1) undo = mixed;
+  }
+  if (!whole.length && !undo.length) return r;   // vazgecildi
+  let undone = [];
+  try {
+    if (whole.length) {
+      syncShared();
+      const printed = { ...(state.data.printed || {}) }, off = { ...(state.data.printedOff || {}) };
+      for (const s of whole) { printed[s.path] = Date.now(); delete off[s.path]; log('ok', `${s.name} basıldı olarak işaretlendi (${nosOf(s)} elle basıldı).`); }
+      state.data.printed = printed; state.data.printedOff = off; state.save(); syncShared();
+      out.sheetsMarked = bySheet(whole.map((s) => s.name));
+    }
+    if (undo.length) {
+      const rr = await relaySheets(undo);
+      undone = undo.filter((s) => !rr.failed.includes(s.name));
+      out.sheetsFailed = bySheet(rr.failed); out.sheetsUndone = bySheet(undone.map((s) => s.name));
+    }
+  } catch (e) { out.sheetError = e.message; }
+  // Sayfasi degisen siparisler yeniden degerlendirilir: bozulan sayfadan siraya donen tasarim "Elle" sayfasi olarak
+  // basildi sayilir; sayfasi basildi isaretlenen siparis de basilmis gorunur (ilk seferde isaretlenen yeniden yazilmaz)
+  const again = [...new Set([...ordersOf(undone), ...ordersOf(whole).filter((n) => !(r.ok || []).includes(n))])];
+  const r2 = again.length ? handPrint(again) : { ok: [], onSheet: {}, missing: [] };
+  if (r2.error) return { ...r, ...out, sheetError: out.sheetError || r2.error };
+  const onSheet = { ...r2.onSheet };
+  for (const [n, v] of Object.entries(r.onSheet || {})) if (!again.includes(Number(n))) onSheet[n] = v;
+  send('refresh');
+  return { ok: [...new Set([...(r.ok || []), ...r2.ok])], onSheet, missing: [...new Set([...(r.missing || []), ...r2.missing])], ...out };
+}
+ipcMain.handle('hand-printed', async (_e, text) => {
+  try { return await handPrintSheets((String(text || '').match(/\d+/g) || []).map(Number)); }
+  catch (e) { return { error: e.message }; }
+});
 // Kargo fisi yazdirilmis siparisler icin karar: basilanlar "Elle" sayfasi olur, basilmayanlar bir daha sorulmaz
 ipcMain.handle('labeled-resolve', (_e, o) => {
   const printed = ((o && o.printed) || []).map(Number).filter((n) => n > 0), keep = ((o && o.keep) || []).map(Number).filter((n) => n > 0);

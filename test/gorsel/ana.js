@@ -13,6 +13,8 @@
 // H_SCEN=tekrar (numarayla indir: eksik tasarim, gonderilmis / paketlenmis siparisin tekrar baskisi, yeniden paketleme),
 // H_SCEN=cok (tek seferde 69 sayfa hazirlanmis: "Baski al" basilmamis sayfalarin hepsini gosterir),
 // H_SCEN=satinal (Paketleme'den kargo satin alma; H_NOBAL=1: Geliver bakiyesi okunamiyor),
+// H_SCEN=sifirla ("Baski al" > Hepsini yeniden diz: basilmamis sayfalar bozulur, tasarimlari yeniden dizilir),
+// H_SCEN=elle (sayfa kartindaki "Yeniden diz"; elle basilan siparis hazir sayfadan cikar), H_SCEN=parca (3303-2: tek tasarim),
 // H_SCEN=adres (adresi hatali siparisin tasarimi dizilmez / basilmaz; adres duzelince siraya girer; emin olunamayan durumlar),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
@@ -412,6 +414,34 @@ if (process.env.H_SCEN === 'silinen') {
     fs.writeFileSync(sp, JSON.stringify(st)); }
 }
 
+// H_SCEN=sifirla: "Baski al" sayfasini sifirla. Hazir ama basilmamis bes sayfa: tesekkur karti ve not karti da tasiyan
+// bir sayfa, siradan bir sayfa, tasarim dosyasi klasorde olmayan bir sayfa (bozulamaz), 2 adetlik bir siparisin ilk
+// baskisiyla (ikincisi henuz sirada) iptal edilmis bir siparisi tasiyan sayfa ve bilgisi (.json) olmayan bir PSD
+// (bozulamaz). Basilmis iki sayfa durur.
+if (process.env.H_SCEN === 'sifirla' || process.env.H_SCEN === 'elle') {
+  const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dir = path.join(ROOT, 'BASKI', day, '_Sayfalar');
+  const it = (fn, x, big, y = 3) => ({ name: fn.slice(0, -4), fileName: fn, order: Number(fn.slice(0, 4)), size: big ? '50x70' : '30x42', color: 'Siyah', xMm: x, yMm: y, wMm: big ? 500 : 300, hMm: big ? 700 : 420 });
+  const sayfa = (t, big, items, len = 720.01) => { fs.writeFileSync(path.join(dir, t + '.psd'), '8BPS');
+    fs.writeFileSync(path.join(dir, t + '.json'), JSON.stringify({ title: t, printer: big ? 'b' : 'a', printerName: big ? 'Canon 4600S' : 'Canon 2600S', widthMm: big ? 1117.6 : 609.6, lengthMm: len, created: Date.now() - 3600e3, items })); };
+  // Not karti bir baski dosyasidir (o da siraya doner); tesekkur kartinin dosyasi yoktur. Ikisi de "baski" sayilmaz
+  const nk = path.join(ROOT, 'BASKI', day, '10x10', '_Dizildi'); fs.mkdirSync(nk, { recursive: true });
+  fs.copyFileSync(path.join(ROOT, 'BASKI', day, '30x42', '_Dizildi', '3301-30x42-Siyah.png'), path.join(nk, '3301-10x10-NotKarti.png'));
+  fs.utimesSync(path.join(nk, '3301-10x10-NotKarti.png'), Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);   // sayfadan once kaydedilmis kart
+  sayfa('Sayfa-09-2600S', false, [it('3301-30x42-Siyah.png', 3, false), it('3303-30x42-Beyaz-Urun-2.png', 304, false), { card: true, name: 'Teşekkür kartı', xMm: 3, yMm: 424, wMm: 100, hMm: 100 },
+    { name: '3301-10x10-NotKarti', fileName: '3301-10x10-NotKarti.png', order: 3301, size: '10x10', color: 'NotKarti', note: true, xMm: 110, yMm: 424, wMm: 100, hMm: 100 }]);
+  sayfa('Sayfa-10-4600S', true, [it('3302-50x70-Naturel.png', 3, true), it('3311-50x70-Beyaz.png', 504, true)]);
+  sayfa('Sayfa-12-4600S', true, [it('3399-50x70-Siyah.png', 3, true)]);   // tasarim dosyasi klasorde yok
+  sayfa('Sayfa-13-2600S', false, [it('3312-30x42-Siyah-2Adet.png', 3, false), it('3304-30x42-Siyah.png', 304, false)]);   // #3304 iptal
+  // 2 adetlik dosyanin bir kopyasi Sayfa-13'te dizili, oteki sirada: dosya sirada durur, dizili sayimi 1'dir
+  fs.renameSync(path.join(ROOT, 'BASKI', day, '30x42', '_Dizildi', '3312-30x42-Siyah-2Adet.png'), path.join(ROOT, 'BASKI', day, '30x42', '3312-30x42-Siyah-2Adet.png'));
+  { const sp = path.join(ROOT, 'ud', 'state.json'), st = JSON.parse(fs.readFileSync(sp, 'utf8'));
+    st.arranged = { ...(st.arranged || {}), '3312-30x42-Siyah-2Adet.png': 1 }; fs.writeFileSync(sp, JSON.stringify(st)); }
+  fs.writeFileSync(path.join(dir, 'Sayfa-14-2600S.psd'), '8BPS');   // icinde ne oldugu bilinmeyen sayfa (.json yok)
+  // Bu dosyalar yalnizca yeni sayfalarda dizili sayilsin (basilmis Sayfa-1 / Sayfa-2 kayitlarindan cikar)
+  for (const n of [1, 2]) { const jp = path.join(dir, `Sayfa-${n}.json`), m = JSON.parse(fs.readFileSync(jp, 'utf8'));
+    m.items = m.items.filter((i) => !/^(3301-|3302-|3303-30x42|3304-|3311-|3312-)/.test(i.fileName)).map((i) => ({ ...i, order: Number(i.fileName.slice(0, 4)) })); fs.writeFileSync(jp, JSON.stringify(m)); }
+}
+
 // H_SCEN=adres: adresi hatali siparislerin tasarimi basilmaz
 const ILCE_YOK = "ilçe bulunamadı — Shopify'da adresin 'Şehir' alanına ilçeyi yazıp tekrar deneyin";
 const GEL_ILCE = 'İlçe bulunamadı. Lütfen ilçeyi girin.';
@@ -599,6 +629,303 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=elle: (a) her basilmamis sayfanin kartinda "Yeniden diz" (yari bos sayfaya tasarim eklemek icin); (b) elle basilan
+  // siparis hazir bir sayfadaysa "Baski al"da kalmaz: sayfa basildi isaretlenir ya da (baska tasarim da varsa, sorarak) bozulur
+  if (process.env.H_SCEN === 'elle') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const ask = async () => JSON.parse(await js(`document.querySelector('#askBg').classList.contains('hidden') ? 'null' : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent) })`));
+      const askBekle = async () => { for (let i = 0; i < 60; i++) { const a = await ask(); if (a) return a; await sleep(150); } return null; };
+      const askYok = async () => { for (let i = 0; i < 14; i++) { if (await ask()) return false; await sleep(150); } return true; };
+      const sec = (n) => js(`document.querySelector('#askBtns [data-ask="${n}"]').click()`);
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const sayfalar = async () => JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify({ bekleyen: l.filter((s) => !s.printedAt).map((s) => s.name).sort(), basilan: l.filter((s) => s.printedAt).map((s) => s.name).sort(), elle: l.filter((s) => s.printedAt && s.meta && s.meta.manual).map((s) => s.meta.items.filter((i) => !i.card).map((i) => i.fileName).sort()) }))`));
+      const klasor = (f) => (/-10x10-/.test(f) ? '10x10' : f.includes('50x70') ? '50x70' : '30x42');
+      const dizili = (f) => fs.existsSync(path.join(dp, klasor(f), '_Dizildi', f)), sirada = (f) => fs.existsSync(path.join(dp, klasor(f), f));
+      const plan = async () => JSON.parse(await js(`window.api.plan(true).then((p) => { const it = p.sheets.flatMap((s) => s.items).filter((i) => !i.card); return JSON.stringify({ tasarim: it.filter((i) => !i.note).map((i) => i.fileName).sort(), not: it.filter((i) => i.note).map((i) => i.fileName).sort() }); })`));
+      const durum = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const loglar = async () => JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`));
+      const tost = () => js(`document.querySelector('#toast').textContent`);
+      const kartlar = () => js(`JSON.stringify([...document.querySelectorAll('#sheets .sheet-card')].map((c) => [c.querySelector('.sheet-info b').textContent, [...c.querySelectorAll('.sheet-actions [data-relay]')].map((b) => b.textContent.trim()).join('|')]))`);
+      const yenidenDiz = (ad) => js(`(() => { const c = [...document.querySelectorAll('#sheets .sheet-card')].find((x) => x.querySelector('.sheet-info b').textContent === ${JSON.stringify(ad)}); const b = c && c.querySelector('.sheet-actions [data-relay]'); if (!b) return 'yok'; b.click(); return 'ok'; })()`);
+      const elle = async (yazi) => { await js(`(() => { document.querySelector('#handNos').value = ${JSON.stringify(yazi)}; document.querySelector('#handForm').requestSubmit(); })()`); };
+      const kutu = () => js(`document.querySelector('#handNos').value`);
+      const A = '3301-30x42-Siyah.png', NOT = '3301-10x10-NotKarti.png', B2 = '3303-30x42-Beyaz-Urun-2.png', C = '3302-50x70-Naturel.png', D = '3311-50x70-Beyaz.png', E = '3312-30x42-Siyah-2Adet.png';
+
+      // 1) Kartlar: bilgisi olan her basilmamis sayfada "Yeniden diz"; bilgisi olmayan ve basilmis sayfada yok
+      await js(`setView('sheets')`); await sleep(3000);
+      const k0 = JSON.parse(await kartlar()), s0 = await sayfalar(), p0 = await plan();
+      console.log('1 kartlar           ', JSON.stringify(k0)); await shot('el1-kartlar');
+      beklenen('1 kartlarda yeniden diz', ayni(k0.sort(), [['Sayfa-09-2600S', 'Yeniden diz'], ['Sayfa-10-4600S', 'Yeniden diz'], ['Sayfa-12-4600S', 'Yeniden diz'], ['Sayfa-13-2600S', 'Yeniden diz'], ['Sayfa-14-2600S', '']].sort()), k0);
+      await js(`document.querySelector('#sheetTab [data-t="done"]').click()`); await sleep(700);
+      beklenen('1 basilmis sayfada yeniden diz', JSON.parse(await kartlar()).every((k) => !k[1]) && JSON.parse(await kartlar()).length === 2, await kartlar());
+      await js(`document.querySelector('#sheetTab [data-t="todo"]').click()`); await sleep(700);
+      beklenen('1 baslangic', ayni(p0.tasarim, [E, '3320-30x42-Siyah.png', '3321-50x70-Naturel.png'].sort()) && !p0.not.length, p0);
+
+      // 2) Yari bos sayfaya tasarim eklemek: sayfa bozulur, tasarimi bekleyenlerle birlikte yeniden dizilir
+      console.log('2 yeniden diz       ', await yenidenDiz('Sayfa-10-4600S')); let a = await askBekle();
+      beklenen('2 onay', a && a.t === 'Sayfayı yeniden diz' && a.m === 'Sayfa-10-4600S bozulup tasarımları yeniden dizilsin mi? İptal edilen siparişler geri konmaz.' && ayni(a.b, ['Vazgeç', 'Yeniden diz']), a);
+      await sec(0); await sleep(900);
+      beklenen('2 vazgecince degisti', ayni(await sayfalar(), s0) && dizili(C) && dizili(D));
+      await yenidenDiz('Sayfa-10-4600S'); await askBekle(); await sec(1); await sleep(1800);
+      let s1 = await sayfalar(), p1 = await plan(), t = await tost();
+      console.log('  sonra             ', JSON.stringify(s1.bekleyen), JSON.stringify(p1.tasarim), '|', t);
+      beklenen('2 sayfa bozulmadi', ayni(s1.bekleyen, ['Sayfa-09-2600S', 'Sayfa-12-4600S', 'Sayfa-13-2600S', 'Sayfa-14-2600S']) && sirada(C) && sirada(D) && !dizili(C) && !dizili(D), s1.bekleyen);
+      beklenen('2 bekleyenlerle birlikte dizilecek', ayni(p1.tasarim, [E, '3320-30x42-Siyah.png', '3321-50x70-Naturel.png', C, D].sort()), p1);
+      beklenen('2 bildirim', t === '1 sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın.', t);
+      // tasarim dosyasi klasorde olmayan sayfa bozulamaz: nedeni bildirimde yazar
+      await yenidenDiz('Sayfa-12-4600S'); await askBekle(); await sec(1); await sleep(1500); t = await tost();
+      beklenen('2 bozulamayan sayfanin nedeni', t === 'Yeniden dizilemedi: Sayfa-12-4600S: kaynak dosya bulunamadı (3399-50x70-Siyah.png)' && (await sayfalar()).bekleyen.includes('Sayfa-12-4600S'), t);
+
+      // 3) Elle basilan siparis baska tasarimlarla ayni sayfada: sorulur; vazgecilirse hicbir sey degismez
+      await js(`setView('plan')`); await sleep(1500);
+      await elle('3301'); a = await askBekle(); console.log('3 elle (karisik)    ', JSON.stringify(a));
+      await js(`document.querySelector('#handForm').scrollIntoView({ block: 'center' })`); await shot('el2-elle-sorusu');
+      beklenen('3 soru', a && a.t === 'Elle basılan sipariş hazır sayfada' && a.m === '#3301, Sayfa-09-2600S sayfasında başka tasarımlarla birlikte duruyor.'
+        && a.d === 'Sayfa-09-2600S: #3301 basıldı işaretlenir, kalan 2 tasarım yeniden dizilir\nSayfa bozulur; kalan tasarımlar “Tasarımları diz”e döner, “Sayfaları hazırla” ile yeniden dizilir.\nBu sayfa Photoshop\'ta açıksa kapatın, eskisini basmayın.'
+        && ayni(a.b, ['Vazgeç', 'Sayfayı boz, işaretle']), a);
+      await sec(0); await sleep(1200); t = await tost();
+      beklenen('3 vazgecince', ayni(await sayfalar(), s1) && dizili(A) && dizili(NOT) && dizili(B2) && t === '#3301 hazır sayfada (Sayfa-09-2600S): “Baskı al” ekranından işaretleyin' && (await kutu()) === '3301', [t, await kutu()]);
+      // onaylaninca: sayfa bozulur, #3301 "Elle" sayfasinda basildi sayilir, kalanlar (oteki siparisin tasarimi ve not karti) siraya doner
+      await elle('3301'); await askBekle(); await sec(1); await sleep(2500);
+      let s2 = await sayfalar(), p2 = await plan(); t = await tost();
+      console.log('  onaylaninca       ', JSON.stringify(s2), JSON.stringify(p2), '|', t);
+      beklenen('3 sayfa bozulmadi', ayni(s2.bekleyen, ['Sayfa-12-4600S', 'Sayfa-13-2600S', 'Sayfa-14-2600S']) && !fs.existsSync(path.join(dp, '_Sayfalar', 'Sayfa-09-2600S.psd')), s2.bekleyen);
+      beklenen('3 elle sayfasi', ayni(s2.elle, [[A]]) && s2.basilan.length === 3 && dizili(A) && !sirada(A), s2);
+      beklenen('3 kalanlar sirada', sirada(B2) && sirada(NOT) && !dizili(B2) && !dizili(NOT) && ayni(p2.tasarim, [E, '3320-30x42-Siyah.png', '3321-50x70-Naturel.png', C, D, B2].sort()) && ayni(p2.not, [NOT]), p2);
+      beklenen('3 bildirim', t === 'Basıldı işaretlendi: #3301 · Sayfa-09-2600S bozuldu, kalan tasarımlar yeniden dizilecek' && (await kutu()) === '', [t, await kutu()]);
+      beklenen('3 soru acik kaldi', await askYok(), await ask());
+      let lg = await loglar();
+      beklenen('3 etkinlik', lg.includes('ok Sayfa-09-2600S bozuldu, 3 dosya yeniden dizilecek.') && lg.includes('ok Elle basıldı olarak işaretlendi: #3301'), lg.filter((l) => /3301|Sayfa-09/.test(l)));
+      await js(`document.querySelector('.main').scrollTop = 0`); await sleep(300); await shot('el3-tasarimlari-diz');
+
+      // 4) Sayfada baska tasarim yoksa sorulmaz: sayfa "basildi" isaretlenir. #3312'nin bir kopyasi sirada, biri Sayfa-13'te
+      //    (yaninda yalnizca iptal edilmis siparis); #3399'un tasarim dosyasi yok, yalnizca Sayfa-12'de
+      await elle('3312, 3399'); await sleep(2500);
+      let s3 = await sayfalar(), p3 = await plan(), st3 = durum(); t = await tost();
+      console.log('4 tek basina        ', JSON.stringify(s3), '|', t);
+      beklenen('4 soru soruldu', !(await ask()), await ask());
+      beklenen('4 sayfalar basildi isaretlenmedi', ayni(s3.bekleyen, ['Sayfa-14-2600S']) && s3.basilan.includes('Sayfa-12-4600S') && s3.basilan.includes('Sayfa-13-2600S')
+        && fs.existsSync(path.join(dp, '_Sayfalar', 'Sayfa-13-2600S.psd')) && !!st3.printed[path.join(dp, '_Sayfalar', 'Sayfa-13-2600S.psd')], s3);
+      beklenen('4 siradaki kopya', dizili(E) && !sirada(E) && st3.arranged[E] === undefined && s3.elle.some((x) => ayni(x, [E])) && !p3.tasarim.includes(E), [p3, st3.arranged]);
+      beklenen('4 bildirim', t === 'Basıldı işaretlendi: #3312, #3399 · Sayfa-12-4600S, Sayfa-13-2600S “Baskı al”da basıldı işaretlendi' && (await kutu()) === '', [t, await kutu()]);
+      lg = await loglar();
+      beklenen('4 etkinlik', lg.includes('ok Sayfa-13-2600S basıldı olarak işaretlendi (#3312 elle basıldı).') && lg.includes('ok Sayfa-12-4600S basıldı olarak işaretlendi (#3399 elle basıldı).')
+        && lg.filter((l) => l === 'ok Elle basıldı olarak işaretlendi: #3312').length === 1 && lg.includes('ok Elle basıldı olarak işaretlendi: #3399'), lg.filter((l) => /3312|3399|Sayfa-1[23]/.test(l)));
+      // 5) Hicbir yerde olmayan numara ve sirada duran siparis eskisi gibi
+      await elle('9999 3320'); await sleep(1800); t = await tost();
+      beklenen('5 eski davranis', t === 'Basıldı işaretlendi: #3320 · Dosyası bulunamadı: #9999' && (await kutu()) === '9999' && !(await ask()), [t, await kutu()]);
+      await js(`setView('sheets')`); await sleep(1200); await shot('el4-baski-al');
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=parca: "Numarayla indir"e 3303-2 yazilinca cok urunlu siparisin yalnizca 2. tasarimi iner (Urun-2)
+  if (process.env.H_SCEN === 'parca') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const ask = async () => JSON.parse(await js(`document.querySelector('#askBg').classList.contains('hidden') ? 'null' : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent) })`));
+      const askBekle = async () => { for (let i = 0; i < 80; i++) { const a = await ask(); if (a) return a; await sleep(150); } return null; };
+      const sec = (n) => js(`document.querySelector('#askBtns [data-ask="${n}"]').click()`);
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const yer = (size, name) => (fs.existsSync(path.join(dp, size, name)) ? 'sirada' : '') + (fs.existsSync(path.join(dp, size, '_Dizildi', name)) ? 'dizildi' : '');
+      const U1 = '3303-50x70-Siyah-Urun-1.png', U2 = '3303-30x42-Beyaz-Urun-2.png';
+      const yaz = async (text) => { await js(`(() => { document.querySelector('#byNoNos').value = ${JSON.stringify(text)}; document.querySelector('#byNoForm').requestSubmit(); })()`); };
+      const bitti = async () => { for (let i = 0; i < 80; i++) { await sleep(200); if ((await js(`document.querySelector('#byNoForm button[type=submit]').textContent`)) === 'Tasarımını indir' && !(await ask())) return true; } return false; };
+      const sonuc = async () => JSON.parse(await js(`JSON.stringify({ satir: [...document.querySelectorAll('#byNoResult .tag')].map((x) => x.textContent), kutu: document.querySelector('#byNoNos').value, tost: document.querySelector('#toast').textContent })`));
+      const sira = async () => JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify(p.sheets.flatMap((s) => s.items).filter((i) => !i.card && Number(i.order) === 3303).map((i) => i.fileName).sort()))`));
+      const loglar = async () => JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`));
+      const IPUCU = '#3303 siparişinde 2 tasarım var, hepsi basılır. Yalnızca birini basmak için vazgeçip numaranın sonuna sırasını yazın (ör. 3303-2).';
+      await js(`setView('plan')`); await sleep(1500);
+      const kutuYazi = JSON.parse(await js(`JSON.stringify({ ipucu: document.querySelector('#byNoNos').placeholder, not: document.querySelector('#byNoForm .by-note').textContent })`));
+      beklenen('1 kutu yazilari', /tek tasarım: 3215-2/.test(kutuYazi.ipucu) && /3215-2 ikinci tasarımı indirir/.test(kutuYazi.not), kutuYazi);
+      beklenen('1 baslangic', yer('50x70', U1) === 'dizildi' && yer('30x42', U2) === 'dizildi' && !(await sira()).length, [yer('50x70', U1), yer('30x42', U2)]);
+
+      // 1) 3303-2: yalnizca 2. tasarim. Daha once basildigi icin sorulur; soruda hangi tasarimin basilacagi yazar
+      await yaz('3303-2'); let a = await askBekle(); console.log('1 soru              ', JSON.stringify(a));
+      await js(`document.querySelector('#byNoForm').scrollIntoView({ block: 'center' })`); await shot('pr1-tek-tasarim-sorusu');
+      beklenen('1 soru', a && a.t === 'Tekrar baskı' && a.m === '#3303 (2. tasarım) daha önce basılmış. Yeniden basılsın mı?' && /^#3303 · Kerem Aksoy · yalnızca 2\. tasarım: 30x42 Beyaz · \d\d\.\d\d · Basıldı \(Sayfa-1\)\n/.test(a.d)
+        && !/hepsi basılır/.test(a.d) && ayni(a.b, ['Vazgeç', 'Tekrar bas']), a);
+      await sec(1); beklenen('1 indirme bitmedi', await bitti());
+      let r = await sonuc(); console.log('  sonuc             ', JSON.stringify(r), yer('50x70', U1), yer('30x42', U2), JSON.stringify(await sira()));
+      beklenen('1 yalnizca ikinci tasarim indi', yer('30x42', U2) === 'sirada' && yer('50x70', U1) === 'dizildi' && ayni(await sira(), [U2]), [yer('50x70', U1), yer('30x42', U2), await sira()]);
+      beklenen('1 sonuc satiri', ayni(r.satir, ['#3303 Kerem Aksoy · yalnızca 2. tasarım: yeniden basılacak']) && r.kutu === '' && r.tost === '1 siparişin tasarımı dizilecek tasarımlara eklendi', r);
+      beklenen('1 etkinlik', (await loglar()).includes('ok Numarayla indirildi: #3303 (yalnızca 2. tasarım). Dizilecek tasarımlara eklendi.'), (await loglar()).filter((l) => /Numarayla/.test(l)));
+      await shot('pr2-sonuc');
+      // ayni tasarim yeniden istenirse (artik sirada): sorulmaz, dosyasi yenilenir
+      await yaz('3303-2'); beklenen('1b indirme bitmedi', await bitti()); r = await sonuc();
+      beklenen('1b siradaki tasarim', ayni(r.satir, ['#3303 Kerem Aksoy · yalnızca 2. tasarım: zaten sıradaydı, dosyası yenilendi']) && yer('30x42', U2) === 'sirada' && yer('50x70', U1) === 'dizildi', r);
+
+      // 2) Sirasiz yazilirsa butun siparis: soruda tek tasarimin nasil yazilacagi hatirlatilir. Vazgecilir
+      await yaz('3303'); a = await askBekle(); console.log('2 butun siparis     ', JSON.stringify(a));
+      beklenen('2 soru', a && a.m === '#3303 daha önce basılmış. Tasarımı yeniden basılsın mı?' && /^#3303 · Kerem Aksoy · 50x70 Siyah, 30x42 Beyaz · /.test(a.d) && a.d.endsWith('\n' + IPUCU), a);
+      await sec(0); beklenen('2 bitmedi', await bitti()); r = await sonuc();
+      beklenen('2 vazgecildi', ayni(r.satir, ['#3303 Kerem Aksoy · vazgeçildi']) && yer('50x70', U1) === 'dizildi' && ayni(await sira(), [U2]), r);
+      // iki sira birden yazilirsa butun siparis demektir
+      await yaz('3303-1, 3303-2'); a = await askBekle();
+      beklenen('2b iki sira', a && a.m === '#3303 daha önce basılmış. Tasarımı yeniden basılsın mı?' && a.d.endsWith('\n' + IPUCU), a);
+      await sec(0); beklenen('2b bitmedi', await bitti());
+
+      // 3) Olmayan sira: indirilmez, yazildigi gibi kutuda kalir. Tek tasarimli sipariste 1. sira butun siparistir
+      await yaz('3303-3, 3301-2'); beklenen('3 bitmedi', await bitti()); r = await sonuc(); console.log('3 olmayan sira      ', JSON.stringify(r));
+      beklenen('3 olmayan sira', ayni(r.satir, ['#3301 Emre Yıldız · 2. tasarım yok: bu siparişte 1 tasarım var', '#3303 Kerem Aksoy · 3. tasarım yok: bu siparişte 2 tasarım var'])
+        && r.kutu === '3301-2, 3303-3' && r.tost === 'İndirilemedi; nedeni numaranın yanında yazıyor' && yer('50x70', U1) === 'dizildi', r);
+      await yaz('3301-1'); a = await askBekle();
+      beklenen('3b tek tasarimli siparis', a && a.m === '#3301 daha önce basılmış. Tasarımı yeniden basılsın mı?' && !/hepsi basılır|yalnızca/.test(a.d), a);
+      await sec(0); beklenen('3b bitmedi', await bitti());
+
+      // 4) Siparis panelinden: cok urunlu sipariste her tasarimin altinda "Yalnizca bunu yeniden indir" (hangisi oldugu resminden gorulur)
+      const panel = async (no) => { await js(`openOrder(${no})`); await sleep(2200); return JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#odPreview .od-art')].map((f) => [f.querySelector('figcaption span').textContent, (f.querySelector('[data-odpiece]') || { dataset: {} }).dataset.odpiece || '', (f.querySelector('[data-odpiece]') || {}).textContent || '']))`)); };
+      let pn = await panel(3301);
+      beklenen('4 tek tasarimli sipariste dugme', pn.length === 1 && !pn[0][1], pn);
+      pn = await panel(3303); console.log('4 siparis paneli    ', JSON.stringify(pn)); await shot('pr3-siparis-paneli');
+      beklenen('4 panelde tek tasarim dugmeleri', ayni(pn.map((x) => [x[0], x[1], x[2]]).sort(), [[U1, '3303-1', 'Yalnızca bunu yeniden indir'], [U2, '3303-2', 'Yalnızca bunu yeniden indir']].sort()), pn);
+      await js(`document.querySelector('#odPreview [data-odpiece="3303-1"]').click()`); a = await askBekle();
+      beklenen('4 soru', a && a.m === '#3303 (1. tasarım) daha önce basılmış. Yeniden basılsın mı?' && /yalnızca 1\. tasarım: 50x70 Siyah · /.test(a.d), a);
+      await sec(1); for (let i = 0; i < 60 && yer('50x70', U1) !== 'sirada'; i++) await sleep(200);
+      await sleep(1500); const t4 = await js(`document.querySelector('#toast').textContent`);
+      beklenen('4 birinci tasarim', t4 === '#3303 · yalnızca 1. tasarım: yeniden basılacak' && yer('50x70', U1) === 'sirada' && ayni(await sira(), [U2, U1].sort()), [t4, await sira()]);
+      beklenen('4 panel acik kalmadi', (await js(`document.querySelector('#od').classList.contains('open')`)) === true && (await js(`[...document.querySelectorAll('#odPreview [data-odpiece]')].every((b) => !b.disabled && b.textContent === 'Yalnızca bunu yeniden indir')`)) === true);
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=sifirla: "Baski al" sayfasindaki Sifirla dugmesi basilmamis sayfalari bozar, tasarimlari yeniden dizilmek uzere geri doner
+  if (process.env.H_SCEN === 'sifirla') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const click = (sel) => js(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return 'yok: ' + ${JSON.stringify(sel)}; if (b.disabled) return 'kapali'; b.click(); return 'ok'; })()`);
+      const ask = async () => JSON.parse(await js(`document.querySelector('#askBg').classList.contains('hidden') ? 'null' : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent) })`));
+      const askBekle = async (baslik) => { for (let i = 0; i < 60; i++) { const a = await ask(); if (a && (!baslik || a.t === baslik)) return a; await sleep(150); } return null; };
+      const askYok = async () => { for (let i = 0; i < 20; i++) { if (!(await ask())) return true; await sleep(150); } return false; };
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const sayfalar = async () => JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify({ bekleyen: l.filter((s) => !s.printedAt).map((s) => s.name).sort(), basilan: l.filter((s) => s.printedAt).map((s) => [s.name, s.printedAt]).sort() }))`));
+      const klasor = (f) => (/-10x10-/.test(f) ? '10x10' : f.includes('50x70') ? '50x70' : '30x42');
+      const dizili = (f) => fs.existsSync(path.join(dp, klasor(f), '_Dizildi', f)), sirada = (f) => fs.existsSync(path.join(dp, klasor(f), f)) && fs.statSync(path.join(dp, klasor(f), f)).isFile();
+      const dosyalar = () => ({ sirada: ['10x10', '30x42', '50x70'].flatMap((d) => fs.readdirSync(path.join(dp, d), { withFileTypes: true }).filter((f) => f.isFile() && /\.png$/.test(f.name)).map((f) => f.name)).sort(),
+        psd: fs.readdirSync(path.join(dp, '_Sayfalar')).filter((f) => /\.psd$/.test(f)).sort(), kayit: fs.readdirSync(path.join(dp, '_Sayfalar')).filter((f) => /\.json$/.test(f)).sort() });
+      const dugme = async () => JSON.parse(await js(`(() => { const b = document.querySelector('#btnSheetsReset'); return JSON.stringify({ gizli: b.classList.contains('hidden'), kapali: b.disabled, yazi: b.textContent.trim(), ipucu: b.title }); })()`));
+      const durum = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const loglar = async () => JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`));
+      const tost = () => js(`document.querySelector('#toast').textContent`);
+      const S09 = ['3301-30x42-Siyah.png', '3303-30x42-Beyaz-Urun-2.png', '3301-10x10-NotKarti.png'], S10 = ['3302-50x70-Naturel.png', '3311-50x70-Beyaz.png'], S13 = ['3312-30x42-Siyah-2Adet.png'];
+      const BASTAN = ['3312-30x42-Siyah-2Adet.png', '3320-30x42-Siyah.png', '3321-50x70-Naturel.png'];
+      const adet3312 = () => js(`window.api.plan(true).then((p) => p.sheets.flatMap((s) => s.items).filter((i) => Number(i.order) === 3312 && !i.card && !i.note).length)`);
+      const SABIT = 'Basılanlar listesi, “basıldı” işaretleri ve indirilen dosyalar değişmez.\nBu sayfalar Photoshop\'ta açıksa kapatın, eskisini basmayın. Elle bastığınız sayfa varsa önce “Basıldı işaretle” yapın; yoksa tasarımları ikinci kez basılır.';
+      const YOK12 = 'Sayfa-12-4600S: tasarım dosyası klasörde yok (3399-50x70-Siyah.png)', YOK14 = 'Sayfa-14-2600S: içindeki tasarımlar bilinmiyor (bilgi dosyası yok)';
+      const KALIR = `2 sayfa yerinde kalır, bozulamıyor:\n${YOK12}\n${YOK14}\n`;
+
+      await js(`setView('sheets')`); await sleep(3000);
+      const once = await sayfalar(), d0 = dosyalar(), st0 = durum();
+      console.log('1 baslangic         ', JSON.stringify(once.bekleyen), once.basilan.length, JSON.stringify(await dugme()), JSON.stringify(d0.sirada));
+      beklenen('1 baslangic sayfalari', ayni(once.bekleyen, ['Sayfa-09-2600S', 'Sayfa-10-4600S', 'Sayfa-12-4600S', 'Sayfa-13-2600S', 'Sayfa-14-2600S']) && once.basilan.length === 2 && ayni(d0.sirada, BASTAN), once);
+      const kart = (ad) => js(`(([...document.querySelectorAll('#sheets .sheet-card')].find((c) => c.innerText.includes(${JSON.stringify(ad)})) || {}).innerText || '').replace(/\\s+/g, ' ').slice(0, 260)`);
+      beklenen('1 sayfa kartinda baski sayisi', /· 2 baskı/.test(await kart('Sayfa-09-2600S')), await kart('Sayfa-09-2600S'));
+      beklenen('1 yarisi dizili siparis', st0.arranged['3312-30x42-Siyah-2Adet.png'] === 1 && (await adet3312()) === 1, [st0.arranged, await adet3312()]);
+      beklenen('1 iptal edilen siparis kartta yok', /İptal edilen sipariş var: #3304/.test(await kart('Sayfa-13-2600S')), await kart('Sayfa-13-2600S'));
+      let b = await dugme();
+      beklenen('1 dugme', !b.gizli && !b.kapali && b.yazi === 'Hepsini yeniden diz' && /Basılanlara dokunmaz/.test(b.ipucu), b);
+      await shot('sf1-baski-al');
+      // En dar pencerede (1100 x 700) baslik dugmeleri ust uste binmez, ekranin disina tasmaz (sigmazsa alt satira iner)
+      win.setSize(1100, 700); await sleep(700); await shot('sf1b-dar-pencere');
+      const dar = JSON.parse(await js(`(() => { const r = (q) => { const x = document.querySelector(q).getBoundingClientRect(); return { l: Math.round(x.left), r: Math.round(x.right), t: Math.round(x.top), b: Math.round(x.bottom) }; };
+        const k = [r('#sheetTab'), r('#btnSheetsReset'), r('#btnPrintAll')], m = r('.main'), t = r('#view-sheets .page-titles');
+        const binen = k.some((x, i) => k.some((y, j) => j > i && x.l < y.r && y.l < x.r && x.t < y.b && y.t < x.b));
+        return JSON.stringify({ k, binen, tasan: k.some((x) => x.r > m.r || x.l < t.r), baslik: t.r - t.l, pencere: innerWidth }); })()`));
+      console.log('  dar pencere       ', JSON.stringify(dar));
+      beklenen('1 dar pencerede baslik dugmeleri', dar.pencere <= 1100 && !dar.binen && !dar.tasan && dar.baslik >= 200, dar);
+      win.setSize(1440, 900); await sleep(600);
+      // "Basilanlar" sekmesinde dugme yok; bir is surerken kapali
+      await click('#sheetTab [data-t="done"]'); await sleep(700); b = await dugme();
+      beklenen('1 basilanlar sekmesinde dugme gorunuyor', b.gizli, b);
+      await click('#sheetTab [data-t="todo"]'); await sleep(700);
+      await js(`(async () => { const eski = STATUS; STATUS = { ...STATUS, job: { kind: 'x' } }; await loadSheets(); window.__isSurerken = document.querySelector('#btnSheetsReset').disabled; STATUS = eski; await loadSheets(); })()`); await sleep(500);
+      beklenen('1 is surerken dugme acik', (await js(`window.__isSurerken`)) === true && !(await dugme()).kapali, await dugme());
+
+      // 2) Onay: neyin bozulacagi, neyin yerinde kalacagi yazar. Vazgec: hicbir sey degismez
+      console.log('2 sifirla           ', await click('#btnSheetsReset')); let a = await askBekle();
+      console.log('  soru              ', JSON.stringify(a)); await shot('sf2-onay');
+      beklenen('2 onay sorusu', a && a.t === 'Hepsini yeniden diz' && a.m === 'Basılmamış 3 sayfa bozulacak; içindeki 5 baskı ve 1 not kartı yeniden dizilmek üzere “Tasarımları diz”e dönecek.'
+        && a.d === KALIR + 'İptal edilen 1 siparişin baskısı geri konmaz.\n' + SABIT && ayni(a.b, ['Vazgeç', 'Hepsini yeniden diz']), a);
+      await click('#askBtns [data-ask="0"]'); await sleep(900);
+      beklenen('2 vazgecince degisti', ayni(await sayfalar(), once) && ayni(dosyalar(), d0) && ayni(durum().arranged, st0.arranged) && (await adet3312()) === 1 && !(await dugme()).kapali, await sayfalar());
+
+      // 3) Bir dosya siraya alinamiyor (baska programda acik): o sayfa butunuyle yerinde kalir, digerleri bozulur
+      //    (siradaki klasorde ayni adda bir klasor: tasima hata verir; ilk dosya tasinmis olur, geri konmasi gerekir)
+      const engel = path.join(dp, '30x42', '3303-30x42-Beyaz-Urun-2.png');
+      fs.mkdirSync(engel); fs.writeFileSync(path.join(engel, 'x'), 'x');
+      await click('#btnSheetsReset'); a = await askBekle('Hepsini yeniden diz'); await click('#askBtns [data-ask="1"]');
+      a = await askBekle('Bozulamayan sayfa var'); console.log('3 yarim kalan       ', JSON.stringify(a)); await shot('sf3-bozulamayan');
+      b = await dugme(); beklenen('3 is surerken dugme yazisi', b.yazi === 'Bozuluyor…' && b.kapali, b);
+      beklenen('3 sifirlanamayan sayfa penceresi', a && a.m === '1 sayfa bozulamadı, “Baskı al”da duruyor.' && /^Sayfa-09-2600S: 3303-30x42-Beyaz-Urun-2\.png sıraya alınamadı \(E[A-Z]+\); başka bir programda açıksa kapatın\nBu sayfalar ve tasarımları olduğu gibi duruyor\. Sorunu giderince yeniden deneyebilirsiniz\.$/.test(a.d) && ayni(a.b, ['Tamam']), a);
+      await click('#askBtns [data-ask="0"]'); await sleep(1800);
+      let simdi = await sayfalar(), d1 = dosyalar(), st1 = durum(), t3 = await tost();
+      console.log('  sonra             ', JSON.stringify(simdi.bekleyen), JSON.stringify(d1.sirada), '|', t3);
+      beklenen('3 kalan sayfalar', ayni(simdi.bekleyen, ['Sayfa-09-2600S', 'Sayfa-12-4600S', 'Sayfa-14-2600S']), simdi.bekleyen);
+      beklenen('3 yarim kalan sayfanin dosyalari geri konmadi', S09.every(dizili) && !sirada(S09[0]) && !sirada(S09[2]) && fs.existsSync(path.join(dp, '_Sayfalar', 'Sayfa-09-2600S.psd')), S09.map((f) => [f, dizili(f), sirada(f)]));
+      beklenen('3 bozulan sayfalarin dosyalari', ayni(d1.sirada, [...BASTAN, ...S10].sort()) && ![...S10, ...S13].some(dizili) && ayni(d1.psd, ['Sayfa-09-2600S.psd', 'Sayfa-1.psd', 'Sayfa-12-4600S.psd', 'Sayfa-14-2600S.psd', 'Sayfa-2.psd']), d1);
+      beklenen('3 iptal edilen siparis siraya dondu', !sirada('3304-30x42-Siyah.png'));
+      // Sayfa-13 bozulunca 2 adetlik dosyanin dizili sayimi silinir (iki kopyasi da yeniden dizilecek); yarida kalan Sayfa-09 sayimi degistirmez
+      beklenen('3 dizili sayimi', st1.arranged['3312-30x42-Siyah-2Adet.png'] === undefined && ayni(Object.keys(st1.arranged || {}).sort(), Object.keys(st0.arranged).filter((k) => k !== '3312-30x42-Siyah-2Adet.png').sort()), st1.arranged);
+      beklenen('3 bildirim', t3 === '2 sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın. 3 sayfa yerinde kaldı.', t3);
+      beklenen('3 basilanlar degisti', ayni(simdi.basilan, once.basilan) && ayni(st1.printed, st0.printed), simdi.basilan);
+      let lg = (await loglar()).filter((l) => /hepsi yeniden|bozul|yeniden dizilemedi/i.test(l));
+      console.log('  etkinlik          ', JSON.stringify(lg));
+      beklenen('3 etkinlik', lg.includes('ok Basılmamış sayfaların hepsi yeniden dizilecek: 2 sayfa bozuldu; tasarımları “Tasarımları diz” ekranında.') && lg.includes(`warn 2 sayfa bozulamadı, yerinde kaldı: ${YOK12}; ${YOK14}.`)
+        && lg.includes('ok Sayfa-13-2600S bozuldu, 1 dosya yeniden dizilecek.') && lg.includes('ok Sayfa-10-4600S bozuldu, 2 dosya yeniden dizilecek.') && lg.some((l) => /^error Sayfa-09-2600S yeniden dizilemedi: 3303-30x42-Beyaz-Urun-2\.png sıraya alınamadı/.test(l)), lg);
+      let p = JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify({ sira: [...new Set(p.sheets.flatMap((s) => s.items).filter((i) => !i.card && !i.note).map((i) => Number(i.order)))].sort(), adet: p.sheets.flatMap((s) => s.items).filter((i) => Number(i.order) === 3312 && !i.card && !i.note).length, not: p.sheets.flatMap((s) => s.items).filter((i) => i.note).map((i) => Number(i.order)) }))`));
+      beklenen('3 yeniden dizilecekler', ayni(p.sira, [3302, 3311, 3312, 3320, 3321]) && p.adet === 2 && !p.not.length, p);
+
+      // 4) Engel kalkinca yeniden: kalan sayfa da bozulur; tasarim dosyasi olmayan sayfa yine yerinde kalir
+      fs.rmSync(engel, { recursive: true });
+      await click('#btnSheetsReset'); a = await askBekle('Hepsini yeniden diz');
+      beklenen('4 ikinci onay', a && a.m === 'Basılmamış 1 sayfa bozulacak; içindeki 2 baskı ve 1 not kartı yeniden dizilmek üzere “Tasarımları diz”e dönecek.' && a.d === KALIR + SABIT, a);
+      await click('#askBtns [data-ask="1"]'); await sleep(2500);
+      simdi = await sayfalar(); d1 = dosyalar(); st1 = durum(); const t4 = await tost();
+      console.log('4 sonra             ', JSON.stringify(simdi.bekleyen), JSON.stringify(d1), '|', t4);
+      beklenen('4 pencere acik kaldi', await askYok(), await ask());
+      b = await dugme(); beklenen('4 dugme eski haline donmedi', b.yazi === 'Hepsini yeniden diz' && !b.kapali, b);
+      beklenen('4 basilmamis sayfalar', ayni(simdi.bekleyen, ['Sayfa-12-4600S', 'Sayfa-14-2600S']), simdi.bekleyen);
+      beklenen('4 tasarimlar siraya donmedi', ayni(d1.sirada, [...BASTAN, ...S09, ...S10].sort()) && ![...S09, ...S10, ...S13].some(dizili), d1.sirada);
+      // (bozulan sayfanin PSD'si gider; .json kaydi kalir ama sayfa sayilmaz, numarasi yeniden kullanilmaz)
+      beklenen('4 sayfa dosyalari', ayni(d1.psd, ['Sayfa-1.psd', 'Sayfa-12-4600S.psd', 'Sayfa-14-2600S.psd', 'Sayfa-2.psd']) && ayni(d1.kayit, d0.kayit), d1);
+      beklenen('4 dizili sayimi', !Object.keys(st1.arranged || {}).some((k) => [...S09, ...S10, ...S13].includes(k)), st1.arranged);
+      beklenen('4 bildirim', t4 === '1 sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın. 2 sayfa yerinde kaldı.', t4);
+      beklenen('4 basilanlar degisti', ayni(simdi.basilan, once.basilan) && ayni(st1.printed, st0.printed), simdi.basilan);
+      await shot('sf4-sifirlandi');
+      p = JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify({ sira: [...new Set(p.sheets.flatMap((s) => s.items).filter((i) => !i.card && !i.note).map((i) => Number(i.order)))].sort(), adet: p.sheets.flatMap((s) => s.items).filter((i) => Number(i.order) === 3312 && !i.card && !i.note).length, not: p.sheets.flatMap((s) => s.items).filter((i) => i.note).map((i) => Number(i.order)) }))`));
+      console.log('  dizilecekler      ', JSON.stringify(p));
+      beklenen('4 yeniden dizilecekler', ayni(p.sira, [3301, 3302, 3303, 3311, 3312, 3320, 3321]) && p.adet === 2 && ayni(p.not, [3301]), p);
+      await js(`setView('plan')`); await sleep(1500); await shot('sf5-tasarimlari-diz');
+
+      // 5) Yalnizca bozulamayan sayfalar kalmisken: sifirlanir gibi yapilmaz, nedenleri yazilir
+      await js(`setView('sheets')`); await sleep(1200);
+      await click('#btnSheetsReset'); a = await askBekle(); console.log('5 bozulamayan       ', JSON.stringify(a)); await shot('sf6-bozulamiyor');
+      beklenen('5 bozulamayan sayfa penceresi', a && a.t === 'Hepsini yeniden diz' && a.m === 'Basılmamış 2 sayfa bozulamıyor.' && ayni(a.b, ['Tamam'])
+        && a.d === `${YOK12}\n${YOK14}\nBozulursa tasarımı kaybolur, bu yüzden yerinde bırakıldı. Sayfayı basabilir, basıldıysa “Basıldı işaretle” yapabilirsiniz.`, a);
+      await click('#askBtns [data-ask="0"]'); await sleep(1200);
+      beklenen('5 bozulamayan sayfa degisti', ayni((await sayfalar()).bekleyen, ['Sayfa-12-4600S', 'Sayfa-14-2600S']) && fs.existsSync(path.join(dp, '_Sayfalar', 'Sayfa-12-4600S.psd')) && fs.existsSync(path.join(dp, '_Sayfalar', 'Sayfa-14-2600S.psd')) && !(await dugme()).kapali, await sayfalar());
+      // 6) Basilmamis sayfa kalmayinca dugme kapanir; dogrudan istek de reddedilir
+      for (const ad of ['Sayfa-12-4600S', 'Sayfa-14-2600S']) await js(`window.api.markPrinted(${JSON.stringify(path.join(dp, '_Sayfalar', ad + '.psd'))}, true)`);
+      await sleep(1500);
+      b = await dugme(); const bos = JSON.parse(await js(`window.api.sheetsReset().then((r) => JSON.stringify(r))`));
+      const bosEkran = await js(`(document.querySelector('#sheets .empty-state') || {}).innerText || ''`);
+      console.log('6 sayfa kalmayinca  ', JSON.stringify(b), JSON.stringify(bos), '|', bosEkran.replace(/\n/g, ' / '));
+      beklenen('6 dugme kapali degil', !b.gizli && b.kapali, b);
+      beklenen('6 bos istek', ayni(bos, { error: 'Yeniden dizilecek sayfa yok: basılmamış sayfa bulunmuyor.' }) && !(await ask()), bos);
+      beklenen('6 bos ekran yonlendirmesi', /Basılacak sayfa yok/.test(bosEkran) && /sayfa dizilmeyi bekliyor/.test(bosEkran) && /Tasarımları dizmeye git/.test(bosEkran), bosEkran);
+      beklenen('6 basilanlar', (await sayfalar()).basilan.length === 4 && Object.keys(durum().printed).length === 4, (await sayfalar()).basilan);
+      await shot('sf7-bos');
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
@@ -995,6 +1322,26 @@ app.whenReady().then(async () => {
       await js(`window.api.printerMode('both')`); await sleep(800);
       await js(`setView('home')`); await sleep(1500);
       console.log('2 bugun             ', await js(`(document.querySelector('#view-home') || {}).innerText.split('\\n').filter((x) => /sayfa/i.test(x)).slice(0, 4).join(' | ')`));
+      // "Baski al" sayfasini sifirla: basilmamis 69 sayfanin hepsi tek seferde bozulur (klasorler bir kez okunur), basilmis sayfalar durur
+      await js(`setView('sheets')`); await sleep(1500);
+      const basilan0 = await js(`SHEETS.filter((s) => s.printedAt).length`);
+      await js(`document.querySelector('#btnSheetsReset').click()`);
+      let onay = '';
+      for (let i = 0; i < 40 && !onay; i++) { onay = await js(`document.querySelector('#askBg').classList.contains('hidden') ? '' : document.querySelector('#askTitle').textContent + ' | ' + document.querySelector('#askMsg').textContent + ' | ' + [...document.querySelectorAll('#askBtns button')].map((b) => b.textContent).join(' / ')`); if (!onay) await sleep(150); }
+      console.log('4 sifirla           ', onay);
+      if (onay !== 'Hepsini yeniden diz | Basılmamış 69 sayfa bozulacak; içindeki 69 baskı yeniden dizilmek üzere “Tasarımları diz”e dönecek. | Vazgeç / Hepsini yeniden diz') console.log('HATA toplu sifirlama onayi', onay);
+      const t0 = Date.now();
+      await js(`document.querySelector('#askBtns [data-ask="1"]').click()`);
+      let kaldi = -1;
+      for (let i = 0; i < 100 && kaldi !== 0; i++) { await sleep(200); kaldi = await js(`window.api.sheets().then((l) => l.filter((s) => !s.printedAt).length)`); }
+      const sure = Date.now() - t0; await sleep(1200);
+      const son = JSON.parse(await js(`window.api.sheets().then((l) => JSON.stringify({ basilan: l.filter((s) => s.printedAt).length, tost: document.querySelector('#toast').textContent, soru: !document.querySelector('#askBg').classList.contains('hidden'), dugme: document.querySelector('#btnSheetsReset').disabled }))`));
+      const gun = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), psdler = fs.readdirSync(path.join(ROOT, 'BASKI', gun, '_Sayfalar')).filter((f) => /\.psd$/.test(f)).length;
+      const donen = ['30x42/3301-30x42-Siyah.png', '30x42/3306-30x42-Siyah.png', '50x70/3302-50x70-Naturel.png', '50x70/3311-50x70-Beyaz.png'].filter((f) => fs.existsSync(path.join(ROOT, 'BASKI', gun, f))).length;
+      console.log('  sonra             ', kaldi, sure + ' ms', JSON.stringify(son), psdler, donen);
+      if (kaldi !== 0 || son.basilan !== basilan0 || son.soru || !son.dugme || psdler !== basilan0 || donen !== 4) console.log('HATA toplu sifirlama', kaldi, JSON.stringify(son), psdler, donen);
+      if (son.tost !== '69 sayfa bozuldu, tasarımları yeniden dizilecek. “Tasarımları diz” ekranında “Sayfaları hazırla”ya basın.') console.log('HATA toplu sifirlama bildirimi', son.tost);
+      if (sure > 15000) console.log('HATA toplu sifirlama cok uzun surdu', sure);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);

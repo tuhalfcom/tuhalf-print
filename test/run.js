@@ -830,6 +830,82 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     assert.ok(fs.existsSync(p2));
     fs.rmSync(rt, { recursive: true, force: true });
   });
+  await t('sayfa bozma ya hep ya hic: yarida kalirsa tasinan dosyalar yerine doner, sayfa durur', async () => {
+    const rt = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tp-geri-')), day = path.join(rt, '27-12-26-SIPARISLER');
+    const put = (...p) => { const f = path.join(day, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); return f; };
+    const A = '3101-30x42-Siyah.png', B = '3102-30x42-Siyah.png', C = '3103-50x70-Siyah-2Adet.png';
+    put('30x42', '_Dizildi', A); put('30x42', '_Dizildi', B); put('50x70', '_Dizildi', C);
+    const psd = put('_Sayfalar', 'Sayfa-01-2600S.psd');
+    fs.writeFileSync(psd.replace('.psd', '.json'), JSON.stringify({ items: [A, B, C, C].map((n) => ({ fileName: n, order: parseInt(n, 10) })) }));
+    const dir = (n) => (n.includes('50x70') ? '50x70' : '30x42'), done = (n) => fs.existsSync(path.join(day, dir(n), '_Dizildi', n)), pend = (n) => fs.existsSync(path.join(day, dir(n), n));
+    const yerinde = () => [A, B, C].every((n) => done(n) && !pend(n)) && fs.existsSync(psd) && F.listSheets(rt).length === 1;
+    const arr = { 'baska.png': 1 }, rm = async (p) => fs.rmSync(p), sheet = () => F.listSheets(rt)[0];
+    // 1) Ikinci dosya tasinamiyor (baska programda acik): ilk tasinan geri konur, sayfa ve dizili sayimi degismez
+    const asil = fs.renameSync;
+    fs.renameSync = (a, b) => { if (a.endsWith(path.join('_Dizildi', B))) throw Object.assign(new Error('dosya mesgul'), { code: 'EBUSY' }); return asil(a, b); };
+    try { await assert.rejects(F.undoSheet(rt, sheet(), arr, () => false, rm), /^Error: 3102-30x42-Siyah\.png sıraya alınamadı \(EBUSY\); başka bir programda açıksa kapatın$/); } finally { fs.renameSync = asil; }
+    assert.ok(yerinde()); assert.deepStrictEqual(arr, { 'baska.png': 1 });
+    // 2) Dosyalarin hepsi tasindi ama sayfa kaldirilamadi: hepsi geri konur
+    let cagri = 0;
+    await assert.rejects(F.undoSheet(rt, sheet(), arr, () => false, async () => { cagri++; assert.ok([A, B, C].every(pend)); throw Object.assign(new Error('silinemedi'), { code: 'EPERM' }); }),
+      /^Error: sayfa dosyası kaldırılamadı \(EPERM\); Photoshop’ta açıksa kapatın$/);
+    assert.strictEqual(cagri, 1); assert.ok(yerinde()); assert.deepStrictEqual(arr, { 'baska.png': 1 });
+    // 3) Dosyanin biri geri de konamiyorsa sirada kalir ve dizinde oyle gorunur (sayfa yine durur)
+    const where = F.fileIndex(rt);
+    fs.renameSync = (a, b) => { if (b.endsWith(path.join('_Dizildi', A))) throw new Error('geri konamadi'); return asil(a, b); };
+    try { await assert.rejects(F.undoSheet(rt, sheet(), arr, () => false, async () => { throw new Error('silinemedi'); }, where), /sayfa dosyası kaldırılamadı \(silinemedi\)/); } finally { fs.renameSync = asil; }
+    assert.ok(pend(A) && !done(A) && done(B) && done(C) && fs.existsSync(psd));
+    assert.deepStrictEqual([where.get(A).done, where.get(B).done, where.get(C).done], [false, true, true]);
+    assert.strictEqual(where.get(A).path, path.join(day, '30x42', A));
+    // 4) Engel kalkinca ayni dizinle bozulur: sirada duran dosya yerinde kalir, digerleri tasinir; 2 adetlik dosyanin sayimi sifirlanir
+    arr[A] = 1;   // (sirada duran dosyanin bir kopyasi bu sayfada dizili sayiliyordu)
+    const r = await F.undoSheet(rt, sheet(), arr, () => false, rm, where);
+    assert.deepStrictEqual([r.ok, r.restored, r.missing], [true, 3, []]);
+    assert.ok([A, B, C].every((n) => pend(n) && !done(n))); assert.ok(!fs.existsSync(psd)); assert.strictEqual(F.listSheets(rt).length, 0);
+    assert.deepStrictEqual(arr, { 'baska.png': 1 }); assert.ok([A, B, C].every((n) => where.get(n).done === false));
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
+  await t('dosya dizini: sirada duran dosya one gecer; birden cok sayfa tek dizinle bozulur', async () => {
+    const rt = fs.mkdtempSync(path.join(require('os').tmpdir(), 'tp-dizin-')), d1 = path.join(rt, '26-12-26-SIPARISLER'), d2 = path.join(rt, '27-12-26-SIPARISLER');
+    const put = (day, ...p) => { const f = path.join(day, ...p); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); return f; };
+    const X = '3201-30x42-Siyah.png', Y = '3202-50x70-Siyah-3Adet.png', Z = '3203-30x42-Siyah.png', N = '3201-10x10-NotKarti.png';
+    put(d1, '30x42', '_Dizildi', X); put(d2, '30x42', '_Dizildi', X);          // iki gunde de dizili: ilk bulunan (eski gun) gecerli
+    put(d1, '50x70', '_Dizildi', Y); put(d1, '10x10', '_Dizildi', N);
+    put(d1, '30x42', '_Dizildi', Z); put(d2, '30x42', Z);                      // hem dizili hem sirada (yeniden indirilmis): sirada duran gecerli
+    put(d1, '_Duzenlendi', '3299-30x42-Siyah.png'); put(d1, '30x42', 'notlar.txt');   // tasarim klasoru / tasarim dosyasi degil
+    const w = F.fileIndex(rt);
+    assert.deepStrictEqual([...w.keys()].sort(), [N, X, Y, Z].sort());
+    assert.deepStrictEqual(w.get(X), { path: path.join(d1, '30x42', '_Dizildi', X), done: true });
+    assert.deepStrictEqual(w.get(Z), { path: path.join(d2, '30x42', Z), done: false });
+    assert.strictEqual(F.fileIndex(path.join(rt, 'yok')).size, 0);
+    // Bozulursa donecekler: tesekkur karti ve dosyasiz kayit sayilmaz, iptal edilen siparis atlanir, not karti doner, ayni dosya adedince sayilir
+    const S = (items) => ({ meta: { items } }), it = (n, x = {}) => ({ fileName: n, order: parseInt(n, 10), ...x });
+    let u = F.undoNeeds(S([it(X), it(Y), it(Y), it(N, { note: true }), { card: true }, it(Z, { card: true }), { order: 3201 }, it('3210-30x42-Siyah.png'), it('3211-30x42-Siyah.png')]), (no) => no === 3211, w);
+    assert.deepStrictEqual([...u.need], [[X, 1], [Y, 2], [N, 1], ['3210-30x42-Siyah.png', 1]]); assert.deepStrictEqual(u.missing, ['3210-30x42-Siyah.png']);
+    u = F.undoNeeds({ meta: null }, () => false, w); assert.deepStrictEqual([u.need.size, u.missing], [0, []]);
+    // Bilgisi (.json) olmayan sayfa bozulmaz: icinde ne oldugu bilinmiyor
+    let dokunuldu = 0;
+    assert.deepStrictEqual(await F.undoSheet(rt, { name: 'Sayfa-09', path: path.join(d2, '_Sayfalar', 'Sayfa-09.psd'), meta: null }, {}, () => false, async () => { dokunuldu++; }, w), { ok: false, missing: [] });
+    assert.strictEqual(dokunuldu, 0);
+    // 3 adetlik dosyanin iki kopyasi bir sayfada, biri otekinde: ikisi de ayni dizinle bozulur, klasorler yeniden okunmaz
+    const sd = path.join(d2, '_Sayfalar'); fs.mkdirSync(sd, { recursive: true });
+    const sayfa = (ad, items) => { fs.writeFileSync(path.join(sd, ad + '.psd'), '8BPS'); fs.writeFileSync(path.join(sd, ad + '.json'), JSON.stringify({ items })); };
+    sayfa('Sayfa-01-4600S', [it(Y), it(Y), it(X)]); sayfa('Sayfa-02-4600S', [it(Y), it(Z)]);
+    const sheets = F.listSheets(rt).sort((a, b) => (a.name < b.name ? -1 : 1)), arr = { [Z]: 1 }, rm = async (p) => fs.rmSync(p);
+    const oku = fs.readdirSync; let okuma = 0; fs.readdirSync = (...a) => { okuma++; return oku(...a); };
+    try {
+      let r = await F.undoSheet(rt, sheets[0], arr, () => false, rm, w);
+      assert.deepStrictEqual([r.ok, r.restored], [true, 2]); assert.deepStrictEqual(arr, { [Z]: 1, [Y]: 1 });   // bir kopyasi oteki sayfada dizili
+      assert.deepStrictEqual(w.get(Y), { path: path.join(d1, '50x70', Y), done: false }); assert.deepStrictEqual(w.get(X), { path: path.join(d1, '30x42', X), done: false });
+      r = await F.undoSheet(rt, sheets[1], arr, () => false, rm, w);
+      assert.deepStrictEqual([r.ok, r.restored], [true, 2]); assert.deepStrictEqual(arr, {});
+    } finally { fs.readdirSync = oku; }
+    assert.strictEqual(okuma, 0);
+    assert.ok(fs.existsSync(path.join(d1, '50x70', Y)) && fs.existsSync(path.join(d1, '30x42', X)) && fs.existsSync(path.join(d2, '30x42', Z)));
+    assert.ok(fs.existsSync(path.join(d2, '30x42', '_Dizildi', X)) && fs.existsSync(path.join(d1, '30x42', '_Dizildi', Z)));   // kullanilmayan kopyalara dokunulmaz
+    assert.strictEqual(F.listSheets(rt).length, 0);
+    fs.rmSync(rt, { recursive: true, force: true });
+  });
   await t('pazartesi otomatik baski: zaman, aralik ve siparis secimi', () => {
     const Y = require('../src/main/yazdir');
     const mon = (h, m) => new Date(2026, 11, 28, h, m);
@@ -1070,6 +1146,37 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
     // yerel kopyalar: sirada / dizilmis ayrimi
     const cp = D.localCopies(rt, new Set(['3155-50x70-Naturel-Urun-1', '3155-30x42-Siyah-Urun-2', 'yok']));
     assert.ok(cp.get('3155-50x70-Naturel-Urun-1').pending && !cp.get('3155-50x70-Naturel-Urun-1').done && !cp.has('yok'));
+  });
+  await t('numarayla indir: 3215-2 yalnizca 2. tasarim; sirasiz numara butun siparis; eski yazilislar bozulmaz', () => {
+    const P = (x) => N.parseOrderRefs(x);
+    assert.deepStrictEqual(P('3215-2'), [{ no: 3215, only: [2] }]);
+    assert.deepStrictEqual(P(' 3215 - 2 ; 3216/3'), [{ no: 3215, only: [2] }, { no: 3216, only: [3] }]);
+    // eski kullanim: virgul, bosluk, noktali virgul; tekrar yazilan numara bir kez
+    assert.deepStrictEqual(P('3295, 3296 3301,3311; 3320 3295'), [3295, 3296, 3301, 3311, 3320].map((no) => ({ no, only: null })));
+    // tireden sonraki sayi tasarim sirasi olamayacak kadar buyukse (ya da 0 ise) iki ayri siparis numarasidir
+    assert.deepStrictEqual(P('3155-3215'), [{ no: 3155, only: null }, { no: 3215, only: null }]);
+    assert.deepStrictEqual(P('3155-31'), [{ no: 3155, only: null }, { no: 31, only: null }]);
+    assert.deepStrictEqual(P(`3155-${N.MAX_PIECE}`), [{ no: 3155, only: [N.MAX_PIECE] }]);
+    assert.deepStrictEqual(P('3155-0'), [{ no: 3155, only: null }]);
+    // ayni siparisin birden cok tasarimi birlesir (sirali, tekrarsiz); butun siparis de yazildiysa butunu gecerli
+    assert.deepStrictEqual(P('3215-2, 3215-1 3215-2'), [{ no: 3215, only: [1, 2] }]);
+    assert.deepStrictEqual(P('3215-2 3215'), [{ no: 3215, only: null }]); assert.deepStrictEqual(P('3215, 3215-2'), [{ no: 3215, only: null }]);
+    assert.deepStrictEqual(P('3216, 3215-2, 3214'), [{ no: 3216, only: null }, { no: 3215, only: [2] }, { no: 3214, only: null }]);   // yazilis sirasi
+    for (const bos of ['', '   ', 'abc', null, undefined, '-', '0', '0-2']) assert.deepStrictEqual(P(bos), []);
+    assert.deepStrictEqual(P('#3215-2.'), [{ no: 3215, only: [2] }]); assert.deepStrictEqual(P(3215), [{ no: 3215, only: null }]);
+    // Yazilan siralar siparisteki tasarim sayisiyla karsilastirilir
+    assert.deepStrictEqual(N.pickPieces([2], 2), { pick: [1], bad: [] });
+    assert.deepStrictEqual(N.pickPieces([1, 3], 3), { pick: [0, 2], bad: [] });
+    assert.deepStrictEqual(N.pickPieces([1, 2], 2), { pick: null, bad: [] });          // hepsi yazildi: butun siparis
+    assert.deepStrictEqual(N.pickPieces([1], 1), { pick: null, bad: [] });             // tek tasarimli siparis
+    assert.deepStrictEqual(N.pickPieces([3], 2), { pick: null, bad: [3] });            // olmayan sira: indirilmez
+    assert.deepStrictEqual(N.pickPieces([1, 3], 2), { pick: null, bad: [3] });         // biri bile yoksa hicbiri indirilmez
+    assert.deepStrictEqual(N.pickPieces(null, 2), { pick: null, bad: [] }); assert.deepStrictEqual(N.pickPieces([], 2), { pick: null, bad: [] });
+    // Sira, dosya adindaki "Urun-N" ile aynidir
+    const items = [{ size: '50x70', color: 'Siyah', qty: 1 }, { size: '30x42', color: 'Beyaz', qty: 2 }];
+    const names = items.map((it, i) => N.buildName(3215, it, i + 1, items.length));
+    assert.deepStrictEqual(N.pickPieces([2], items.length).pick.map((i) => names[i]), ['3215-30x42-Beyaz-Urun-2-2Adet']);
+    assert.strictEqual(N.parseName(names[1] + '.png').urun, 2);
   });
   console.log('Trendyol');
   const Ty = require('../src/main/trendyol');
