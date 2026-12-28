@@ -40,4 +40,5 @@ kos "hepsini yeniden diz"    H_SCEN=sifirla
 kos "elle basilan / yeniden diz" H_SCEN=elle
 kos "tek tasarim indir"      H_SCEN=parca
 kos "trendyol eski tip tasarim" H_SCEN=tyeski
+kos "ikinci kopya olusmaz"   H_SCEN=kismi
 exit $kotu

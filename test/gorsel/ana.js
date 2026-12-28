@@ -16,6 +16,7 @@
 // H_SCEN=sifirla ("Baski al" > Hepsini yeniden diz: basilmamis sayfalar bozulur, tasarimlari yeniden dizilir),
 // H_SCEN=elle (sayfa kartindaki "Yeniden diz"; elle basilan siparis hazir sayfadan cikar), H_SCEN=parca (3303-2: tek tasarim),
 // H_SCEN=tyeski (eski tip Teeinblue tasariminda alanlar; isim / numara girilmemis Trendyol kaydi basilmaz),
+// H_SCEN=kismi (cok urunlu sipariste bir tasarim gec hazir olursa ikinci kopya olusmaz; eldeki dosya yeniden inmez),
 // H_SCEN=adres (adresi hatali siparisin tasarimi dizilmez / basilmaz; adres duzelince siraya girer; emin olunamayan durumlar),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
@@ -302,6 +303,8 @@ function tyApi(u, opts) {
   return json({ totalElements: no ? content.length : all.length, totalPages: 1, page: 0, size: content.length, content });
 }
 
+const GEC = new Set();   // Teeinblue'da henuz uretilmemis tasarimlarin yolu: istenirse 403 doner (H_SCEN=kismi)
+const YAVAS = new Map();   // yol -> ms: bu tasarimin ILK istegi bu kadar takilir (uyuyan / takilan kontrol; H_SCEN=kismi)
 global.fetch = async (url, opts = {}) => {
   url = String(url);
   const u = new URL(url);
@@ -360,9 +363,27 @@ global.fetch = async (url, opts = {}) => {
   if (u.host === 'apigw.trendyol.com') return tyApi(u, opts);
   if (u.host === 'mcp.teeinblue.com') { TIB.node++; return tibMcp(opts); }   // program buraya Node fetch ile gelmemeli (Chromium ag altyapisi kullanilir)
   if (u.host === 'cdn.teeinblue.com' && /\/designs\/td-\d+\//.test(u.pathname)) return tibDesignFile(u);
+  if (u.host === 'cdn.teeinblue.com' && YAVAS.has(u.pathname)) { const ms = YAVAS.get(u.pathname); YAVAS.delete(u.pathname); await new Promise((r) => setTimeout(r, ms)); }
+  if (u.host === 'cdn.teeinblue.com' && GEC.has(u.pathname)) return json({}, 403);
   if (/teeinblue\.com$/.test(u.host)) return new Response(fs.readFileSync(path.join(ROOT, 'onizleme.png')), { status: 200, headers: { 'Content-Type': 'image/png' } });
   return json({}, 404);
 };
+
+// H_SCEN=kismi: bu bilgisayar indirme yapiyor ve indirme kaydi bos (program inenleri kaydedemeden kapanmis gibi);
+// iki urunlu yeni siparisin (#3331) ikinci tasarimi Teeinblue'da henuz uretilmemis
+const KISMI_ONCE = [];
+if (process.env.H_SCEN === 'kismi') {
+  ORDERS.push(order(3331, { name: 'Yeni Gelen', il: 'Bursa', ilce: 'Nilüfer', total: 1198, ago: 12, items: [li(3331, P, '30x42 / Siyah'),
+    { ...li(3331, 'Kişiye Özel İsim Posteri', '50x70 / Siyah'), id: 'gid://shopify/LineItem/33312', customAttributes: [CID, LINK('3331b'), PREV('3331b')] }] }));
+  byNo.set(3331, ORDERS[ORDERS.length - 1]);
+  GEC.add('/designs/3331b-1.png');
+  const cp = path.join(ROOT, 'ud', 'config.json'), c = JSON.parse(fs.readFileSync(cp, 'utf8'));
+  c.roles = { ...(c.roles || {}), download: true }; c._retryMs = 20;   // denemeler arasi bekleme kisa (gercekte 3-6-9 sn)
+  c._runLimitMs = 6000;                                                  // kontrol 6 sn'yi gecerse takilmis sayilir (gercekte 15 dk)
+  fs.writeFileSync(cp, JSON.stringify(c));
+  const yuru = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) yuru(f); else KISMI_ONCE.push(path.relative(path.join(ROOT, 'BASKI'), f)); } };
+  yuru(path.join(ROOT, 'BASKI'));
+}
 
 // H_SCEN=hazir: fisi yazdirilmis siparislerin tasarimlari yeniden indirilmis gibi siraya geri konur
 if (process.env.H_SCEN === 'hazir') {
@@ -675,6 +696,142 @@ app.whenReady().then(async () => {
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  numara (ters)     ', await rows());
       await click('#pkHead [data-pksort="at"]'); await sleep(400); console.log('  zamana gore       ', await rows());
       await click('#pkHead [data-pksort="no"]'); await sleep(400); console.log('  yeniden numara    ', await rows());
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+  // H_SCEN=kismi: cok urunlu sipariste bir tasarim inip digeri henuz hazir degilse siparis yeniden denenir; inen tasarim
+  // yeniden inmez, ayni tasarimdan ikinci dosya ("-Kopya2") olusmaz. Indirme kaydi bosken eldeki dosyalar da yeniden inmez.
+  if (process.env.H_SCEN === 'kismi') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const bekle = async (fn, ms = 30000, step = 300) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return null; await sleep(step); } };
+      const kok = path.join(ROOT, 'BASKI');
+      const hepsi = () => { const out = []; const yuru = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const f = path.join(d, e.name); if (e.isDirectory()) yuru(f); else out.push(path.relative(kok, f)); } }; yuru(kok); return out.sort(); };
+      const adlar = (re) => hepsi().map((f) => path.basename(f)).filter((n) => re.test(n)).sort();
+      const durum = () => JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      const gunluk = async () => JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`));
+      const bos = () => bekle(() => js(`!STATUS.running && !!STATUS.lastCheck`), 90000, 300);
+      const kontrol = async () => { await bos(); const r = JSON.parse(await js(`window.api.checkNow().then((r) => JSON.stringify({ files: (r && r.files) || [], errors: (r && r.errors) || [], busy: !!(r && r.busy), error: (r && r.error) || null }))`)); await bos(); return r; };
+      const plan = async () => JSON.parse(await js(`window.api.plan(true).then((p) => JSON.stringify(p.sheets.flatMap((s) => s.items).filter((i) => !i.card && Number(i.order) === 3331).map((i) => i.fileName).sort()))`));
+      const U1 = '3331-30x42-Siyah-Urun-1.png', U2 = '3331-50x70-Siyah-Urun-2.png', G = (no) => `gid://shopify/Order/70000${no}`;
+      const kopya = () => hepsi().filter((f) => /Kopya|indiriliyor/.test(f));
+
+      // 1) Acilistaki kontrol: indirme kaydi bos. Eldeki dosyalar yeniden inmez; #3331'in hazir olan tasarimi iner, digeri inemez
+      beklenen('1 acilis kontrolu bitmedi', await bos());
+      await sleep(800);
+      let lg = await gunluk(), st = durum(), yeni = hepsi().filter((f) => !KISMI_ONCE.includes(f));
+      console.log('1 acilis            ', JSON.stringify({ once: KISMI_ONCE.length, simdi: hepsi().length, yeni: yeni.map((f) => path.basename(f)) }));
+      console.log('  gunluk            ', JSON.stringify(lg.filter((l) => /3331|dosya indi|Yeni baskı/.test(l))));
+      // (#3304 iptal edilmis: dosyasini program kendisi siler, o sayilmaz)
+      beklenen('1 eldeki dosyalardan eksilen var', KISMI_ONCE.every((f) => /[\\/]3304-/.test(f) || hepsi().includes(f)), KISMI_ONCE.filter((f) => !hepsi().includes(f)));
+      beklenen('1 ayni tasarimdan ikinci dosya olustu', ayni(kopya(), []), kopya());
+      beklenen('1 eldeki tasarim yeniden indi', !yeni.some((f) => KISMI_ONCE.some((o) => path.basename(o) === path.basename(f))), yeni);
+      beklenen('1 #3331 dosyalari', ayni(adlar(/^3331-/), [U1]), adlar(/^3331-/));
+      beklenen('1 inemeyen tasarim gunlukte yok', lg.some((l) => l === 'error #3331 indirilemedi, sonra tekrar denenecek (HTTP 403)'), lg.filter((l) => /3331/.test(l)));
+      beklenen('1 eksik tasarimli siparis indirildi sayildi', !(st.downloaded || []).includes(G(3331)) && (st.downloaded || []).includes(G(3301)), (st.downloaded || []).length);
+      beklenen('1 inen tasarim dizilecekler arasinda degil', ayni(await plan(), [U1]), await plan());
+
+      // 2) Tasarim hala hazir degil: yeniden denenir, inmis olan tasarim yeniden inmez
+      let r = await kontrol();
+      console.log('2 hala hazir degil  ', JSON.stringify(r));
+      beklenen('2 kontrol', !r.busy && !r.error && ayni(r.files, []) && r.errors.some((e) => /^#3331: HTTP 403/.test(e)), r);
+      beklenen('2 #3331 dosyalari', ayni(adlar(/^3331-/), [U1]) && ayni(kopya(), []), [adlar(/^3331-/), kopya()]);
+
+      // 3) Tasarim hazir: yalnizca eksik olan iner; siparis tamamlanir; iki urun, iki dosya
+      GEC.clear();
+      r = await kontrol(); st = durum();
+      console.log('3 hazir olunca      ', JSON.stringify(r), JSON.stringify(adlar(/^3331-/)));
+      beklenen('3 yalnizca eksik tasarim inmedi', ayni(r.files, [U2]) && ayni(r.errors, []), r);
+      beklenen('3 #3331 dosyalari', ayni(adlar(/^3331-/), [U1, U2]) && ayni(kopya(), []), [adlar(/^3331-/), kopya()]);
+      beklenen('3 siparis indirildi sayilmadi', (st.downloaded || []).includes(G(3331)), (st.downloaded || []).length);
+      beklenen('3 dizilecek tasarimlar', ayni(await plan(), [U1, U2]), await plan());
+      await js(`setView('plan')`); await sleep(1500); await shot('k1-iki-urun-iki-dosya');
+
+      // 4) Sonraki kontrolde hicbir sey inmez
+      r = await kontrol();
+      beklenen('4 yeniden indi', ayni(r.files, []) && ayni(r.errors, []) && ayni(adlar(/^3331-/), [U1, U2]) && ayni(kopya(), []), r);
+
+      // 5) Takilan kontrol + yenisi (bilgisayar kontrolun ortasinda uyuyup uyaninca oldugu gibi): eski kontrol bir tasarimi
+      //    indirirken takili; sinir asilinca yeni kontrol baslar. Eski kontrol birakilir, indirdigi yerine konmaz; yeni
+      //    kontrol hepsini indirir, ayni tasarim iki kez gelmez
+      //    (siparisler gelis sirasiyla islenir: once #3333 iner, sonra #3332'nin ilk tasarimi takilir)
+      const yeniSiparis = (no, ago, urunler) => { ORDERS.push(order(no, { name: 'Sonradan Gelen', il: 'Bursa', ilce: 'Nilüfer', total: 449, ago, items: urunler })); byNo.set(no, ORDERS[ORDERS.length - 1]); };
+      yeniSiparis(3332, 13, [li(3332, P, '30x42 / Siyah'), { ...li(3332, 'Kişiye Özel İsim Posteri', '50x70 / Siyah'), id: 'gid://shopify/LineItem/33322', customAttributes: [CID, LINK('3332b'), PREV('3332b')] }]);
+      yeniSiparis(3333, 14, [li(3333, P, '30x42 / Beyaz')]);
+      const sonuc = `.then((r) => JSON.stringify({ aborted: !!(r && r.aborted), files: (r && r.files) || [], errors: (r && r.errors) || [], busy: !!(r && r.busy), error: (r && r.error) || null }))`;
+      await bos(); let g0 = (await gunluk()).length;
+      YAVAS.set('/designs/3332-1.png', 12000);
+      await js(`void (window.__eski = window.api.checkNow()${sonuc})`);
+      await sleep(3000);
+      const mesgul = JSON.parse(await js(`window.api.checkNow()${sonuc}`));        // sinir asilmadan: ikinci kontrol baslamaz
+      beklenen('5 sinir asilmadan ikinci kontrol basladi', mesgul.busy === true && ayni(adlar(/^333[23]-/), ['3333-30x42-Beyaz.png']), [mesgul, adlar(/^333[23]-/)]);
+      await sleep(5500);                                                            // 8,5. saniye: son izden bu yana sinir (6 sn) asildi, eski kontrol hala takili
+      const yeni2 = JSON.parse(await js(`window.api.checkNow()${sonuc}`));
+      const eski = JSON.parse(await js(`window.__eski`));
+      await bos(); await sleep(500);
+      lg = (await gunluk()).slice(g0); st = durum();
+      const B = ['3332-30x42-Siyah-Urun-1.png', '3332-50x70-Siyah-Urun-2.png', '3333-30x42-Beyaz.png'];
+      console.log('5 ust uste          ', JSON.stringify({ eski, yeni: yeni2 }), JSON.stringify(adlar(/^333[23]-/)));
+      console.log('  gunluk            ', JSON.stringify(lg.filter((l) => /Önceki kontrol|yarıda|3332|3333/.test(l))));
+      beklenen('5 yeni kontrol', !yeni2.busy && !yeni2.aborted && !yeni2.error && ayni(yeni2.files, B.slice(0, 2)) && ayni(yeni2.errors, []), yeni2);   // eskisinin indirdigi #3333 yeniden inmez
+      beklenen('5 eski kontrol birakilmadi', eski.aborted === true && ayni(eski.files, [B[2]]) && ayni(eski.errors, []), eski);                          // takildigi tasarim yerine konmadi
+      beklenen('5 dosyalar', ayni(adlar(/^333[23]-/), B) && ayni(kopya(), []), [adlar(/^333[23]-/), kopya()]);
+      beklenen('5 gunluk', lg.includes('warn Önceki kontrol yanıt vermedi; yeniden başlatılıyor.') && lg.includes('warn Sipariş kontrolü yarıda bırakıldı (yerine yenisi başladı); 1 dosya inmişti.')
+        && lg.filter((l) => /^ok İndirildi: 333[23]-/.test(l)).length === 3 && !lg.some((l) => /^error/.test(l)), lg);
+      beklenen('5 indirme kaydi', [3332, 3333].every((n) => (st.downloaded || []).includes(G(n))) && !(await js(`STATUS.running`)), (st.downloaded || []).length);
+
+      // 6) Kontrolun ortasinda uyuyup uyanan bilgisayar (yerine yenisi baslamadan): son izden bu yana sinirdan uzun sure
+      //    gecmis kontrol kalan siparisi islemez, o an indirdigini yerine koymaz; daha once tamamladigi siparis kayda gecer.
+      //    Kontrol kendiliginden (30 sn icinde) guncel listeyle yeniden yapilir ve eksigi tamamlar
+      yeniSiparis(3334, 14, [li(3334, P, '30x42 / Naturel')]); yeniSiparis(3335, 13, [li(3335, P, '50x70 / Siyah')]);   // once #3334 iner, sonra #3335 takilir
+      await bos(); g0 = (await gunluk()).length;
+      YAVAS.set('/designs/3335-1.png', 9000);
+      r = JSON.parse(await js(`window.api.checkNow()${sonuc}`));
+      lg = (await gunluk()).slice(g0); st = durum();
+      console.log('6 uyuyan kontrol    ', JSON.stringify(r), JSON.stringify(lg.filter((l) => /yarıda|3334|3335/.test(l))));
+      beklenen('6 kontrol birakilmadi', r.aborted === true && ayni(r.files, ['3334-30x42-Naturel.png']) && ayni(r.errors, []) && ayni(adlar(/^333[45]-/), ['3334-30x42-Naturel.png']) && ayni(kopya(), []), [r, adlar(/^333[45]-/), kopya()]);
+      beklenen('6 gunluk', lg.includes('warn Sipariş kontrolü yarıda bırakıldı (bilgisayar uyudu ya da kontrol takıldı; yeniden yapılacak); 1 dosya inmişti.') && !lg.some((l) => /^error/.test(l)), lg);
+      beklenen('6 indirme kaydi', (st.downloaded || []).includes(G(3334)) && !(st.downloaded || []).includes(G(3335)), (st.downloaded || []).length);
+      const t6 = Date.now();
+      beklenen('6 kontrol kendiliginden yeniden yapilmadi', await bekle(() => adlar(/^3335-/).length === 1 && (durum().downloaded || []).includes(G(3335)), 50000, 500), [adlar(/^333[45]-/), Date.now() - t6]);
+      console.log('  kendiliginden     ', Math.round((Date.now() - t6) / 1000) + ' sn sonra', JSON.stringify(adlar(/^333[45]-/)));
+      await bos();
+      beklenen('6 dosyalar', ayni(adlar(/^333[45]-/), ['3334-30x42-Naturel.png', '3335-50x70-Siyah.png']) && ayni(kopya(), []), [adlar(/^333[45]-/), kopya()]);
+
+      // 7) Yavas ama ilerleyen kontrol (her tasarim sinirdan kisa suruyor, toplami sinirdan uzun): kesilmez, ustune ikinci
+      //    kontrol baslatilmaz
+      yeniSiparis(3336, 14, [li(3336, P, '30x42 / Siyah')]); yeniSiparis(3337, 13, [li(3337, P, '50x70 / Naturel')]);
+      await bos(); g0 = (await gunluk()).length;
+      YAVAS.set('/designs/3336-1.png', 4000); YAVAS.set('/designs/3337-1.png', 4000);
+      await js(`void (window.__yavas = window.api.checkNow()${sonuc})`);
+      await sleep(7000);                                                            // toplam sure siniri (6 sn) asti, ama kontrol ilerliyor
+      const ikinci = JSON.parse(await js(`window.api.checkNow()${sonuc}`));
+      r = JSON.parse(await js(`window.__yavas`)); await bos();
+      lg = (await gunluk()).slice(g0);
+      console.log('7 yavas kontrol     ', JSON.stringify({ ikinci, ilk: r }), JSON.stringify(lg.filter((l) => /Önceki kontrol|yarıda/.test(l))));
+      beklenen('7 ilerleyen kontrolun ustune ikincisi basladi', ikinci.busy === true && !lg.some((l) => /Önceki kontrol yanıt vermedi|yarıda bırakıldı/.test(l)), [ikinci, lg]);
+      beklenen('7 ilerleyen kontrol kesildi', !r.aborted && ayni(r.files, ['3336-30x42-Siyah.png', '3337-50x70-Naturel.png']) && ayni(r.errors, []) && ayni(kopya(), [])
+        && [3336, 3337].every((n) => (durum().downloaded || []).includes(G(n))), r);
+
+      // 8) Photoshop'suz baski once siparisleri kontrol eder. O kontrol yarida kalirsa (iptal / duzenleme / odeme bilgisi
+      //    alinamadi) baski baslamaz; kontrol kendiliginden yeniden yapilir
+      yeniSiparis(3338, 13, [li(3338, P, '30x42 / Siyah')]);
+      await bos(); g0 = (await gunluk()).length;
+      YAVAS.set('/designs/3338-1.png', 9000);
+      let oto = null, soru = null;
+      const op = js(`window.api.autoPrintTest({ printer: 'a', device: 'Canon 2600S' }).then((r) => JSON.stringify(r))`).then((x) => { oto = JSON.parse(x); });
+      for (let i = 0; i < 240 && !soru && !oto; i++) { soru = await js(`document.querySelector('#askBg').classList.contains('hidden') ? null : document.querySelector('#askTitle').textContent`); if (!soru) await sleep(250); }
+      if (soru) await js(`(() => { const b = document.querySelector('#askBtns [data-ask="0"]'); if (b) b.click(); return !!b; })()`);
+      await op;
+      lg = (await gunluk()).slice(g0);
+      console.log('8 otomatik baski    ', JSON.stringify({ soru, oto }), JSON.stringify(lg.filter((l) => /yarıda|3338/.test(l))));
+      beklenen('8 kontrolu yarida kalan baski baslatildi', !soru && ayni(oto, { error: 'Siparişler kontrol edilemedi: kontrol yarıda kaldı' }), { soru, oto });
+      beklenen('8 kontrol kendiliginden yeniden yapilmadi', await bekle(() => adlar(/^3338-/).length === 1 && (durum().downloaded || []).includes(G(3338)), 50000, 500), adlar(/^3338-/));
+      await bos();
+      beklenen('8 dosyalar', ayni(adlar(/^3338-/), ['3338-30x42-Siyah.png']) && ayni(kopya(), []), [adlar(/^3338-/), kopya()]);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
@@ -1329,6 +1486,11 @@ app.whenReady().then(async () => {
       //    henuz hic denetlenmemis (kaynagi siparis geldikten sonra okunmamis) siparis basilmaz
       gelHata(3301, true); gelHata(3309, true);   // kucuk yaziciya gidecek eski siparislerden ikisinin adresi hatali
       ORDERS.push(order(3330, { ...COD, name: 'Yeni Gelen', il: 'Bursa', ilce: 'Nilüfer', total: 449, ago: 1, items: [li(3330, P, '30x42 / Siyah')] })); byNo.set(3330, ORDERS[ORDERS.length - 1]);
+      // Bu bilgisayar artik indirme de yapiyor (indirme kaydi bos). Eldeki tasarimlar yeniden inmez; yalnizca dosyasi olmayanlar
+      // iner: yeni gelen #3330, odemesi bekleyen #3310, Shopify'da duzenlenmis #3308 ve dosyasi burada silinen, adresi hatali #3312
+      fs.rmSync(path.join(dp, '30x42', '_Dizildi', '3312-30x42-Siyah-2Adet.png'));
+      const tasarimlar = () => ['30x42', '50x70'].flatMap((e) => [path.join(dp, e), path.join(dp, e, '_Dizildi')]).flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => /\.png$/.test(f)) : []));
+      const onceki = tasarimlar();
       await js(`window.api.saveConfig({ roles: { download: true }, renderWaitMin: 0 }).then((r) => { CFG = r.config; })`); await sleep(400);
       const oto = async () => {
         let bitti = null; const pr = js(`window.api.autoPrintTest({ printer: 'a', device: 'Canon 2600S' }).then((r) => JSON.stringify(r))`).then((x) => { bitti = x; return x; });
@@ -1340,7 +1502,11 @@ app.whenReady().then(async () => {
       await yeniLog();
       let o1 = await oto(); lg = await yeniLog();
       console.log('9 otomatik baski    ', JSON.stringify({ t: o1.soru && o1.soru.t, nolar: nolar(o1.soru), sonuc: o1.sonuc }), JSON.stringify(lg.filter((l) => /Otomatik baskı|#33(01|09|30)/.test(l))));
-      beklenen('9 adresi hatali / denetlenmemis siparis otomatik baskiya girdi', o1.soru && o1.soru.t === 'Deneme baskısı' && ayni(nolar(o1.soru), ['#3303', '#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
+      beklenen('9 adresi hatali / denetlenmemis siparis otomatik baskiya girdi', o1.soru && o1.soru.t === 'Deneme baskısı' && ayni(nolar(o1.soru), ['#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
+      // eldeki (sirada bekleyen ya da dizilmis) tasarimlar yeniden inmedi: ikinci kopya ("-Kopya2") yok; dizilmis #3303 yeniden siraya girmedi
+      { const simdi = tasarimlar();
+        console.log('  inen              ', JSON.stringify(simdi.filter((f) => !onceki.includes(f))));
+        beklenen('9 eldeki tasarim yeniden indi', !simdi.some((f) => /Kopya/.test(f)) && ayni(simdi.filter((f) => !onceki.includes(f)).sort(), ['3308-50x70-Siyah.png', '3310-50x70-Siyah.png', '3312-30x42-Siyah-2Adet.png', '3330-30x42-Siyah.png']), simdi.filter((f) => !onceki.includes(f))); }
       beklenen('9 kaynaklar okunurken uyari yazildi', !lg.some((l) => /Otomatik baskı: .*okunamadı/.test(l)), lg);
       // inen dosyalar: yalnizca adresi hatali siparis icin "adres duzelene kadar dizilmez" yazilir (sorunlu / odemesi bekleyen icin degil)
       console.log('  inen dosyalar     ', JSON.stringify(lg.filter((l) => /Tasarımı adres düzelene/.test(l))));
@@ -1348,7 +1514,7 @@ app.whenReady().then(async () => {
       // siparis geldikten sonra kaynak basariyla okununca (2 dakikadan eski) denetlenmis sayilir
       byNo.get(3330).createdAt = iso(10);
       o1 = await oto(); console.log('  denetlenince      ', JSON.stringify(nolar(o1.soru)));
-      beklenen('9 denetlenmis siparis otomatik baskiya girmedi', ayni(nolar(o1.soru), ['#3303', '#3320', '#3330']), o1);
+      beklenen('9 denetlenmis siparis otomatik baskiya girmedi', ayni(nolar(o1.soru), ['#3320', '#3330']), o1);
       // kapida odeme listesi okunamiyor: baski yine yapilir, ama son basarili okumadan sonra gelen kapida odeme siparisi basilmaz
       // (siparis, kapida odeme listesinin son basarili okunmasindan 100 sn once gelmis: o okuma denetim sayilmaz; Geliver listesi
       // ise simdi okunur ve 2 dakikadan eski siparisi denetlenmis sayardi: kapida odeme siparisi icin Geliver'e bakilmaz)
@@ -1356,7 +1522,7 @@ app.whenReady().then(async () => {
       await sleep(Math.max(0, t1 + 24000 - Date.now()));
       o1 = await oto(); lg = await yeniLog(); ADR.codDown = false;
       console.log('  liste okunamazken ', JSON.stringify(nolar(o1.soru)), JSON.stringify(lg.filter((l) => /Otomatik baskı/.test(l))));
-      beklenen('9 liste okunamazken secim', ayni(nolar(o1.soru), ['#3303', '#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
+      beklenen('9 liste okunamazken secim', ayni(nolar(o1.soru), ['#3320']) && ayni(o1.sonuc, { canceled: true }), o1);
       beklenen('9 liste okunamazken uyari', lg.some((l) => l === 'warn Otomatik baskı: Kapıda ödeme listesi okunamadı; adresi henüz denetlenmemiş siparişler basılmayacak.'), lg);
     } catch (e) { console.log('HATA', e && e.stack || e); }
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');

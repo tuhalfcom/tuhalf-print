@@ -8,7 +8,7 @@ const http = require('http');
 const N = require('../src/main/naming');
 const F = require('../src/main/folders');
 const { packAll } = require('../src/main/packer');
-const { runDownload, fetchOrderDetails, holdReason } = require('../src/main/downloader');
+const { runDownload, downloadFile, fetchOrderDetails, holdReason } = require('../src/main/downloader');
 
 let pass = 0;
 const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name); };
@@ -417,7 +417,9 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
         if (!body.includes('shippingAddress')) data.forEach((o) => delete o.shippingAddress);
         res.end(JSON.stringify({ data: { orders: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: data } } })); return;
       }
-      if (req.url.startsWith('/f/')) { res.setHeader('content-type', 'image/png'); const e = (global.EDITED || {})[req.url.split('?')[0]]; res.setHeader('last-modified', new Date(e ? e.at : Date.now() - 1800e3).toUTCString()); res.end(req.method === 'HEAD' ? '' : e ? e.body : PNG); return; }
+      if (req.url.startsWith('/f/')) { (global.FILE_HITS = global.FILE_HITS || []).push(req.method + ' ' + req.url.split('?')[0]);
+        if (global.FILE_FAIL && global.FILE_FAIL(req.url.split('?')[0])) { res.statusCode = 403; res.end(); return; }   // tasarim henuz uretilmemis
+        res.setHeader('content-type', 'image/png'); const e = (global.EDITED || {})[req.url.split('?')[0]]; res.setHeader('last-modified', new Date(e ? e.at : Date.now() - 1800e3).toUTCString()); res.end(req.method === 'HEAD' ? '' : e ? e.body : PNG); return; }
       res.statusCode = 404; res.end();
     });
   });
@@ -986,6 +988,129 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       assert.ok(!fs.existsSync(path.join(first.folder, '_Duzenlendi', N.noteName(2266))));
     } finally { delete o.edited; o.lineItems.nodes[0].variantTitle = was; }
   });
+  console.log('Ayni tasarimdan ikinci dosya ("-Kopya2") olusmaz');
+  {
+    // Bir siparisin yereldeki baski dosyalari (sirada ve _Dizildi'de), adiyla
+    const yerel = (dir, no) => { const out = []; const yuru = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) yuru(p); else if (!no || e.name.startsWith(no + '-')) out.push(e.name); } }; if (fs.existsSync(dir)) yuru(dir); return out.sort(); };
+    const U1 = '2267-21x30-Beyaz-Urun-1-2Adet.png', U2 = '2267-15x21-Cercevesiz-Urun-2.png';
+    const cf = (d) => ({ ...conf, downloadDir: path.join(root, d), _retryMs: 1 });
+    await t('cok urunlu siparis: bir tasarim inip digeri henuz hazir degilse, yeniden denemede inen tasarim yeniden inmez', async () => {
+      const c = cf('dl-kismi'), dn = new Set(), logs = [], log = (lv, m) => logs.push(lv + ' ' + m);
+      global.FILE_FAIL = (u) => u === '/f/c.png';   // #2267'nin 2. tasarimi Teeinblue'da henuz uretilmemis
+      try {
+        const r1 = await runDownload(c, dn, log);
+        assert.deepStrictEqual(r1.files.filter((f) => f.startsWith('2267-')), [U1]);
+        assert.ok(r1.errors.some((e) => /^#2267: HTTP 403/.test(e)), JSON.stringify(r1.errors));
+        assert.ok(logs.some((l) => /^error #2267 indirilemedi, sonra tekrar denenecek/.test(l)));
+        assert.ok(!dn.has('gid://2'), 'eksik tasarimi olan siparis indirildi sayildi'); assert.ok(dn.has('gid://1'));
+        assert.deepStrictEqual(yerel(c.downloadDir, 2267), [U1]);
+        // tasarim hala hazir degil: ilk tasarim yeniden inmez (istek bile atilmaz), ikinci kopya olusmaz
+        global.FILE_HITS = [];
+        const r2 = await runDownload(c, dn, log);
+        assert.deepStrictEqual(r2.files, []); assert.ok(r2.errors.some((e) => /^#2267/.test(e))); assert.ok(!dn.has('gid://2'));
+        assert.deepStrictEqual(yerel(c.downloadDir, 2267), [U1]);
+        assert.ok(!global.FILE_HITS.includes('GET /f/b.png'), 'inmis tasarim yeniden istendi: ' + global.FILE_HITS.join(', '));
+      } finally { global.FILE_FAIL = null; }
+      // tasarim hazir: yalnizca eksik olan iner, siparis tamamlanir
+      global.FILE_HITS = [];
+      const r3 = await runDownload(c, dn, log);
+      assert.deepStrictEqual(r3.files, [U2]); assert.deepStrictEqual(r3.errors, []); assert.ok(dn.has('gid://2'));
+      assert.deepStrictEqual(yerel(c.downloadDir, 2267), [U2, U1].sort());
+      assert.deepStrictEqual(global.FILE_HITS.filter((h) => h.startsWith('GET')), ['GET /f/c.png']);
+      assert.deepStrictEqual(yerel(c.downloadDir).filter((f) => /Kopya|indiriliyor/.test(f)), []);
+      assert.deepStrictEqual((await runDownload(c, dn, log)).files, []);
+    });
+    await t('indirilenler kaydedilemeden program kapanmissa (ya da kayit silinmisse) eldeki dosyalar yeniden inmez', async () => {
+      const c = cf('dl-kayip'), dn = new Set();
+      const r1 = await runDownload(c, dn, () => {});
+      assert.strictEqual(r1.files.length, 3);
+      const once = yerel(c.downloadDir);
+      // biri dizilmis (_Dizildi'ye tasinmis), digerleri sirada; indirme kaydi bos
+      const d1 = F.workDirs(r1.folder).find((d) => fs.existsSync(path.join(d, U1)));
+      F.moveToArranged(path.join(d1, U1));
+      global.FILE_HITS = [];
+      const dn2 = new Set(), r2 = await runDownload(c, dn2, () => {});
+      assert.deepStrictEqual(r2.files, []); assert.deepStrictEqual(r2.errors, []);
+      assert.deepStrictEqual(yerel(c.downloadDir), once);                                       // ne eksik ne fazla; "-Kopya2" yok
+      assert.deepStrictEqual(global.FILE_HITS.filter((h) => h.startsWith('GET')), []);
+      assert.ok(dn2.has('gid://1') && dn2.has('gid://2'), 'eldeki dosyalarin siparisi indirildi sayilmadi');
+      // dosyasi artik hic olmayan (silinmis) tasarim ise yeniden iner
+      fs.rmSync(path.join(d1, '_Dizildi', U1));
+      const r3 = await runDownload(c, new Set(), () => {});
+      assert.deepStrictEqual(r3.files, [U1]); assert.deepStrictEqual(yerel(c.downloadDir), once);
+      // tek siparis icin "yeniden indir": eldeki dosyalar yeniden inmez, guncel tasarimla degistirilmek uzere bildirilir
+      global.FILE_HITS = [];
+      const r4 = await runDownload({ ...c, redownloadFrom: 2267, redownloadOnly: 2267 }, new Set(), () => {});
+      assert.deepStrictEqual(r4.files, []); assert.ok(!r4.skipped);
+      assert.deepStrictEqual(r4.force.map((f) => [f.order, f.stem, f.url.replace(/^.*\/f\//, '')]), [[2267, U1.replace('.png', ''), 'b.png'], [2267, U2.replace('.png', ''), 'c.png']]);
+      assert.deepStrictEqual(global.FILE_HITS.filter((h) => h.startsWith('GET')), []); assert.deepStrictEqual(yerel(c.downloadDir), once);
+      // "... numaradan itibaren yeniden indir": eldeki dosyalar atlanir ve sayilir
+      const r5 = await runDownload({ ...c, redownloadFrom: 2266 }, new Set(), () => {});
+      assert.deepStrictEqual([r5.files, r5.skipped, r5.force], [[], 3, []]); assert.deepStrictEqual(yerel(c.downloadDir), once);
+    });
+    await t('ust uste binen iki indirme (uykudan uyanan eski kontrol + yenisi) ayni tasarimi iki kez koymaz', async () => {
+      const c = cf('dl-ustuste');
+      const [a, b] = await Promise.all([runDownload(c, new Set(), () => {}), runDownload(c, new Set(), () => {})]);
+      assert.deepStrictEqual([a.errors, b.errors], [[], []]);
+      assert.deepStrictEqual(yerel(c.downloadDir), ['2266-30x42-Siyah.png', U2, U1].sort());
+      assert.deepStrictEqual([...new Set([...a.files, ...b.files])].sort(), ['2266-30x42-Siyah.png', U2, U1].sort());
+    });
+    await t('eskiyen kontrol (bilgisayar uyudu ya da yerine yenisi basladi) kalan siparisleri islemez; yeni kontrol kaldigi yerden surer', async () => {
+      const A = '2266-30x42-Siyah.png';
+      // siparisler arasinda eskidi
+      const c1 = cf('dl-eski1'), dn1 = new Set();
+      const inen = (d) => yerel(d).filter((f) => !f.startsWith('.')).length;   // yerine konmus dosyalar (gecici dosya sayilmaz)
+      const r1 = await runDownload({ ...c1, alive: () => inen(c1.downloadDir) < 1 }, dn1, () => {});
+      assert.strictEqual(r1.aborted, true); assert.deepStrictEqual(r1.files, [A]); assert.deepStrictEqual(r1.errors, []);
+      assert.deepStrictEqual(yerel(c1.downloadDir), [A]); assert.deepStrictEqual([...dn1], ['gid://1']);
+      // bir siparisin tasarimlari arasinda eskidi: inen tasarim kalir, siparis tamamlanmis sayilmaz
+      const c2 = cf('dl-eski2'), dn2 = new Set();
+      const r2 = await runDownload({ ...c2, alive: () => inen(c2.downloadDir) < 2 }, dn2, () => {});
+      assert.strictEqual(r2.aborted, true); assert.deepStrictEqual(r2.errors, []);
+      assert.deepStrictEqual(yerel(c2.downloadDir), [A, U1].sort()); assert.ok(dn2.has('gid://1') && !dn2.has('gid://2'));
+      // indirme surerken eskidi: o dosya yerine konmaz, gecici dosya da kalmaz; hata sayilmaz
+      const c3 = cf('dl-eski3'), dn3 = new Set(), lg3 = []; global.FILE_HITS = [];
+      const r3 = await runDownload({ ...c3, alive: () => !global.FILE_HITS.includes('GET /f/b.png') }, dn3, (lv, m) => lg3.push(lv + ' ' + m));
+      assert.strictEqual(r3.aborted, true); assert.deepStrictEqual(r3.errors, []); assert.ok(!lg3.some((l) => /^error/.test(l)), lg3.join(' | '));
+      assert.deepStrictEqual(yerel(c3.downloadDir), [A]); assert.ok(!dn3.has('gid://2'));
+      // daha ilk sipariste gecersiz: hicbir sey yapilmaz
+      const c4 = cf('dl-eski4'), dn4 = new Set(); global.FILE_HITS = [];
+      const r4 = await runDownload({ ...c4, alive: () => false }, dn4, () => {});
+      assert.strictEqual(r4.aborted, true); assert.deepStrictEqual([r4.files, [...dn4], yerel(c4.downloadDir), global.FILE_HITS], [[], [], [], []]);
+      // yeni kontrol kaldigi yerden surer: yalnizca eksikler iner, ikinci kopya olusmaz
+      for (const [c, dn, want] of [[c1, dn1, [U1, U2]], [c2, dn2, [U2]], [c3, dn3, [U1, U2]], [c4, dn4, [A, U1, U2]]]) {
+        const r = await runDownload({ ...c, alive: () => true }, dn, () => {});
+        assert.ok(!r.aborted); assert.deepStrictEqual(r.files, want);
+        assert.deepStrictEqual(yerel(c.downloadDir), [A, U2, U1].sort()); assert.ok(dn.has('gid://1') && dn.has('gid://2'));
+      }
+      // gecersiz kontrol, dosyalari yerelde olan siparisi de "indirildi" diye isaretlemez (hicbir siparise dokunmaz)
+      const dn5 = new Set(), r5 = await runDownload({ ...c1, alive: () => false }, dn5, () => {});
+      assert.strictEqual(r5.aborted, true); assert.deepStrictEqual([...dn5], []);
+    });
+    await t('downloadFile: baski dosyasinin adi doluysa eldeki kalir, yeni inen atilir; gecici adlarda -KopyaN surer', async () => {
+      const d = path.join(root, 'dl-ad'); fs.mkdirSync(d, { recursive: true });
+      const url = `${conf._baseUrl}/f/a.png`;
+      assert.strictEqual(await downloadFile(url, d, '9001-30x42-Siyah', { keep: true }), '9001-30x42-Siyah.png');
+      fs.writeFileSync(path.join(d, '9001-30x42-Siyah.png'), 'eldeki');
+      assert.strictEqual(await downloadFile(url, d, '9001-30x42-Siyah', { keep: true }), '9001-30x42-Siyah.png');
+      assert.deepStrictEqual(fs.readdirSync(d), ['9001-30x42-Siyah.png']);                          // ikinci kopya da gecici dosya da yok
+      assert.strictEqual(fs.readFileSync(path.join(d, '9001-30x42-Siyah.png'), 'utf8'), 'eldeki');   // eldeki dosyaya dokunulmadi
+      // gecici ad (".yeni-..."): cagiran hemen asil adina tasir; eski bir gecici dosya kalmissa ustune yazilmaz
+      assert.strictEqual(await downloadFile(url, d, '.yeni-9001-30x42-Siyah'), '.yeni-9001-30x42-Siyah.png');
+      assert.strictEqual(await downloadFile(url, d, '.yeni-9001-30x42-Siyah'), '.yeni-9001-30x42-Siyah-Kopya2.png');
+      // inemeyen dosya: hata, geride gecici dosya kalmaz
+      global.FILE_FAIL = (u) => u === '/f/a.png';
+      try { await assert.rejects(downloadFile(url, d, '9002-30x42-Siyah', { keep: true, retryMs: 1 }), /HTTP 403/); } finally { global.FILE_FAIL = null; }
+      assert.deepStrictEqual(fs.readdirSync(d).filter((f) => /9002|indiriliyor/.test(f)), []);
+      // kontrol eskidiyse: denemeden once ve indirme bittikten sonra bakilir; dosya yerine konmaz, yeniden denenmez
+      global.FILE_HITS = [];
+      await assert.rejects(downloadFile(url, d, '9003-30x42-Siyah', { keep: true, alive: () => false }), (e) => e.stale === true);
+      assert.deepStrictEqual(global.FILE_HITS, []);
+      await assert.rejects(downloadFile(url, d, '9003-30x42-Siyah', { keep: true, retryMs: 1, alive: () => !global.FILE_HITS.length }), (e) => e.stale === true);
+      assert.deepStrictEqual(global.FILE_HITS, ['GET /f/a.png']);                                     // tek istek: yeniden denenmedi
+      assert.deepStrictEqual(fs.readdirSync(d).filter((f) => /9003|indiriliyor/.test(f)), []);
+    });
+  }
   console.log('Hazirlanmis siparisler (kargo fisi yazdirilmis)');
   const Hz = require('../src/main/hazir');
   await t('kanit: programdan yazdirilan fis, DHL etiketi, Geliver "etiket basildi", yolda', () => {

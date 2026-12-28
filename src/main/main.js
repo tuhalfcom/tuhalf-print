@@ -334,13 +334,17 @@ function ask(o) {
 ipcMain.on('ask-reply', (_e, id, response) => { const r = askWait.get(id); if (r) { askWait.delete(id); r({ response }); } });
 
 // ---------------- Indirme dongusu ----------------
+// Suren kontrol her sipariste ve her indirme denemesinde iz birakir (status.runBeat). Son izden bu yana bu kadar sure
+// gectiyse kontrol takilmis (ya da bilgisayar kontrolun ortasinda uyumus) sayilir: yenisi baslatilir, eskisi birakilir.
 const RUN_LIMIT_MS = 15 * 60000;
-let retryIn = 0;   // bir kontrol bundan uzun surerse takilmis sayilir
+const runLimit = () => Number(config && config.data && config.data._runLimitMs) || RUN_LIMIT_MS;   // (_runLimitMs: denemeler icin)
+const runStuck = () => status.running && Date.now() - (status.runBeat || status.runStart || 0) >= runLimit();
+let retryIn = 0;
 async function checkNow(opts = {}) {
-  if (status.running && Date.now() - (status.runStart || 0) < RUN_LIMIT_MS) return { busy: true };
+  if (status.running && !runStuck()) return { busy: true };
   if (status.running) log('warn', 'Önceki kontrol yanıt vermedi; yeniden başlatılıyor.');
   const runId = (status.runId || 0) + 1;
-  status.running = true; status.runId = runId; status.runStart = Date.now(); status.lastError = null; pushStatus();
+  status.running = true; status.runId = runId; status.runStart = Date.now(); status.runBeat = status.runStart; status.lastError = null; pushStatus();
   syncShared();
   await syncSorunlu(false).catch(() => {});
   const done = new Set(state.data.downloaded || []);
@@ -361,9 +365,31 @@ async function checkNow(opts = {}) {
       skipNos = new Set([...Object.keys(state.data.labeled || {}), ...Object.keys(state.data.packed || {})].map(Number).filter((n) => packedDone(n) || labelInfo(n)));
       packNos = new Set([...skipNos].filter((n) => packedDone(n)));
     }
-    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, redownloadSkip: skipNos, redownloadPacked: packNos, lookbackDays: Math.max(120, config.data.lookbackDays || 0) }
-      : { ...config.data, ignoreBefore: state.data.resetAt || 0 };
+    // Kendiliginden yapilan kontrol eskiyince birakilir: iki iz arasi sinirdan uzun (bilgisayar kontrolun ortasinda uyumus:
+    // eldeki siparis listesi artik guncel degil, bu arada iptal edilmis ya da duzenlenmis siparisin tasarimi inerdi) ya da
+    // yerine yenisi baslamis (iki kontrol ayni siparisleri birlikte indirirdi). Inen dosyalar yerinde kalir; yeni kontrol
+    // kaldigi yerden surer. Elle istenen yeniden indirme birakilmaz, yalnizca iz birakir (ustune ikinci kontrol baslamasin).
+    let stale = false;
+    const alive = () => {
+      if (stale || status.runId !== runId) return false;
+      const now = Date.now();
+      if (now - status.runBeat >= runLimit()) { stale = true; return false; }
+      status.runBeat = now;
+      return true;
+    };
+    const beat = () => { if (status.runId === runId) status.runBeat = Date.now(); return true; };
+    const cfg = redo ? { ...config.data, redownloadFrom: redo, redownloadOnly: opts.only || 0, redownloadUnshipped: !!opts.unshipped, redownloadSkip: skipNos, redownloadPacked: packNos, lookbackDays: Math.max(120, config.data.lookbackDays || 0), alive: beat }
+      : { ...config.data, ignoreBefore: state.data.resetAt || 0, alive };
     const r = await runDownload(cfg, done, log);
+    if (!redo && (r.aborted || status.runId !== runId)) {
+      // Yarida kalan kontrolun odeme / tasarim bilgisi kullanilmaz. Yerine yenisi baslamadiysa indirme kaydi yazilir ve
+      // kontrol hemen yeniden yapilir; basladiysa durumu yenisi yazar.
+      const mine = status.runId === runId;
+      if (mine) { state.set({ downloaded: Array.from(done).slice(-8000) }); retryIn = 1; }
+      log('warn', `Sipariş kontrolü yarıda bırakıldı (${mine ? 'bilgisayar uyudu ya da kontrol takıldı; yeniden yapılacak' : 'yerine yenisi başladı'})` + (r.files.length ? `; ${r.files.length} dosya inmişti.` : '.'));
+      if (r.files.length) send('refresh');
+      return { ...r, aborted: true };
+    }
     retryIn = r.retryInMs || 0;   // yeni siparisin dosyasi hazir olunca beklemeden tekrar bak
     if (r.edited && r.edited.length) keepLaid(r.edited);   // Shopify'da degisen siparisin yeni dosyasi: fisi yazdirilmis olsa da basilacak
     updatePay(r.payments);
@@ -1036,7 +1062,7 @@ async function autoPlan(printerId, range) {
   if (config.data.roles && config.data.roles.download === false) throw new Error('Otomatik baskı, siparişleri indiren bilgisayarda çalışmalı.');
   if (!(await waitIdle(10 * 60000))) throw new Error('Program meşguldü, baskı başlatılmadı.');
   const c = await checkNow();
-  if (!c || c.error || c.busy) throw new Error('Siparişler kontrol edilemedi: ' + ((c && c.error) || 'başka kontrol sürüyor'));
+  if (!c || c.error || c.busy || c.aborted) throw new Error('Siparişler kontrol edilemedi: ' + ((c && c.error) || (c && c.aborted ? 'kontrol yarıda kaldı' : 'başka kontrol sürüyor')));
   // Adres hatalari: kargo listesi bu kontrolden sonra bir kez daha okunur. Okunamayan kaynak varsa baski yine yapilir, ama
   // o kaynagin son basarili okumasindan sonra gelen (adresi hic denetlenmemis) siparisler basilmaz (addrUnchecked).
   if (addrOn()) {
@@ -1393,7 +1419,7 @@ async function downloadByNo(list) {
     if (!todo.length) return { ok: true, rows: rows.sort((a, b) => a.no - b.no) };
     // 3) Indir (otomatik kontrol ve sayfa hazirlama ile ayni anda calismaz)
     if (status.job || purging) return { error: 'Sayfa hazırlanıyor, bitince tekrar deneyin.', rows };
-    const t0 = Date.now(), checking = () => status.running && Date.now() - (status.runStart || 0) < RUN_LIMIT_MS;
+    const t0 = Date.now(), checking = () => status.running && !runStuck();
     while (checking() && Date.now() - t0 < 90000) await new Promise((r) => setTimeout(r, 400));
     if (checking()) return { error: 'Sipariş kontrolü sürüyor; bitince tekrar deneyin.', rows };
     const lk = Shared.lock(root, 'sayfa-hazirlama', stationName());
@@ -3663,7 +3689,7 @@ app.whenReady().then(() => {
   // Uykudan donunce hemen kontrol et; zamanlayici bir sekilde durmussa her dakika toparla
   powerMonitor.on('resume', () => { log('info', 'Bilgisayar uykudan döndü, siparişler kontrol ediliyor…'); setTimeout(checkNow, 15000); });
   setInterval(() => {
-    if (status.running && Date.now() - (status.runStart || 0) > RUN_LIMIT_MS) checkNow();
+    if (runStuck()) checkNow();
     else if (!status.running && status.nextCheck && Date.now() > status.nextCheck + 2 * 60000) checkNow();
   }, 60000);
   updater.start();

@@ -57,11 +57,19 @@ async function gql(cfg, token, variables, query = QUERY) {
 
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
-async function downloadFile(url, dir, baseName) {
+// Dosyayi indirir, adini doner. Once gecici adla iner, tam inince yerine konur (yarim dosya gorunmez).
+// keep: baski dosyasi kendi adiyla iniyor. Ayni adli dosya bu arada olusmussa (ayni tasarimi baska bir indirme koymus)
+//   ikinci kopya URETILMEZ: eldeki dosya kalir, yeni inen atilir. Ayni tasarimdan iki dosya, iki baski demektir.
+// keep degilse (".yeni-" ile baslayan gecici adlar): ad doluysa sonuna -Kopya2, -Kopya3... eklenir; cagiran dosyayi
+//   hemen asil adina tasir.
+// alive: () => kontrol hala gecerli mi. Degilse (bkz. runDownload) dosya yerine konmaz, stale isaretli hata firlatilir.
+const staleErr = () => Object.assign(new Error('kontrol yarıda bırakıldı'), { stale: true });
+async function downloadFile(url, dir, baseName, { keep = false, retryMs = 3000, alive = null } = {}) {
   let ext = path.extname(new URL(url).pathname).toLowerCase();
   const tmp = path.join(dir, `.indiriliyor-${Date.now()}-${Math.random().toString(36).slice(2)}`);
   let lastErr;
   for (let i = 1; i <= 3; i++) {
+    if (alive && !alive()) throw staleErr();
     try {
       const start = new Date();
       const res = await fetch(url, { signal: AbortSignal.timeout(5 * 60000) });   // buyuk dosya: 5 dk
@@ -71,7 +79,9 @@ async function downloadFile(url, dir, baseName) {
         ext = /jpe?g/.test(ct) ? '.jpg' : /pdf/.test(ct) ? '.pdf' : '.png';
       }
       await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp));
+      if (alive && !alive()) throw staleErr();   // indirme surerken kontrol eskidi: dosya yerine konmaz
       let target = path.join(dir, baseName + ext);
+      if (keep && fs.existsSync(target)) { fs.rmSync(tmp, { force: true }); return path.basename(target); }
       for (let n = 2; fs.existsSync(target); n++) target = path.join(dir, `${baseName}-Kopya${n}${ext}`);
       // Dosya zamani = indirmenin basladigi an: tasarim sonradan Teeinblue'da duzeltilirse karsilastirilir
       try { fs.utimesSync(tmp, start, start); } catch { /* */ }
@@ -80,7 +90,8 @@ async function downloadFile(url, dir, baseName) {
     } catch (e) {
       lastErr = e;
       try { fs.rmSync(tmp, { force: true }); } catch { /* */ }
-      await sleep(3000 * i);
+      if (e && e.stale) throw e;
+      await sleep(retryMs * i);
     }
   }
   throw lastErr;
@@ -128,6 +139,11 @@ function existsAny(root, baseName) {
 /**
  * Yeni siparislerin baski dosyalarini indirir.
  * @param cfg  ayarlar
+ *   cfg.alive  () => bu kontrol hala gecerli mi (verilmezse hep gecerli). Her sipariste ve her indirme denemesinde sorulur.
+ *     Kontrol eskidiyse (bilgisayar kontrolun ortasinda uyudu, kontrol takildi ya da yerine yenisi basladi) kalan
+ *     siparisler islenmez, o an inen dosya yerine konmaz, sonuc aborted: true doner.
+ *     Eldeki siparis listesi o an alinmis bir goruntudur: uyuyup uyanan kontrol, bu arada iptal edilmis ya da
+ *     duzenlenmis siparisin tasarimini indirir; yenisiyle ust uste binen kontrol ayni tasarimi ikinci kez getirir.
  * @param done Set<string> daha once indirilen siparis id'leri (yerinde guncellenir)
  * @param log  (level, msg) => void
  */
@@ -152,7 +168,9 @@ async function runDownload(cfg, done, log) {
   result.redo = redo;
   orders.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
   result.payments = orders.map(payInfo);   // odeme durumu: havale bekleyen / iptal siparisler basilmaz
+  const alive = () => !cfg.alive || cfg.alive();
   for (const o of orders) {
+    if (!alive()) { result.aborted = true; break; }
     const orderNo = parseInt(String(o.name).replace(/\D/g, ''), 10);
     if (o.cancelledAt) continue;
     if (redo) { if (orderNo < redo) continue; if (cfg.redownloadOnly && orderNo !== Number(cfg.redownloadOnly)) continue;
@@ -195,21 +213,26 @@ async function runDownload(cfg, done, log) {
       for (const it of items) {
         i++;
         const baseName = buildName(orderNo, it, i, items.length);
-        // Yeniden indirmede ayni dosya zaten bu klasorde (veya _Dizildi'de) varsa kopya olusturma
-        if (redo && existsAny(cfg.downloadDir, baseName)) {
+        // Tasarimin dosyasi zaten yereldeyse (sirada ya da _Dizildi'de) yeniden inmez: ikinci kopya olusmaz.
+        //  - yeni sipariste: cok urunlu siparisin bir tasarimi inmis, digeri Teeinblue'da henuz hazir olmadigi icin
+        //    inememis ve siparis yeniden deneniyor; ya da program, inenleri kaydedemeden kapanmis
+        //  - yeniden indirmede: daha once inmis siparis
+        if (existsAny(cfg.downloadDir, baseName)) {
           // Tek siparis icin istendi: eldeki dosya guncel tasarimla degistirilir
-          if (cfg.redownloadOnly) { result.force.push({ order: orderNo, stem: baseName, url: it.url }); continue; }
-          result.skipped = (result.skipped || 0) + 1; continue; }
+          if (redo && cfg.redownloadOnly) { result.force.push({ order: orderNo, stem: baseName, url: it.url }); continue; }
+          if (redo) result.skipped = (result.skipped || 0) + 1;
+          continue; }
         const sub = sizeDirName(it.size);
         const dst = sub ? path.join(outDir, sub) : outDir;
         if (sub) fs.mkdirSync(dst, { recursive: true });
-        const file = await downloadFile(it.url, dst, baseName);
+        const file = await downloadFile(it.url, dst, baseName, { keep: true, retryMs: cfg._retryMs, alive: cfg.alive });
         result.files.push(file);
         usedFolders.add(folderName); result.folder = outDir;
         log('ok', `İndirildi: ${file}`);
       }
       done.add(o.id);
     } catch (e) {
+      if (e && e.stale) { result.aborted = true; break; }   // kontrol eskidi: siparis tamamlanmadi sayilir, yenisi tamamlar
       result.errors.push(`#${orderNo}: ${e.message}`);
       log('error', `#${orderNo} indirilemedi, sonra tekrar denenecek (${e.message})`);
     }
@@ -371,7 +394,7 @@ async function syncEdited(cfg, o, orderNo, result, log) {
     try {
       const sub = sizeDirName(it.size), dst = sub ? path.join(outDir, sub) : outDir;
       fs.mkdirSync(dst, { recursive: true });
-      const file = await downloadFile(it.url, dst, bn);
+      const file = await downloadFile(it.url, dst, bn, { keep: true, retryMs: cfg._retryMs });
       result.files.push(file); result.folder = outDir;
       if (!(result.edited = result.edited || []).includes(orderNo)) result.edited.push(orderNo);
     } catch (e) { result.errors.push(`#${orderNo}: ${e.message}`); return; }
@@ -619,4 +642,4 @@ async function fetchOrderBriefs(cfg, nos) {
   }).filter((o) => want.has(o.no));
 }
 
-module.exports = { designLinks, findStale, replaceDesign, fetchDesign, fetchOrderDesigns, localCopies, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText };
+module.exports = { downloadFile, designLinks, findStale, replaceDesign, fetchDesign, fetchOrderDesigns, localCopies, printItems, orderNote, runDownload, shopHost, fetchOrderDetails, fetchPayStatuses, holdReason, payInfo, fetchOrderAddresses, fetchOrderPresence, fetchOrderForPack, fetchOrderBriefs, isCodText };
