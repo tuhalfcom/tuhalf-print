@@ -201,8 +201,11 @@ function orderRow(f) {
   </div>`;
 }
 
+const ordersAl = window.Yenile.sonIstek(), planAl = window.Yenile.sonIstek(), sheetsAl = window.Yenile.sonIstek(), ordPageAl = window.Yenile.sonIstek();
 async function loadOrders() {
-  const r = await window.api.orders();
+  const al = await ordersAl(() => window.api.orders());
+  if (!al.guncel) return;   // daha yeni bir istek var: gec gelen eski cevap ekrana yazilmaz
+  const r = al.veri;
   ORDR = r;
   if (!r.exists) {
     $('#orders').innerHTML = `<div class="empty">${ICON_EMPTY}<div>İndirme klasörü bulunamadı</div><code>${esc(r.root || '—')}</code><div class="small" style="margin-top:10px">Ayarlar &gt; Klasörler bölümünden doğru klasörü seçin.</div></div>`;
@@ -269,7 +272,9 @@ function renderPlanGo() {
   $('#pModeGo').textContent = `${n} sayfa dizilmeyi bekliyor · Tasarımları diz`;
 }
 async function loadPlan() {
-  const p = await window.api.plan(true);
+  const al = await planAl(() => window.api.plan(true));
+  if (!al.guncel) return;
+  const p = al.veri;
   PLAN = p;
   for (const el of document.querySelectorAll('[data-count="plan"]')) { el.textContent = p.sheets.length; el.classList.toggle('hidden', !p.sheets.length); }
   const sor = (p.held || []).filter((h) => h.sorunlu), tyh = (p.held || []).filter((h) => h.ty), adr = (p.held || []).filter((h) => h.adres), pay = (p.held || []).filter((h) => !h.sorunlu && !h.ty && !h.adres);
@@ -333,9 +338,17 @@ async function loadPlan() {
 }
 
 // ---------- Hazir sayfalar ----------
+// Liste bu bilgisayardaki kayitlardan gelir; kargo listesi (kartlardaki fis dugmeleri) beklenmez: henuz yoksa arkadan
+// istenir, gelince kartlar yeniden cizilir. Kargo servisi yavasken ya da okunamazken de sayfalar hemen gorunur.
+let KG_BEKLE = null;
 async function loadSheets() {
-  SHEETS = await window.api.sheets();
-  if (!KG) { try { const r = await window.api.kargo(false); if (r && !r.error) KG = r; } catch { /* */ } }
+  const al = await sheetsAl(() => window.api.sheets());
+  if (!al.guncel) return;   // daha yeni bir istek var: gec gelen eski cevap basilmis sayfayi "Basilacaklar"a geri yazmasin
+  SHEETS = al.veri;
+  renderSheets();
+  if (!KG && !KG_BEKLE) KG_BEKLE = window.api.kargo(false).then((k) => { if (k && !k.error && !KG) { KG = k; renderSheets(); } }).catch(() => {}).then(() => { KG_BEKLE = null; });
+}
+function renderSheets() {
   const unprinted = SHEETS.filter((s) => !s.printedAt), toPrint = unprinted.filter((s) => !(s.meta && s.meta.direct));
   $('#btnPrintAll').disabled = !toPrint.length || !!STATUS.job;
   $('#btnPrintAll').lastChild.textContent = toPrint.length ? `Basılmamışları bas (${toPrint.length})` : 'Basılmamışları bas';
@@ -606,19 +619,24 @@ function sheetCard(s) {
     </div>`;
   }
 }
-$('#sheetTab').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; SHEET_TAB = b.dataset.t; for (const x of $('#sheetTab').children) x.classList.toggle('active', x === b); loadSheets(); };
+$('#sheetTab').onclick = (e) => { const b = e.target.closest('button[data-t]'); if (!b) return; SHEET_TAB = b.dataset.t; for (const x of $('#sheetTab').children) x.classList.toggle('active', x === b); renderSheets(); loadSheets(); };
 
-// Ust uste gelen yenileme isteklerini tek seferde topla (ayni anda en fazla bir yenileme)
-let RF_RUN = null, RF_AGAIN = false, RF_T = null;
-// Siparis listesi (urun adedi + musteri notu) once yuklenir; baski sirasi ve kargo listeleri bunu kullanir
-const refreshNow = () => loadSorunlu(false).catch(() => {}).then(() => loadOrdersPage(false, VIEW === 'orders')).catch(() => {})
-  .then(() => Promise.all([loadOrders(), loadPlan(), loadSheets()]))
+// ---------- Yenileme ----------
+// Yerel listeler (indirilen dosyalar, dizilecek tasarimlar, hazir sayfalar ve "basildi" isaretleri) bu bilgisayardaki
+// kayitlardan okunur ve AGI BEKLEMEZ: sayfa basilinca ya da isaretlenince liste hemen degisir.
+// Shopify'daki siparis listesi (urun adedi, musteri notu, odeme) ile sorunlu listesi ayri bir sirada, arkadan yenilenir;
+// bir sey degistiyse yerel listeler bir kez daha okunur. (Eskiden hepsi sirayla yukleniyordu: Shopify yavasken basilan
+// sayfa, siparis listesi gelene kadar "Basilacaklar"da gorunmeye devam ediyordu.)
+const localNow = () => Promise.all([loadOrders(), loadPlan(), loadSheets()])
   .then(() => { loadPackList().then(() => { if (VIEW === 'home') renderHome(); }).catch(() => {}); renderHome(); try { if (VIEW === 'kargo' && KG) renderKargo(); } catch { /* */ } }).catch((e) => toast(e.message, true));
-function refreshAll() {
-  if (RF_RUN) { RF_AGAIN = true; return RF_RUN; }
-  RF_RUN = refreshNow().finally(() => { RF_RUN = null; if (RF_AGAIN) { RF_AGAIN = false; clearTimeout(RF_T); RF_T = setTimeout(refreshAll, 250); } });
-  return RF_RUN;
-}
+// Yerel listeleri etkileyen uzak bilgi: sorunlu siparisler (sorSig); siparislerin odemesi / gonderimi / iptali, paketlenmesi,
+// musteri notu ve urun adedi (ordSig). Degisince yerel listeler yeniden okunur (loadOrdersPage kim cagirirsa cagirsin bakar).
+const sorSig = () => JSON.stringify(Object.entries(SOR || {}).map(([k, v]) => [k, (v && v.not) || '']).sort());
+const ordSig = () => JSON.stringify(((ORD && ORD.rows) || []).map((o) => [o.no, o.hold || '', o.fulfillment || '', o.financial || '', !!o.cancelled, o.packedAt || 0, o.note || '', o.tekrarAt || 0, o.refreshedAt || 0, (o.items || []).reduce((a, i) => a + (Number(i.qty) || 1), 0)]));
+const remoteNow = () => { const once = sorSig();
+  return loadSorunlu(false).catch(() => {}).then(() => { if (sorSig() !== once) refreshLocal(); return loadOrdersPage(false, VIEW === 'orders'); }).catch(() => {}); };
+const refreshLocal = window.Yenile.tekSira(localNow), refreshRemote = window.Yenile.tekSira(remoteNow);
+function refreshAll() { refreshRemote(); return refreshLocal(); }
 
 // ---------- Etkinlik ----------
 const LOGS = [];
@@ -793,17 +811,21 @@ document.addEventListener('click', async (ev) => {
     if (p) $(`[name="${t.dataset.target}"]`).value = p;
     return;
   }
-  if (t.dataset.print) return doPrint([t.dataset.print]);
+  if (t.dataset.print) return doPrint([t.dataset.print], !t.classList.contains('done'));
   if (t.classList.contains('order') || t.classList.contains('ord-file')) return window.api.showItem(t.dataset.path);
 });
 
-async function doPrint(paths) {
-  const r = await window.api.print(paths);
+// ilk: ekranda "basilmamis" gorunen sayfalar basiliyor ("Print", "Basilmamislari bas"). Kayitta basilmis cikan sayfa
+// (ekran eski kalmis ya da sayfa baska bilgisayarda basilmis) sorulmadan yeniden basilmaz; "Tekrar bas" bilerek yeniden basar.
+async function doPrint(paths, ilk) {
+  const r = await window.api.print(paths, { ilk: !!ilk });
   if (r.error) return toast(r.error, true);
   if (r.canceled) return;
-  if (r.marked && !r.files.length) return toast(`${r.marked} sayfa basıldı olarak işaretlendi`);
-  const ok = r.files.filter((f) => f.ok).length, total = paths.length - (r.marked || 0);
-  toast(ok === total ? `${ok} sayfa yazıcıya gönderildi` : `${ok}/${total} sayfa gönderildi, hatalar etkinlikte`, ok !== total);
+  const zaten = r.already ? `${r.already} sayfa zaten basılmıştı, yeniden basılmadı` : '';
+  if (r.marked && !r.files.length) return toast(`${r.marked} sayfa basıldı olarak işaretlendi` + (zaten ? ' · ' + zaten : ''));
+  if (zaten && !r.files.length) return toast(zaten);
+  const ok = r.files.filter((f) => f.ok).length, total = paths.length - (r.marked || 0) - (r.already || 0);
+  toast((ok === total ? `${ok} sayfa yazıcıya gönderildi` : `${ok}/${total} sayfa gönderildi, hatalar etkinlikte`) + (zaten ? ' · ' + zaten : ''), ok !== total);
 }
 
 $('#btnCheck').onclick = async () => {
@@ -979,7 +1001,9 @@ function renderOrdersPage() {
 }
 async function loadOrdersPage(force, markSeen) {
   if (!ORD.rows.length) $('#ordRows').innerHTML = '<tr><td colspan="8" class="muted">Siparişler yükleniyor…</td></tr>';
-  const r = await window.api.ordersDetail(force, RANGE_FETCH[ORD_RANGE] || Number(ORD_RANGE) || 14);
+  const al = await ordPageAl(() => window.api.ordersDetail(force, RANGE_FETCH[ORD_RANGE] || Number(ORD_RANGE) || 14));
+  if (!al.guncel) return;
+  const r = al.veri, once = ordSig();
   ORD = r; buildQty();
   const notes = [];
   if (r.error) notes.push(r.error);
@@ -988,6 +1012,7 @@ async function loadOrdersPage(force, markSeen) {
   $('#ordNote').textContent = notes.join(' ');
   renderOrdersPage();
   if (VIEW === 'sorunlu') renderSorunlu();
+  if (ordSig() !== once) refreshLocal();   // urun adedi / not / odeme / gonderim degisti: dizilecekler, sayfalar ve kargo listesi yeniden cizilir
   if (markSeen) { await window.api.ordersSeen(); loadOrders(); }
 }
 $('#ordSearch').oninput = () => { OPAGE = 1; renderOrdersPage(); };
@@ -1516,7 +1541,7 @@ $('#btnRedownload').onclick = async () => {
     else { toast(`#${n} ve sonrası: ${r.files.length} dosya indi` + (r.skipped ? `, ${r.skipped} zaten vardı` : '') + (r.shipped ? `, gönderilmiş ${r.shipped} sipariş atlandı` : '') + (r.packedSkip ? `, paketlenmiş ${r.packedSkip} sipariş atlandı` : '') + (r.prepared ? `, kargo fişi yazdırılmış ${r.prepared} sipariş atlandı` : '')); refreshAll(); }
   } finally { b.disabled = false; b.textContent = 'Yeniden indir'; }
 };
-$('#btnPrintAll').onclick = () => doPrint(SHEETS.filter((s) => !s.printedAt).map((s) => s.path).reverse());
+$('#btnPrintAll').onclick = () => doPrint(SHEETS.filter((s) => !s.printedAt).map((s) => s.path).reverse(), true);
 // Hepsini yeniden diz: basilmamis sayfalarin hepsi bozulur, tasarimlari yeniden dizilir. Onay ve bozulamayan sayfalarin
 // aciklamasi ana surecte programin kendi penceresiyle gosterilir; burada yalnizca sonuc bildirilir.
 $('#btnSheetsReset').onclick = async () => {

@@ -41,4 +41,5 @@ kos "elle basilan / yeniden diz" H_SCEN=elle
 kos "tek tasarim indir"      H_SCEN=parca
 kos "trendyol eski tip tasarim" H_SCEN=tyeski
 kos "ikinci kopya olusmaz"   H_SCEN=kismi
+kos "liste agi beklemez"     H_SCEN=liste
 exit $kotu

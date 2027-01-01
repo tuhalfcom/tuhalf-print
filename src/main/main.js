@@ -934,8 +934,33 @@ function sheetLabeled(meta, times) {
 // Uyari metni: siparisler neden "daha once basilmis" gorunuyor (p: paketlenmis olanlarin sayisi, n: hepsi)
 const doneWhy = (p, n, sure) => (p === n ? 'paketlenmiş' : p ? 'paketlenmiş ya da kargo fişleri yazdırılmış' : `kargo fişi ${sure ? 'tasarım dosyası yeniden indirilmeden önce ' : ''}yazdırılmış`);
 function fillOfMeta(m) { return m.fill != null ? m.fill : sheetFill({ widthMm: m.widthMm, lengthMm: m.lengthMm, items: m.items || [] }); }
-async function printSheets(paths) {
+// "bugün 14:32" / "dün 09:10" / "28.12.2026 16:05"
+const whenText = (t) => { const d = new Date(t), n = new Date(), gun = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), fark = Math.round((gun(n) - gun(d)) / 864e5);
+  const saat = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  return fark === 0 ? `bugün ${saat}` : fark === 1 ? `dün ${saat}` : `${d.toLocaleDateString('tr-TR')} ${saat}`; };
+// opts.ilk: ekran bu sayfalari "basilmamis" gosteriyordu ("Print", "Basilmamislari bas"). Kayitta basilmis cikan sayfa (ekran
+// eski kalmis ya da sayfa baska bilgisayarda basilmis) sorulmadan yeniden basilmaz: ayni sayfa iki kez cikmasin. Tek sayfada
+// sorulur; toplu baskida basilmis olanlar atlanir. "Tekrar bas" (basilmis sayfanin karti) bilerek yeniden basar, sorulmaz.
+async function printSheets(paths, opts) {
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
+  let already = 0;
+  if (opts && opts.ilk) {
+    syncShared();
+    const pr = state.data.printed || {}, done = paths.filter((p) => pr[p]), ad = (p) => path.basename(p, '.psd');
+    if (done.length && paths.length === 1) {
+      const c = await ask({ type: 'warning', title: 'Bu sayfa daha önce basılmış', noLink: true, defaultId: 0, cancelId: 0, buttons: ['Vazgeç', 'Yeniden bas'],
+        message: `${ad(done[0])} basıldı olarak kayıtlı (${whenText(pr[done[0]])}).`,
+        detail: 'Liste yenilenmeden önce basılmış ya da başka bilgisayarda basılmış olabilir. Yeniden basarsanız aynı sayfa ikinci kez çıkar.' });
+      send('refresh');
+      if (c.response !== 1) return { canceled: true, files: [] };
+      if (status.job) throw new Error('Başka bir işlem sürüyor.');
+    } else if (done.length) {
+      paths = paths.filter((p) => !pr[p]); already = done.length;
+      log('info', `Zaten basılmış, yeniden basılmadı: ${bySheet(done.map(ad)).join(', ')}`);
+      send('refresh');
+      if (!paths.length) return { files: [], already };
+    }
+  }
   await Promise.all([freshenSoon(paths.flatMap((p) => ((sheetMeta(p) || {}).items || []).map((i) => i.order))), kargoSoon()]);
   if (status.job) throw new Error('Başka bir işlem sürüyor.');
   // Tasarimi sonradan duzeltilen siparis varsa sayfadaki resim eskidir: basilmaz
@@ -1001,7 +1026,7 @@ async function printSheets(paths) {
       for (const { p } of maybe) { printed[p] = Date.now(); delete off[p]; log('ok', `${path.basename(p)} basıldı olarak işaretlendi (siparişleri ${pkN ? 'paketlenmiş ya da ' : ''}kargo fişi yazdırılmış).`); }
       state.data.printed = printed; state.data.printedOff = off; state.save(); syncShared(); send('refresh');
       paths = paths.filter((p) => !maybe.some((x) => x.p === p)); marked = maybe.length;
-      if (!paths.length) return { files: [], marked };
+      if (!paths.length) return { files: [], marked, already };
     } else keepLaid(nos);
   }
   // Az dolu sayfa uyarisi + hangi yaziciya basilacagi
@@ -1041,7 +1066,7 @@ async function printSheets(paths) {
     }
     state.data.printed = printed; state.data.printedOff = off; state.save();
     syncShared();
-    return { ...res, marked };
+    return { ...res, marked, already };
   } finally { status.job = null; pushStatus(); send('refresh'); }
 }
 
@@ -1590,8 +1615,17 @@ let detailCache = null; // { at, data }
 ipcMain.handle('orders-seen', () => { state.data.ordersSeenAt = Date.now(); state.save(); return true; });
 ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
   const days = Math.min(90, Math.max(1, Number(daysArg) || 14));
+  let remote = null, error = null, pii = true;
+  const c = config.data;
+  if (c.shop && c.clientId && c.clientSecret) {
+    try {
+      if (force || !detailCache || detailCache.days < days || Date.now() - detailCache.at > 60000) detailCache = { at: Date.now(), days, data: await fetchOrderDetails(c, days) };
+      remote = detailCache.data.orders; pii = detailCache.data.pii;
+    } catch (e) { error = e.message; }
+  } else error = 'Shopify bilgileri girilmemiş; sadece indirilen dosyalar gösteriliyor.';
   const root = downloadDir();
-  // Yerel dosyalar: siparis no -> dosyalar ve baski durumu
+  // Yerel dosyalar: siparis no -> dosyalar ve baski durumu. Shopify cevabindan SONRA okunur: cevap beklenirken (yavas internette
+  // uzun surebilir) basilan / isaretlenen sayfa listede eski haliyle ("Basılmadı") gorunmesin
   const local = new Map();
   if (root && fs.existsSync(root)) {
     const idx = F.sheetIndex(root, state.data.printed);
@@ -1603,14 +1637,6 @@ ipcMain.handle('orders-detail', async (_e, force, daysArg) => {
       local.get(no).files.push({ name: f.name, path: f.path, size: f.info.size, color: f.info.color, qty: f.info.qty, printed, sheets: sh.map((x) => x.sheet), isNew: f.mtime > (state.data.ordersSeenAt || Infinity), note: isNote(f.info) });
     }
   }
-  let remote = null, error = null, pii = true;
-  const c = config.data;
-  if (c.shop && c.clientId && c.clientSecret) {
-    try {
-      if (force || !detailCache || detailCache.days < days || Date.now() - detailCache.at > 60000) detailCache = { at: Date.now(), days, data: await fetchOrderDetails(c, days) };
-      remote = detailCache.data.orders; pii = detailCache.data.pii;
-    } catch (e) { error = e.message; }
-  } else error = 'Shopify bilgileri girilmemiş; sadece indirilen dosyalar gösteriliyor.';
   const rows = new Map();
   if (remote) { updatePay(remote); noteAlerts(remote); }
   for (const o of remote || []) rows.set(o.no, { ...o, hold: sorunluOf(o.no) ? holdOf(o.no) : holdReason(o) || addrHold(o.no), sorunlu: sorunluOf(o.no), local: local.get(o.no) || null });
@@ -3417,7 +3443,7 @@ ipcMain.handle('redownload', (_e, from, unshipped) => {
   return checkNow({ redownloadFrom: n, unshipped: !!unshipped });
 });
 ipcMain.handle('build', async (_e, force) => { try { return await buildSheets(force); } catch (e) { log('error', e.message); return { error: e.message }; } });
-ipcMain.handle('print', async (_e, paths) => { try { return await printSheets(paths); } catch (e) { log('error', e.message); return { error: e.message }; } });
+ipcMain.handle('print', async (_e, paths, opts) => { try { return await printSheets(paths, opts); } catch (e) { log('error', e.message); return { error: e.message }; } });
 // Program disinda (Bridge / Photoshop) basilan siparisler: dosyalari siradan cikar, "Elle" adli basilmis sayfa olarak kaydedilir
 function handPrint(list, why) {
   const nos = [...new Set((list || []).map(Number).filter((n) => n > 0))];

@@ -17,6 +17,7 @@
 // H_SCEN=elle (sayfa kartindaki "Yeniden diz"; elle basilan siparis hazir sayfadan cikar), H_SCEN=parca (3303-2: tek tasarim),
 // H_SCEN=tyeski (eski tip Teeinblue tasariminda alanlar; isim / numara girilmemis Trendyol kaydi basilmaz),
 // H_SCEN=kismi (cok urunlu sipariste bir tasarim gec hazir olursa ikinci kopya olusmaz; eldeki dosya yeniden inmez),
+// H_SCEN=liste ("Baski al" listesi agi beklemez: basilan sayfa Shopify yavasken de "Basilacaklar"dan hemen cikar; basilmis sayfa sorulmadan yeniden basilmaz),
 // H_SCEN=adres (adresi hatali siparisin tasarimi dizilmez / basilmaz; adres duzelince siraya girer; emin olunamayan durumlar),
 // H_SCEN=silinen (Shopify'dan silinmis siparislerin Geliver gonderileri: adres hatalari ve kargo listesi;
 //   H_IDFAIL=1: Shopify kimlik sorgusu basarisiz, H_OLDEST=3290: Shopify'da okunabilen en eski siparis #3290).
@@ -304,6 +305,8 @@ function tyApi(u, opts) {
 }
 
 const GEC = new Set();   // Teeinblue'da henuz uretilmemis tasarimlarin yolu: istenirse 403 doner (H_SCEN=kismi)
+const SHOP_YAVAS = { ms: 0, n: 0 };   // Siparisler ekraninin Shopify sorgusu bu kadar gec cevaplanir (yavas internet; H_SCEN=liste). n: kac kez istendi
+const KARGO_YAVAS = { ms: process.env.H_SCEN === 'liste' ? 14000 : 0 };   // Geliver bu kadar gec cevap verir (H_SCEN=liste: program acilirken kargo listesi gecikir)
 const YAVAS = new Map();   // yol -> ms: bu tasarimin ILK istegi bu kadar takilir (uyuyan / takilan kontrol; H_SCEN=kismi)
 global.fetch = async (url, opts = {}) => {
   url = String(url);
@@ -324,6 +327,7 @@ global.fetch = async (url, opts = {}) => {
         oldest: { nodes: [{ name: '#' + (Number(process.env.H_OLDEST) || 1001) }] }, newest: { nodes: [{ name: '#' + Math.max(...byNo.keys()) }] } } });
     }
     const nodes = [...ORDERS].reverse();
+    if (/reverse: true/.test(b.query || '') && /totalPriceSet/.test(b.query || '')) { SHOP_YAVAS.n++; if (SHOP_YAVAS.ms) await new Promise((r) => setTimeout(r, SHOP_YAVAS.ms)); }
     return json({ data: { orders: { nodes, edges: nodes.map((node) => ({ node })), pageInfo: { hasNextPage: false, endCursor: null } } } });
   }
   if (/etiket\.deneme\.invalid$/.test(u.host)) {
@@ -344,6 +348,7 @@ global.fetch = async (url, opts = {}) => {
     return json({ ok: true, liste: {} });
   }
   if (u.host === 'api.geliver.io') {
+    if (KARGO_YAVAS.ms) await new Promise((r) => setTimeout(r, KARGO_YAVAS.ms));
     if ((opts.method || 'GET') === 'POST' && u.pathname.endsWith('/transactions')) {
       const id = JSON.parse(opts.body).offerID; const no = Number(String(id).replace(/\D/g, '')); const s = SHIP.get(no);
       Object.assign(s, { statusCode: 'OFFER_ACCEPTED', providerCode: 'HEPSIJET', totalAmount: '94.5', responsiveLabelURL: `https://geliver.invalid/l/${no}`, labelURL: `https://geliver.invalid/l/${no}.pdf` });
@@ -462,7 +467,7 @@ if (process.env.H_SCEN === 'silinen') {
 // bir sayfa, siradan bir sayfa, tasarim dosyasi klasorde olmayan bir sayfa (bozulamaz), 2 adetlik bir siparisin ilk
 // baskisiyla (ikincisi henuz sirada) iptal edilmis bir siparisi tasiyan sayfa ve bilgisi (.json) olmayan bir PSD
 // (bozulamaz). Basilmis iki sayfa durur.
-if (process.env.H_SCEN === 'sifirla' || process.env.H_SCEN === 'elle') {
+if (process.env.H_SCEN === 'sifirla' || process.env.H_SCEN === 'elle' || process.env.H_SCEN === 'liste') {
   const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dir = path.join(ROOT, 'BASKI', day, '_Sayfalar');
   const it = (fn, x, big, y = 3) => ({ name: fn.slice(0, -4), fileName: fn, order: Number(fn.slice(0, 4)), size: big ? '50x70' : '30x42', color: 'Siyah', xMm: x, yMm: y, wMm: big ? 500 : 300, hMm: big ? 700 : 420 });
   const sayfa = (t, big, items, len = 720.01) => { fs.writeFileSync(path.join(dir, t + '.psd'), '8BPS');
@@ -485,6 +490,9 @@ if (process.env.H_SCEN === 'sifirla' || process.env.H_SCEN === 'elle') {
   for (const n of [1, 2]) { const jp = path.join(dir, `Sayfa-${n}.json`), m = JSON.parse(fs.readFileSync(jp, 'utf8'));
     m.items = m.items.filter((i) => !/^(3301-|3302-|3303-30x42|3304-|3311-|3312-)/.test(i.fileName)).map((i) => ({ ...i, order: Number(i.fileName.slice(0, 4)) })); fs.writeFileSync(jp, JSON.stringify(m)); }
 }
+
+// H_SCEN=liste: bu bilgisayar indirme de yapiyor (her kontrol Siparisler ekraninin Shopify onbellegini bosaltir, ofisteki gibi)
+if (process.env.H_SCEN === 'liste') { const cp = path.join(ROOT, 'ud', 'config.json'), c = JSON.parse(fs.readFileSync(cp, 'utf8')); c.roles = { ...(c.roles || {}), download: true }; fs.writeFileSync(cp, JSON.stringify(c)); }
 
 // H_SCEN=adres: adresi hatali siparislerin tasarimi basilmaz
 const ILCE_YOK = "ilçe bulunamadı — Shopify'da adresin 'Şehir' alanına ilçeyi yazıp tekrar deneyin";
@@ -700,6 +708,165 @@ app.whenReady().then(async () => {
     console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
     return app.exit(0);
   }
+  // H_SCEN=liste: "Baski al" listesi agi beklemez. Sayfa basildi isaretlenince (ya da basilinca) Shopify yavas olsa da
+  // "Basilacaklar"dan hemen cikar; ekran eski kalmissa basilmis sayfa sorulmadan yeniden basilmaz.
+  if (process.env.H_SCEN === 'liste') {
+    try {
+      const beklenen = (ad, kosul, ek) => { if (kosul) return; console.log('HATA', ad, ek == null ? '' : typeof ek === 'string' ? ek : JSON.stringify(ek));
+        if (process.env.H_FAILFAST === '1') { console.log('konsol hatalari: (erken bitti)'); app.exit(0); throw new Error('erken bitti'); } };
+      const ayni = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+      const bekle = async (fn, ms = 30000, step = 200) => { const t = Date.now(); for (;;) { const v = await fn(); if (v) return v; if (Date.now() - t > ms) return null; await sleep(step); } };
+      const bos = () => bekle(() => js(`!STATUS.running && !!STATUS.lastCheck`), 60000, 200);
+      const kartlar = async () => JSON.parse(await js(`JSON.stringify([...document.querySelectorAll('#sheets .sheet-card .sheet-info b')].map((b) => b.textContent).sort())`));
+      const sayac = () => js(`document.querySelector('#sheetsCount').textContent + '|' + document.querySelector('#btnPrintAll').lastChild.textContent`);
+      const isaretle = (ad) => js(`(() => { const c = [...document.querySelectorAll('#sheets .sheet-card')].find((x) => x.querySelector('.sheet-info b').textContent === ${JSON.stringify(ad)}); const b = c && c.querySelector('[data-mark]'); if (!b) return 'yok'; b.click(); return b.dataset.on ? 'isaretle' : 'geri al'; })()`);
+      // 0) Program yeni acildi, kargo listesi henuz gelmedi (Geliver yavas). "Baski al" listesi kargo listesini beklemez
+      await js(`setView('sheets')`); await sleep(2500);
+      const kErken = await kartlar(), kgVar = await js(`!!KG`);
+      console.log('0 kargo gelmeden    ', JSON.stringify({ kartlar: kErken.length, kargoListesi: kgVar }));
+      beklenen('0 kargo listesi gelmeden sayfalar gorunmedi', kErken.length === 5 && kgVar === false, { kErken, kgVar });
+      KARGO_YAVAS.ms = 0;
+      beklenen('0 kargo listesi gelmedi', await bekle(() => js(`!!KG`), 40000, 300));
+      await bos(); await sleep(1500);
+      const k0 = await kartlar();
+      console.log('0 basilacaklar      ', JSON.stringify(k0), await sayac());
+
+      const day = fs.readdirSync(path.join(ROOT, 'BASKI')).find((d) => /SIPARISLER$/.test(d)), dp = path.join(ROOT, 'BASKI', day);
+      const S = (ad) => path.join(dp, '_Sayfalar', ad + '.psd');
+      const gunluk = async () => JSON.parse(await js(`window.api.init().then((r) => JSON.stringify(r.logs.map((l) => l.level + ' ' + l.msg)))`));
+      const soru = () => js(`document.querySelector('#askBg').classList.contains('hidden') ? null : JSON.stringify({ t: document.querySelector('#askTitle').textContent, m: document.querySelector('#askMsg').textContent, d: document.querySelector('#askDetail').textContent, b: [...document.querySelectorAll('#askBtns [data-ask]')].map((x) => x.textContent) })`).then((x) => (x ? JSON.parse(x) : null));
+      // Baski istegini yapar; cikan her soruyu ilk dugmeyle (vazgec) kapatir. Donus: sorulan sorular ve istegin sonucu
+      const bas = async (yollar, opts) => {
+        let sonuc = null; const sorular = [];
+        const pr = js(`window.api.print(${JSON.stringify(yollar)}${opts ? ', ' + JSON.stringify(opts) : ''}).then((r) => JSON.stringify(r))`).then((x) => { sonuc = JSON.parse(x); });
+        for (let i = 0; i < 160 && !sonuc; i++) { const q = await soru(); if (q) { sorular.push(q); await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(350); } else await sleep(150); }
+        await pr; return { sorular, sonuc };
+      };
+      beklenen('0 basilacak sayfalar', ayni(k0, ['Sayfa-09-2600S', 'Sayfa-10-4600S', 'Sayfa-12-4600S', 'Sayfa-13-2600S', 'Sayfa-14-2600S']) && (await sayac()) === '5|Basılmamışları bas (5)', [k0, await sayac()]);
+      // Shopify'dan gelen bilgi degisince (siparise ikinci urun eklendi) yerel listeler yeniden cizilir: kartta "2 ürün" isareti
+      const rozet = () => js(`(() => { const c = [...document.querySelectorAll('#sheets .sheet-card')].find((x) => x.querySelector('.sheet-info b').textContent === 'Sayfa-10-4600S'); return c ? [...c.querySelectorAll('.qty-badge')].map((b) => b.textContent).join('|') : 'kart yok'; })()`);
+      const r0 = await rozet();
+      byNo.get(3311).lineItems.nodes.push({ id: 'gid://shopify/LineItem/33119', title: 'Çerçeve Askı Aparatı', quantity: 1, currentQuantity: 1, variantTitle: null, customAttributes: [] });
+      await js(`void loadOrdersPage(true)`); await sleep(1500);
+      const r1 = await rozet();
+      console.log('  urun adedi isareti', JSON.stringify([r0, r1]));
+      beklenen('0 siparis bilgisi degisince kartlar yeniden cizilmedi', r0 === '' && r1 === '2 ürün', [r0, r1]);
+
+      // 1) Shopify yavas (siparis listesi 8 sn'de geliyor) ve liste onbellegi eskimis (kontrol yeni bitti). Sayfa isaretlenince
+      //    "Basilacaklar"dan HEMEN cikar, sayac duser; siparis listesi beklenmez
+      SHOP_YAVAS.ms = 8000;
+      const n0 = SHOP_YAVAS.n;
+      await js(`window.api.checkNow()`); await bos(); await sleep(2000);   // yenileme Shopify'i bekliyor (kargo listesi bu arada gelmis olur)
+      beklenen('1 siparis listesi Shopify\'dan istenmedi', SHOP_YAVAS.n - n0 === 1, SHOP_YAVAS.n - n0);
+      let t0 = Date.now();
+      beklenen('1 isaretleme dugmesi', (await isaretle('Sayfa-10-4600S')) === 'isaretle');
+      await sleep(1500);
+      let k = await kartlar();
+      console.log('1 yavas Shopify     ', JSON.stringify({ ms: Date.now() - t0, k, sayac: await sayac() }));
+      beklenen('1 basilan sayfa Basilacaklar\'da kaldi (liste agi bekliyor)', !k.includes('Sayfa-10-4600S') && k.length === 4 && (await sayac()) === '4|Basılmamışları bas (4)', [k, await sayac()]);
+      // ag istegi surerken ikinci sayfa da hemen cikar (yerel yenileme, suren ag isteginin arkasinda siraya girmez)
+      t0 = Date.now();
+      beklenen('1 ikinci isaretleme', (await isaretle('Sayfa-13-2600S')) === 'isaretle');
+      await sleep(1500); k = await kartlar();
+      beklenen('1 ikinci sayfa Basilacaklar\'da kaldi', ayni(k, ['Sayfa-09-2600S', 'Sayfa-12-4600S', 'Sayfa-14-2600S']) && (await sayac()) === '3|Basılmamışları bas (3)', [k, await sayac()]);
+      // "Basilanlar" sekmesi: eldeki listeyle hemen cizilir, ikisi de orada
+      await js(`document.querySelector('#sheetTab [data-t="done"]').click()`); await sleep(400);
+      const basilan = await kartlar();
+      beklenen('1 Basilanlar sekmesi', ['Sayfa-10-4600S', 'Sayfa-13-2600S'].every((x) => basilan.includes(x)) && !basilan.includes('Sayfa-09-2600S'), basilan);
+      await js(`document.querySelector('#sheetTab [data-t="todo"]').click()`); await sleep(400);
+      // Shopify cevabi geldikten sonra da liste ayni (gec gelen cevap basilmis sayfayi geri getirmez)
+      await sleep(9000); k = await kartlar();
+      console.log('  cevaptan sonra    ', JSON.stringify(k), await sayac());
+      beklenen('1 Shopify cevabindan sonra liste degisti', ayni(k, ['Sayfa-09-2600S', 'Sayfa-12-4600S', 'Sayfa-14-2600S']) && (await sayac()) === '3|Basılmamışları bas (3)', [k, await sayac()]);
+      await shot('l1-basilacaklar');
+
+      // 2) Siparisler listesi: Shopify cevabi beklenirken isaretlenen sayfanin siparisi, cevap gelince "basildi" gorunur
+      //    (baski durumu cevaptan SONRA okunur; eskiden sorgudan once okunup eski haliyle donuyordu)
+      SHOP_YAVAS.ms = 3000;
+      const det = js(`window.api.ordersDetail(true, 14).then((r) => JSON.stringify((r.rows.find((o) => o.no === 3301) || {}).local || null))`);
+      await sleep(600);
+      await js(`window.api.markPrinted(${JSON.stringify(S('Sayfa-09-2600S'))}, true)`);
+      const l3301 = JSON.parse(await det);
+      console.log('2 siparis listesi   ', JSON.stringify(l3301 && l3301.files.map((f) => [f.name, f.printed])));
+      beklenen('2 cevap beklenirken basilan siparis eski haliyle dondu', !!l3301 && l3301.files.length >= 1 && l3301.files.every((f) => f.printed), l3301);
+      SHOP_YAVAS.ms = 0;
+      await sleep(1500);
+      beklenen('2 Basilacaklar', ayni(await kartlar(), ['Sayfa-12-4600S', 'Sayfa-14-2600S']), await kartlar());
+
+      // 3) Kayitta basilmis sayfa "ilk baski" olarak istenirse (ekran eski kalmis) sorulmadan yeniden basilmaz
+      let g0 = (await gunluk()).length;
+      let r = await bas([S('Sayfa-10-4600S')], { ilk: true });
+      console.log('3 tek sayfa         ', JSON.stringify(r));
+      beklenen('3 basilmis sayfa sorulmadan basilacakti', r.sorular.length === 1 && r.sorular[0].t === 'Bu sayfa daha önce basılmış' && /^Sayfa-10-4600S basıldı olarak kayıtlı \(bugün \d\d:\d\d\)\.$/.test(r.sorular[0].m)
+        && /ikinci kez çıkar/.test(r.sorular[0].d) && ayni(r.sorular[0].b, ['Vazgeç', 'Yeniden bas']) && ayni(r.sonuc, { canceled: true, files: [] }), r);
+      // toplu baski: hepsi basilmissa hicbir sey basilmaz, soru da sorulmaz
+      r = await bas([S('Sayfa-10-4600S'), S('Sayfa-13-2600S'), S('Sayfa-09-2600S')], { ilk: true });
+      let lg = (await gunluk()).slice(g0);
+      console.log('  toplu (hepsi)     ', JSON.stringify(r), JSON.stringify(lg.filter((l) => /Zaten basılmış/.test(l))));
+      beklenen('3 toplu: hepsi basilmis', ayni(r.sorular, []) && ayni(r.sonuc, { files: [], already: 3 }) && lg.includes('info Zaten basılmış, yeniden basılmadı: Sayfa-09-2600S, Sayfa-10-4600S, Sayfa-13-2600S'), [r, lg]);
+      // toplu baski: basilmis olan atlanir, basilmamis olan basilmaya devam eder (bu denemede Photoshop yok: oraya kadar gelir)
+      g0 = (await gunluk()).length;
+      r = await bas([S('Sayfa-10-4600S'), S('Sayfa-12-4600S')], { ilk: true });
+      lg = (await gunluk()).slice(g0);
+      console.log('  toplu (karisik)   ', JSON.stringify({ sorular: r.sorular.map((q) => q.t), sonuc: r.sonuc }), JSON.stringify(lg));
+      beklenen('3 toplu: basilmis atlanmadi', lg.includes('info Zaten basılmış, yeniden basılmadı: Sayfa-10-4600S') && !r.sorular.some((q) => q.t === 'Bu sayfa daha önce basılmış')
+        && !(r.sonuc && r.sonuc.already === 2) && (r.sorular.length > 0 || !!(r.sonuc && r.sonuc.error)), [r, lg]);
+      // "Tekrar bas" (bilerek yeniden baski) ve basilmamis sayfanin ilk baskisi: bu soru sorulmaz
+      g0 = (await gunluk()).length;
+      const tekrar = await bas([S('Sayfa-10-4600S')]), ilk = await bas([S('Sayfa-12-4600S')], { ilk: true });
+      lg = (await gunluk()).slice(g0);
+      console.log('  tekrar / ilk      ', JSON.stringify({ tekrar: [tekrar.sorular.map((q) => q.t), tekrar.sonuc], ilk: [ilk.sorular.map((q) => q.t), ilk.sonuc] }));
+      beklenen('3 bilerek yeniden baskida / ilk baskida soruldu', ![...tekrar.sorular, ...ilk.sorular].some((q) => q.t === 'Bu sayfa daha önce basılmış') && !lg.some((l) => /Zaten basılmış/.test(l))
+        && (tekrar.sorular.length > 0 || !!(tekrar.sonuc && tekrar.sonuc.error)) && (ilk.sorular.length > 0 || !!(ilk.sonuc && ilk.sonuc.error)), [tekrar, ilk, lg]);
+
+      // 4) Ekrandan: listesi eski kalmis ekranda (yenileme durdurulmus) basilmis sayfanin "Print"ine basilinca sorulur;
+      //    "Basilmamislari bas" basilmis sayfayi atlar
+      await js(`window.__ls = loadSheets; loadSheets = async () => {}; void 0`);
+      await js(`window.api.markPrinted(${JSON.stringify(S('Sayfa-12-4600S'))}, true)`); await sleep(900);
+      k = await kartlar();
+      beklenen('4 ekran eski kalmadi (deneme kurulamadi)', ayni(k, ['Sayfa-12-4600S', 'Sayfa-14-2600S']), k);
+      await js(`(() => { const c = [...document.querySelectorAll('#sheets .sheet-card')].find((x) => x.querySelector('.sheet-info b').textContent === 'Sayfa-12-4600S'); c.querySelector('[data-print]').click(); })()`);
+      let q = await bekle(soru, 6000, 150);
+      console.log('4 eski ekran        ', JSON.stringify(q && { t: q.t, m: q.m, b: q.b }));
+      beklenen('4 eski ekrandaki Print sorulmadan basacakti', !!q && q.t === 'Bu sayfa daha önce basılmış' && /^Sayfa-12-4600S basıldı olarak kayıtlı/.test(q.m), q);
+      if (q) { await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(600); }
+      g0 = (await gunluk()).length;
+      await js(`document.querySelector('#btnPrintAll').click()`);
+      // basilmamis tek sayfa (Sayfa-14: bilgisi yok) icin baski surer: soru cikarsa vazgecilir, cikmazsa Photoshop hatasi doner
+      for (let i = 0; i < 40; i++) { const x = await soru(); if (x) { beklenen('4 toplu baskida basilmis sayfa soruldu', x.t !== 'Bu sayfa daha önce basılmış', x); await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(350); } else await sleep(150); }
+      lg = (await gunluk()).slice(g0);
+      console.log('  Basilmamislari bas', JSON.stringify(lg), JSON.stringify(await js(`document.querySelector('#toast').textContent`)));
+      beklenen('4 Basilmamislari bas basilmis sayfayi atlamadi', lg.includes('info Zaten basılmış, yeniden basılmadı: Sayfa-12-4600S'), lg);
+      await js(`loadSheets = window.__ls; void 0`); await js(`refreshAll()`); await sleep(1200);
+      k = await kartlar();
+      beklenen('4 yenilenince liste', ayni(k, ['Sayfa-14-2600S']) && (await sayac()) === '1|Basılmamışları bas (1)', [k, await sayac()]);
+      const st = JSON.parse(fs.readFileSync(path.join(ROOT, 'ud', 'state.json'), 'utf8'));
+      beklenen('4 basildi isaretleri', ['Sayfa-09-2600S', 'Sayfa-10-4600S', 'Sayfa-12-4600S', 'Sayfa-13-2600S'].every((x) => st.printed[S(x)] > 0) && !st.printed[S('Sayfa-14-2600S')], Object.keys(st.printed).map((x) => path.basename(x)));
+      // "Basilanlar"daki kartin "Tekrar bas"i: bilerek yeniden baski, bu soru sorulmaz (siradaki olagan soru gelir)
+      await js(`document.querySelector('#sheetTab [data-t="done"]').click()`); await sleep(500);
+      const dugme = await js(`(() => { const c = [...document.querySelectorAll('#sheets .sheet-card')].find((x) => x.querySelector('.sheet-info b').textContent === 'Sayfa-10-4600S'); const b = c && c.querySelector('[data-print]'); if (!b) return 'yok'; b.click(); return b.textContent.trim(); })()`);
+      q = await bekle(soru, 6000, 150);
+      console.log('  Tekrar bas        ', JSON.stringify({ dugme, soru: q && q.t }));
+      beklenen('4 Tekrar bas\'ta basilmis diye soruldu', dugme === 'Tekrar bas' && !!q && q.t !== 'Bu sayfa daha önce basılmış', { dugme, q });
+      if (q) { await js(`document.querySelector('#askBtns [data-ask="0"]').click()`); await sleep(600); }
+      await js(`document.querySelector('#sheetTab [data-t="todo"]').click()`); await sleep(400);
+
+      // 5) Baska bilgisayarda basilan sayfa (ortak kayitta "basildi"; bu bilgisayarin ekrani henuz yenilenmedi): basmadan once
+      //    ortak kayit okunur, sayfa sorulmadan yeniden basilmaz
+      const Ortak = require(path.join(APP, 'src', 'main', 'shared.js')), kok = path.join(ROOT, 'BASKI'), ortak = Ortak.read(kok);
+      ortak.printed = ortak.printed || {};
+      ortak.printed[Ortak.relOf(kok, S('Sayfa-14-2600S'))] = { on: true, at: Date.now(), by: 'Baski-2' };
+      Ortak.write(kok, ortak);
+      r = await bas([S('Sayfa-14-2600S')], { ilk: true });
+      console.log('5 baska bilgisayar  ', JSON.stringify({ sorular: r.sorular.map((x) => [x.t, x.m]), sonuc: r.sonuc }));
+      beklenen('5 baska bilgisayarda basilan sayfa sorulmadan basilacakti', r.sorular.length === 1 && r.sorular[0].t === 'Bu sayfa daha önce basılmış' && /^Sayfa-14-2600S basıldı olarak kayıtlı/.test(r.sorular[0].m) && ayni(r.sonuc, { canceled: true, files: [] }), r);
+      await sleep(1500); k = await kartlar();
+      beklenen('5 liste yenilenmedi', ayni(k, []) && /Basılacak sayfa yok/.test(await js(`document.querySelector('#sheets').textContent`)), k);
+    } catch (e) { console.log('HATA', e && e.stack || e); }
+    console.log('konsol hatalari:', errs.length ? '\n  ' + errs.join('\n  ') : 'yok');
+    return app.exit(0);
+  }
+
   // H_SCEN=kismi: cok urunlu sipariste bir tasarim inip digeri henuz hazir degilse siparis yeniden denenir; inen tasarim
   // yeniden inmez, ayni tasarimdan ikinci dosya ("-Kopya2") olusmaz. Indirme kaydi bosken eldeki dosyalar da yeniden inmez.
   if (process.env.H_SCEN === 'kismi') {
@@ -1489,7 +1656,10 @@ app.whenReady().then(async () => {
       // Bu bilgisayar artik indirme de yapiyor (indirme kaydi bos). Eldeki tasarimlar yeniden inmez; yalnizca dosyasi olmayanlar
       // iner: yeni gelen #3330, odemesi bekleyen #3310, Shopify'da duzenlenmis #3308 ve dosyasi burada silinen, adresi hatali #3312
       fs.rmSync(path.join(dp, '30x42', '_Dizildi', '3312-30x42-Siyah-2Adet.png'));
-      const tasarimlar = () => ['30x42', '50x70'].flatMap((e) => [path.join(dp, e), path.join(dp, e, '_Dizildi')]).flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => /\.png$/.test(f)) : []));
+      // (butun gun klasorlerine bakilir: siparis kendi geldigi gunun klasorune iner; gece yarisindan sonraki ilk saatlerde
+      //  10 saat onceki siparisler dunun klasorundedir)
+      const tasarimlar = () => fs.readdirSync(path.join(ROOT, 'BASKI')).filter((g) => /SIPARISLER$/.test(g)).flatMap((g) => ['30x42', '50x70'].flatMap((e) => [path.join(ROOT, 'BASKI', g, e), path.join(ROOT, 'BASKI', g, e, '_Dizildi')]))
+        .flatMap((d) => (fs.existsSync(d) ? fs.readdirSync(d).filter((f) => /\.png$/.test(f)) : []));
       const onceki = tasarimlar();
       await js(`window.api.saveConfig({ roles: { download: true }, renderWaitMin: 0 }).then((r) => { CFG = r.config; })`); await sleep(400);
       const oto = async () => {

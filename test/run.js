@@ -2494,6 +2494,59 @@ const t = async (name, fn) => { await fn(); pass++; console.log('  ✓ ' + name)
       assert.strictEqual(A.collect({}, { errors: [{ no: 7, error: 'z' }] }, true, true, T).next[7].s, 'geliver');
     });
   }
+  console.log('Ekran yenileme (basilan sayfa "Basilacaklar"da kalmaz / geri donmez)');
+  {
+    const Y = require('../src/renderer/yenile.js');
+    const soz = () => { let coz, reddet; const p = new Promise((a, b) => { coz = a; reddet = b; }); return { p, coz, reddet }; };
+    const tik = () => new Promise((r) => setImmediate(r));
+    await t('ust uste isteklerde yalnizca en son istegin cevabi gecerli (gec gelen eski cevap kullanilmaz)', async () => {
+      const al = Y.sonIstek(), a = soz(), b = soz();
+      const ra = al(() => a.p), rb = al(() => b.p);          // once A soruldu, sonra B
+      b.coz('yeni'); a.coz('eski');                          // B once, A sonra cevaplandi
+      assert.deepStrictEqual([await rb, await ra], [{ guncel: true, veri: 'yeni' }, { guncel: false, veri: 'eski' }]);
+      // cevaplar sirayla gelse de eski istek gecersizdir (yenisi yolda)
+      const c = soz(), d = soz(), rc = al(() => c.p), rd = al(() => d.p);
+      c.coz(1); assert.deepStrictEqual(await rc, { guncel: false, veri: 1 });
+      d.coz(2); assert.deepStrictEqual(await rd, { guncel: true, veri: 2 });
+      // tek basina istek her zaman gecerli; her liste kendi sirasini tutar
+      const baska = Y.sonIstek();
+      assert.deepStrictEqual([await al(async () => 3), await baska(async () => 4), await al(async () => 5)], [{ guncel: true, veri: 3 }, { guncel: true, veri: 4 }, { guncel: true, veri: 5 }]);
+      // istek hata verirse hata cagirana gider; sonraki istek etkilenmez
+      await assert.rejects(al(() => Promise.reject(new Error('okunamadi'))), /okunamadi/);
+      assert.deepStrictEqual(await al(async () => 6), { guncel: true, veri: 6 });
+    });
+    await t('yenileme sirasi: ayni anda tek calisma, ust uste istekler bir kez daha calistirir', async () => {
+      const bekleyen = []; let n = 0; const adimlar = [];
+      const zaman = (fn, ms) => { bekleyen.push({ fn, ms }); };
+      const is = [soz(), soz(), soz()];
+      const yenile = Y.tekSira(() => { const i = n++; adimlar.push('basla' + i); return is[i].p.then(() => adimlar.push('bit' + i)); }, 250, zaman);
+      const p1 = yenile(); await tik();
+      assert.deepStrictEqual([n, adimlar], [1, ['basla0']]);
+      const p2 = yenile(), p3 = yenile();                     // surerken iki istek daha: ayni soz, ikinci calisma baslamaz
+      assert.ok(p1 === p2 && p2 === p3); await tik();
+      assert.strictEqual(n, 1);
+      is[0].coz(); await p1;
+      assert.deepStrictEqual([n, bekleyen.map((b) => b.ms)], [1, [250]]);   // bitince TEK bir yeniden calisma kurulur
+      bekleyen.shift().fn(); await tik();
+      assert.deepStrictEqual([n, adimlar], [2, ['basla0', 'bit0', 'basla1']]);
+      is[1].coz(); await tik(); await tik();
+      assert.deepStrictEqual([n, bekleyen.length], [2, 0]);   // arada istek gelmedi: yeniden calisma yok
+      const p4 = yenile(); await tik(); is[2].coz(); await p4;
+      assert.deepStrictEqual([n, adimlar, bekleyen.length], [3, ['basla0', 'bit0', 'basla1', 'bit1', 'basla2', 'bit2'], 0]);
+    });
+    await t('yenileme sirasi: yavas ag istegi yerel listeyi bekletmez; hata sirayi bozmaz', async () => {
+      const ag = soz(); let yerelN = 0, agN = 0;
+      const uzak = Y.tekSira(() => { agN++; return ag.p; }, 250, () => {}), yerel = Y.tekSira(async () => { yerelN++; }, 250, () => {});
+      uzak();                                                 // Shopify cevabi bekleniyor
+      await yerel(); await yerel();                           // yerel liste iki kez yenilendi, ag hala bekliyor
+      assert.deepStrictEqual([agN, yerelN], [1, 2]);
+      ag.coz();
+      // calisma hata verse de (reddedilen soz, firlatilan hata) sira acik kalir
+      let k = 0; const bozuk = Y.tekSira(() => { k++; if (k === 1) throw new Error('x'); if (k === 2) return Promise.reject(new Error('y')); return 'tamam'; }, 250, () => {});
+      await bozuk(); await bozuk(); await bozuk();
+      assert.strictEqual(k, 3);
+    });
+  }
   srv.close();
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`\n${pass} test gecti.`);

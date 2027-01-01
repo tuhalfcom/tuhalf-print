@@ -72,7 +72,7 @@ contextBridge.exposeInMainWorld('api', {
   openInPhotoshop: (p) => ipcRenderer.invoke('open-in-ps', p),
   pickCard: () => ipcRenderer.invoke('pick-card'),
   cardThumb: () => ipcRenderer.invoke('card-thumb'),
-  print: (paths) => ipcRenderer.invoke('print', paths),
+  print: (paths, opts) => ipcRenderer.invoke('print', paths, opts),
   openPath: (p) => ipcRenderer.invoke('open-path', p),
   editCmd: (c) => ipcRenderer.invoke('edit-cmd', c),
   clipWrite: (t) => ipcRenderer.invoke('clip-write', t),
